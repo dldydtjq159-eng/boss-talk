@@ -1268,7 +1268,7 @@
       return {
         userId,
         nickname: s.nickname || userId,
-        role: s.role === 'admin' ? 'member' : (s.role || 'member'),
+        role: s.role || 'member',
         token: s.token || null
       };
     } catch (e) {
