@@ -3546,6 +3546,7 @@ a { color: inherit; }
   gap: 6px;
   height: 34px;
   padding: 0 12px;
+  margin-left: auto;
   border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--gold) 50%, var(--line-strong));
   background: var(--amber-soft);

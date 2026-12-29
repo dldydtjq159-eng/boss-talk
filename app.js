@@ -5783,7 +5783,7 @@
     dashboardStatus: () => state.dashboardStatus,
     hasDashboardData: () => Boolean(state.dashboardData),
     reloadDashboard: () => loadDashboardData(true),
-    version: '2.6.2'
+    version: '2.6.3'
   };
 
   init().catch((err) => {
