@@ -3586,6 +3586,10 @@ a { color: inherit; }
   opacity: 0.85;
 }
 .install-pill:active { transform: scale(0.97); }
+@media (max-width: 420px) {
+  .install-pill { padding: 0 10px; gap: 5px; }
+  .install-pill em { display: none; }
+}
 @media (max-width: 560px) {
   #installBtn { display: none !important; }
   .install-pill { display: inline-flex; }
