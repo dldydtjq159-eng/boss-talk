@@ -1207,6 +1207,7 @@
     roleAccounts: null,
     roleLoading: false,
     roleError: '',
+    roleQuery: '',
     feedScrollY: 0,
     currentPostId: null,
     detail: null,
@@ -1279,6 +1280,8 @@
     $('userChip').hidden = !loggedIn;
     const roleManageBtn = $('roleManageBtn');
     if (roleManageBtn) roleManageBtn.hidden = !admin;
+    const adminBarBtn = $('adminBarBtn');
+    if (adminBarBtn) adminBarBtn.hidden = !admin;
     const accountRoleBtn = $('accountRoleBtn');
     if (accountRoleBtn) accountRoleBtn.hidden = !admin;
     if (loggedIn) {
@@ -1343,6 +1346,8 @@
     $('loginForm').reset();
     $('signupForm').reset();
     $('loginError').textContent = '';
+    const expiredNotice = $('authExpiredNotice');
+    if (expiredNotice) expiredNotice.hidden = true;
     clearSignupErrors();
     ['loginId', 'loginPassword', 'signupId', 'signupNickname', 'signupPassword', 'signupPasswordConfirm']
       .forEach((id) => $(id).classList.remove('invalid'));
@@ -1377,6 +1382,8 @@
   }
 
   function completeAuth(session, message) {
+    const expiredNotice = $('authExpiredNotice');
+    if (expiredNotice) expiredNotice.hidden = true;
     setSession(session);
     closeOverlay($('authOverlay'));
     toast(message);
@@ -1550,19 +1557,25 @@
   function collectRoleRows() {
     const rows = [];
     const seen = new Set([ADMIN_ID]);
-    rows.push({ userId: ADMIN_ID, nickname: ADMIN_NICKNAME, level: 'owner', registered: true });
+    rows.push({ userId: ADMIN_ID, nickname: ADMIN_NICKNAME, level: 'owner', registered: true, createdAt: null });
     const grants = readAdminGrants();
     getRegisteredMembers().forEach((acc) => {
       const id = normalizeUserId(acc.userId);
       if (!id || seen.has(id)) return;
       seen.add(id);
       const admin = acc.role === 'admin' || grants.includes(id);
-      rows.push({ userId: id, nickname: acc.nickname || id, level: admin ? 'admin' : 'member', registered: true });
+      rows.push({
+        userId: id,
+        nickname: acc.nickname || id,
+        level: admin ? 'admin' : 'member',
+        registered: true,
+        createdAt: acc.created_at || null
+      });
     });
     grants.forEach((id) => {
       if (seen.has(id)) return;
       seen.add(id);
-      rows.push({ userId: id, nickname: id, level: 'admin', registered: false });
+      rows.push({ userId: id, nickname: id, level: 'admin', registered: false, createdAt: null });
     });
     return rows;
   }
@@ -1574,22 +1587,78 @@
       const id = normalizeUserId(acc && acc.user_id);
       if (!id || seen.has(id)) return;
       seen.add(id);
+      const row = {
+        userId: id,
+        nickname: acc.nickname || id,
+        level: 'member',
+        registered: true,
+        createdAt: acc.created_at || null
+      };
       if (isOwnerId(id)) {
-        rows.push({ userId: ADMIN_ID, nickname: acc.nickname || ADMIN_NICKNAME, level: 'owner', registered: true });
-      } else {
-        const admin = String(acc.role || 'member') === 'admin';
-        rows.push({ userId: id, nickname: acc.nickname || id, level: admin ? 'admin' : 'member', registered: true });
+        row.userId = ADMIN_ID;
+        row.nickname = acc.nickname || ADMIN_NICKNAME;
+        row.level = 'owner';
+      } else if (String(acc.role || 'member') === 'admin') {
+        row.level = 'admin';
       }
+      rows.push(row);
     });
     if (!seen.has(ADMIN_ID)) {
-      rows.unshift({ userId: ADMIN_ID, nickname: ADMIN_NICKNAME, level: 'owner', registered: true });
+      rows.unshift({ userId: ADMIN_ID, nickname: ADMIN_NICKNAME, level: 'owner', registered: true, createdAt: null });
     }
     return rows;
+  }
+
+  /* created_at(UTC ISO/타임스탬프) → 가입일 YYYY-MM-DD (브라우저 현지 날짜) */
+  function formatJoinDate(value) {
+    if (!value) return '';
+    const raw = String(value);
+    const parsed = new Date(raw.replace(' ', 'T'));
+    if (Number.isNaN(parsed.getTime())) {
+      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw);
+      return m ? `${m[1]}-${m[2]}-${m[3]}` : '';
+    }
+    const y = parsed.getFullYear();
+    const mo = String(parsed.getMonth() + 1).padStart(2, '0');
+    const da = String(parsed.getDate()).padStart(2, '0');
+    return `${y}-${mo}-${da}`;
+  }
+
+  function filterRoleRows(rows) {
+    const q = state.roleQuery.trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter((row) =>
+      row.userId.toLowerCase().includes(q) ||
+      String(row.nickname || '').toLowerCase().includes(q)
+    );
+  }
+
+  function updateRoleSummary(allRows, shownRows) {
+    const box = $('roleSummary');
+    if (!box) return;
+    if (!Array.isArray(allRows)) {
+      box.textContent = '총 —명 · 관리자 —명';
+      return;
+    }
+    const total = allRows.length;
+    const adminCount = allRows.filter((row) => row.level === 'owner' || row.level === 'admin').length;
+    let text = `총 ${total}명 · 관리자 ${adminCount}명`;
+    if (state.roleQuery.trim()) text += ` · 검색 ${shownRows.length}명`;
+    box.textContent = text;
+  }
+
+  function updateRoleRefreshState() {
+    const btn = $('roleRefreshBtn');
+    if (!btn) return;
+    btn.disabled = Boolean(state.roleLoading);
+    btn.classList.toggle('spinning', Boolean(state.roleLoading));
+    btn.setAttribute('aria-busy', String(Boolean(state.roleLoading)));
   }
 
   function buildRoleRow(row) {
     const li = document.createElement('li');
     li.className = 'role-row';
+    li.dataset.userId = row.userId;
 
     const info = div('role-row-info');
     const nameRow = div('role-row-name');
@@ -1602,6 +1671,10 @@
     if (!row.registered) nameRow.append(span('role-badge pre', '사전 지정'));
     info.append(nameRow, span('role-row-id', `@${row.userId}${row.registered ? '' : ' · 아직 가입 전'}`));
 
+    const joined = formatJoinDate(row.createdAt);
+    const dateText = joined ? `가입일 ${joined}` : (row.registered ? '가입일 —' : '아직 가입 전');
+    info.append(span('role-row-date', dateText));
+
     const actionBox = div('role-row-action');
     if (row.level === 'owner') {
       actionBox.append(span('role-self-note', '본인 권한은 회수 불가'));
@@ -1609,7 +1682,7 @@
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'btn btn-sm ' + (row.level === 'admin' ? 'btn-role-revoke' : 'btn-role-grant');
-      btn.textContent = row.level === 'admin' ? '권한 회수' : '관리자 부여';
+      btn.textContent = row.level === 'admin' ? '권한 회수' : '관리자 주기';
       btn.dataset.roleAction = row.level === 'admin' ? 'revoke' : 'grant';
       btn.dataset.userId = row.userId;
       actionBox.append(btn);
@@ -1622,11 +1695,7 @@
     const list = $('roleList');
     if (!list) return;
     list.textContent = '';
-
-    if (PREVIEW_MODE) {
-      collectRoleRows().forEach((row) => list.append(buildRoleRow(row)));
-      return;
-    }
+    updateRoleRefreshState();
 
     const addRoleMessage = (text, addClass) => {
       const li = document.createElement('li');
@@ -1635,15 +1704,36 @@
       list.append(li);
     };
 
+    if (PREVIEW_MODE) {
+      const rows = collectRoleRows();
+      const shown = filterRoleRows(rows);
+      updateRoleSummary(rows, shown);
+      if (!shown.length && state.roleQuery.trim()) addRoleMessage('검색 결과가 없어요.');
+      shown.forEach((row) => list.append(buildRoleRow(row)));
+      return;
+    }
+
     if (Array.isArray(state.roleAccounts)) {
-      collectRoleRowsFromAccounts(state.roleAccounts).forEach((row) => list.append(buildRoleRow(row)));
+      const rows = collectRoleRowsFromAccounts(state.roleAccounts);
+      const shown = filterRoleRows(rows);
+      updateRoleSummary(rows, shown);
+      if (shown.length) {
+        shown.forEach((row) => list.append(buildRoleRow(row)));
+      } else if (state.roleQuery.trim()) {
+        addRoleMessage('검색 결과가 없어요.');
+      } else {
+        addRoleMessage('아직 가입한 회원이 없어요.');
+      }
       if (state.roleError) addRoleMessage(state.roleError);
     } else if (state.roleLoading) {
-      addRoleMessage('계정 목록을 불러오는 중…');
+      updateRoleSummary(null, []);
+      addRoleMessage('회원 목록을 불러오는 중…');
     } else if (state.roleError) {
+      updateRoleSummary(null, []);
       addRoleMessage(state.roleError);
     } else {
-      addRoleMessage('계정 목록이 아직 없어요.');
+      updateRoleSummary(null, []);
+      addRoleMessage('회원 목록이 아직 없어요.');
     }
   }
 
@@ -1761,6 +1851,9 @@
       toast('관리자 권한이 있는 계정만 열 수 있어요', 'error');
       return;
     }
+    state.roleQuery = '';
+    const search = $('roleSearchInput');
+    if (search) search.value = '';
     $('roleAddError').textContent = '';
     $('roleAddInput').classList.remove('invalid');
     renderRoleList();
@@ -1808,6 +1901,26 @@
     toast('로그아웃했어요');
     if (!$('composeOverlay').hidden) closeCompose();
     if (!$('resourceOverlay').hidden) closeResource();
+  }
+
+  /* 저장된 세션 토큰이 만료·무효(미리보기 시절 토큰 포함)일 때:
+     새로고침 없이 즉시 로그아웃하고 로그인 모달로 안내합니다. */
+  function handleExpiredSession() {
+    if (!state.session) return;
+    dashRequestSeq++;
+    setSession(null);
+    ['accountOverlay', 'roleOverlay'].forEach((id) => {
+      const overlay = $(id);
+      if (overlay && !overlay.hidden) closeOverlay(overlay);
+    });
+    if (!$('composeOverlay').hidden) closeCompose();
+    if (!$('resourceOverlay').hidden) closeResource();
+    if (window.BOSS_DASHBOARD) window.BOSS_DASHBOARD.showNotice(window.BOSS_DASHBOARD.expiredNotice);
+    toast('로그인 정보가 만료됐어요. 다시 로그인해 주세요.', 'error');
+    state.pendingAction = null;
+    openAuth('login');
+    const notice = $('authExpiredNotice');
+    if (notice) notice.hidden = false;
   }
 
   /* ===================== 오버레이 관리 ===================== */
@@ -2190,9 +2303,23 @@
     const admin = isAdminUser();
     const token = admin && s ? s.token : null;
 
-    if (!admin || !token || PREVIEW_MODE) {
+    if (PREVIEW_MODE) {
       dashRequestSeq++;
       clearDashboardMemory();
+      return;
+    }
+
+    if (!admin || !s) {
+      dashRequestSeq++;
+      clearDashboardMemory();
+      return;
+    }
+
+    // Supabase 모드 관리자인데 토큰이 없으면(미리보기 시절 저장된 세션 등) 만료로 처리
+    if (!token) {
+      dashRequestSeq++;
+      clearDashboardMemory();
+      handleExpiredSession();
       return;
     }
 
@@ -2219,33 +2346,48 @@
         return;
       }
 
-      // null 반환: 스냅샷 시드 전(초기화 전) 또는 관리자 권한이 아닌 토큰
+      // null 반환: 토큰 만료·무효이거나, 토큰은 유효하지만 대시보드 스냅샷이 아직 없을 때
+      // → 최고 관리자 포함 모든 계정에서 list_accounts_as_admin 으로 토큰 유효성을 확인
       state.dashboardData = null;
-      state.dashboardStatus = 'empty';
-      if (window.BOSS_DASHBOARD) window.BOSS_DASHBOARD.clearData();
-
-      if (!isOwnerId(s.userId)) {
-        try {
-          const accounts = await api.listAccountsAsAdmin(token);
-          if (seq !== dashRequestSeq) return;
-          if (!accounts && state.session && state.session.token === token) {
-            setSession(Object.assign({}, state.session, { role: 'member' }));
-            toast('관리자 권한이 회수되어 대시보드가 잠겼어요', 'error');
-          }
-        } catch (e) { /* DB 미초기화 등은 위 안내 문구로 충분 */ }
+      let accounts = null;
+      try {
+        accounts = await api.listAccountsAsAdmin(token);
+      } catch (checkErr) {
+        if (seq !== dashRequestSeq) return;
+        state.dashboardStatus = 'empty';
+        if (isSchemaMissingError(checkErr)) {
+          if (window.BOSS_DASHBOARD) window.BOSS_DASHBOARD.showNotice(window.BOSS_DASHBOARD.setupNotice);
+          return;
+        }
+        console.warn('[사장님 톡] 관리자 토큰을 확인하지 못했어요', checkErr);
+        state.dashboardStatus = 'error';
+        if (window.BOSS_DASHBOARD) window.BOSS_DASHBOARD.showNotice(window.BOSS_DASHBOARD.errorNotice);
+        return;
       }
+      if (seq !== dashRequestSeq) return;
+
+      if (!Array.isArray(accounts)) {
+        // 예전 미리보기 토큰·만료된 토큰 → 즉시 로그아웃 + 로그인 모달 안내
+        state.dashboardStatus = 'expired';
+        handleExpiredSession();
+        return;
+      }
+
+      // 토큰은 유효한 관리자이지만 등록된 정산 데이터가 아직 없음
+      state.dashboardStatus = 'empty';
+      if (window.BOSS_DASHBOARD) window.BOSS_DASHBOARD.showNotice(window.BOSS_DASHBOARD.noDataNotice);
     } catch (err) {
       if (seq !== dashRequestSeq) return;
       state.dashboardData = null;
       if (isSchemaMissingError(err)) {
-        state.dashboardStatus = 'empty';
-        if (window.BOSS_DASHBOARD) window.BOSS_DASHBOARD.clearData();
+        state.dashboardStatus = 'setup';
+        if (window.BOSS_DASHBOARD) window.BOSS_DASHBOARD.showNotice(window.BOSS_DASHBOARD.setupNotice);
         return;
       }
       console.warn('[사장님 톡] 대시보드 데이터를 불러오지 못했어요', err);
       state.dashboardStatus = 'error';
       if (window.BOSS_DASHBOARD) {
-        window.BOSS_DASHBOARD.showNotice('대시보드 데이터를 불러오지 못했어요. 잠시 후 새로고침해 주세요.');
+        window.BOSS_DASHBOARD.showNotice(window.BOSS_DASHBOARD.errorNotice);
       }
     }
   }
@@ -3613,13 +3755,29 @@
     $('accountClose').addEventListener('click', () => closeOverlay($('accountOverlay')));
     $('accountLogout').addEventListener('click', logout);
 
-    /* 관리자 권한 관리 */
+    /* 회원 · 권한 관리 */
     $('roleManageBtn').addEventListener('click', openRoleModal);
+    const adminBarBtn = $('adminBarBtn');
+    if (adminBarBtn) adminBarBtn.addEventListener('click', openRoleModal);
     $('accountRoleBtn').addEventListener('click', () => {
       closeOverlay($('accountOverlay'));
       openRoleModal();
     });
     $('roleClose').addEventListener('click', () => closeOverlay($('roleOverlay')));
+    const roleRefreshBtn = $('roleRefreshBtn');
+    if (roleRefreshBtn) {
+      roleRefreshBtn.addEventListener('click', () => {
+        if (PREVIEW_MODE) renderRoleList();
+        else loadAccountsFromServer();
+      });
+    }
+    const roleSearchInput = $('roleSearchInput');
+    if (roleSearchInput) {
+      roleSearchInput.addEventListener('input', (event) => {
+        state.roleQuery = event.target.value || '';
+        renderRoleList();
+      });
+    }
     $('roleAddForm').addEventListener('submit', handleRoleAddSubmit);
     $('roleAddInput').addEventListener('input', () => {
       $('roleAddError').textContent = '';

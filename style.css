@@ -309,7 +309,26 @@ a { color: inherit; }
 
 /* ---------- 미리보기 배지 ---------- */
 .mode-bar { position: relative; z-index: 40; }
-.wrap.mode-wrap { padding: 10px 14px 0; }
+.wrap.mode-wrap { padding: 10px 14px 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+
+/* 모바일에서만 보이는 관리자용 “회원 관리” 바 버튼 */
+.admin-bar-btn {
+  display: none;
+  align-items: center; gap: 5px;
+  height: 30px; padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--amber) 38%, var(--line-strong));
+  background: var(--amber-soft);
+  color: var(--amber-ink);
+  font-size: 12px; font-weight: 800; letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.admin-bar-btn:hover { filter: brightness(1.08); }
+.admin-bar-btn:active { transform: scale(0.96); }
+.admin-bar-sub { font-size: 10px; font-weight: 700; opacity: 0.72; }
+@media (max-width: 620px) {
+  .admin-bar-btn { display: inline-flex; }
+}
 .mode-badge {
   display: inline-flex;
   align-items: center;
@@ -1728,6 +1747,15 @@ a { color: inherit; }
 }
 
 /* ---------- 로그인 / 회원가입 ---------- */
+.auth-expired-notice {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--danger-soft);
+  border: 1px solid color-mix(in srgb, var(--danger) 32%, transparent);
+  color: var(--danger);
+  font-size: 12.5px; font-weight: 700; line-height: 1.45;
+}
 .auth-tabs {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -2529,11 +2557,32 @@ a { color: inherit; }
 }
 .btn-role:hover { filter: brightness(1.06); }
 
-.role-dialog { width: min(440px, 100%); max-height: 88dvh; overflow-y: auto; }
+.role-dialog { width: min(460px, 100%); max-height: 88dvh; overflow-y: auto; }
 .role-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .role-head .icon-btn { flex: 0 0 auto; width: 34px; height: 34px; border-radius: 10px; }
+.role-head-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.role-refresh-btn { font-size: 18px; font-weight: 800; line-height: 1; }
+.role-refresh-btn.spinning { animation: role-spin 0.8s linear infinite; }
+@keyframes role-spin { to { transform: rotate(360deg); } }
 .role-desc { margin: 4px 0 0; }
-.role-list { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.role-summary-row {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; margin-top: 12px; flex-wrap: wrap;
+}
+.role-summary {
+  display: inline-flex; align-items: center; height: 30px; padding: 0 11px;
+  border-radius: 999px;
+  background: var(--amber-soft);
+  border: 1px solid color-mix(in srgb, var(--amber) 25%, transparent);
+  color: var(--amber-ink);
+  font-size: 11.5px; font-weight: 800; letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.role-search-input {
+  flex: 1 1 150px; min-width: 0; width: auto;
+  height: 34px; font-size: 12px; border-radius: 10px;
+}
+.role-list { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .role-row {
   display: flex; align-items: center; justify-content: space-between;
   gap: 10px; padding: 9px 11px;
@@ -2545,6 +2594,7 @@ a { color: inherit; }
 .role-row-name { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
 .role-row-nick { font-size: 13px; font-weight: 800; color: var(--ink); letter-spacing: -0.01em; }
 .role-row-id { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.role-row-date { font-size: 10.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
 .role-badge.owner {
   background: linear-gradient(135deg, #F5C76A, #E23744);
   color: #1A0B0D;

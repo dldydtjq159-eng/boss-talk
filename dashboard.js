@@ -20,6 +20,10 @@
     { key: 'coupang', rootId: 'coupangDashCard' }
   ];
   const SETUP_NOTICE = '서버 DB 초기화가 아직 완료되지 않았어요. Supabase SQL Editor에서 schema.sql을 실행해 주세요.';
+  const LOADING_NOTICE = '대시보드 데이터를 불러오는 중...';
+  const EXPIRED_NOTICE = '로그인 세션이 만료됐어요. 로그아웃 후 다시 로그인해 주세요.';
+  const NO_DATA_NOTICE = '아직 등록된 정산 데이터가 없어요.';
+  const ERROR_NOTICE = '대시보드 데이터를 불러오지 못했어요. 잠시 후 새로고침해 주세요.';
 
   let DATA = null;
 
@@ -334,16 +338,19 @@
   }
 
   function showNotice(message) {
-    const text = message || SETUP_NOTICE;
+    const text = message || LOADING_NOTICE;
     PLATFORMS.forEach(({ rootId }) => {
       const root = document.getElementById(rootId);
       if (root) renderNotice(root, text);
     });
   }
 
+  function showSetupNotice() { showNotice(SETUP_NOTICE); }
+  function showExpiredNotice() { showNotice(EXPIRED_NOTICE); }
+
   function clearData() {
     DATA = null;
-    showNotice(SETUP_NOTICE);
+    showNotice(LOADING_NOTICE);
   }
 
   function setData(data) {
@@ -357,15 +364,21 @@
   }
 
   window.BOSS_DASHBOARD = {
-    version: '2.0.0',
+    version: '2.1.0',
     setupNotice: SETUP_NOTICE,
+    loadingNotice: LOADING_NOTICE,
+    expiredNotice: EXPIRED_NOTICE,
+    noDataNotice: NO_DATA_NOTICE,
+    errorNotice: ERROR_NOTICE,
     setData,
     clearData,
     showNotice,
+    showSetupNotice,
+    showExpiredNotice,
     hasData: () => Boolean(DATA)
   };
-  window.__BOSS_TALK_DASH__ = { version: '2.0.0', hasData: () => Boolean(DATA) };
+  window.__BOSS_TALK_DASH__ = { version: '2.1.0', hasData: () => Boolean(DATA) };
 
-  /* 시작 상태: 데이터 로드 전 — 초기화 안내 문구 */
+  /* 시작 상태: 데이터 로드 전 — 로딩 안내 문구 */
   clearData();
 })();
