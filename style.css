@@ -2938,6 +2938,10 @@ a { color: inherit; }
   .role-head-actions .icon-btn { width: 44px; height: 44px; }
   .chip { height: 40px; padding: 0 15px; font-size: 13.5px; }
   .search-box { height: 48px; }
+  /* 좌은 화면에서도 16px 글자와 함께 숫자 placeholder가 잘리지 않게 */
+  .calc-input { padding-left: 9px; padding-right: 9px; }
+  .calc-input::placeholder,
+  .plat-field .calc-input::placeholder { font-size: 13.5px; letter-spacing: -0.02em; }
   .search-clear { width: 36px; height: 36px; }
   .dialog-actions .btn { height: 46px; }
   .back-btn { min-height: 42px; }
