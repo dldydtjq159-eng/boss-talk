@@ -2642,3 +2642,146 @@ a { color: inherit; }
   font-size: 10px; padding: 1px 4px; border-radius: 5px;
   background: var(--surface-2); color: var(--ink-2);
 }
+
+/* =========================================================
+   대시보드 하위 탭(정산·매출 | 리뷰) · 고객 리뷰
+   ========================================================= */
+.dash-tabs {
+  margin-top: 12px;
+  display: grid; grid-template-columns: 1fr 1fr; gap: 4px;
+  padding: 4px;
+  border-radius: 13px;
+  background: var(--dc-chart-bg);
+  border: 1px solid var(--dc-panel-line);
+}
+.dash-tab {
+  height: 36px;
+  border: none; border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px; font-weight: 800; letter-spacing: -0.01em;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.dash-tab:hover { color: var(--ink); }
+.dash-tab.active {
+  background: var(--dc-chip-bg);
+  color: var(--dc-updated);
+  box-shadow: inset 0 0 0 1px var(--dc-chip-line);
+}
+
+.dash-block--reviews { padding-bottom: 13px; }
+.dash-review-updated { margin: 8px 0 0; }
+.dash-review-filters { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
+.dash-review-chip {
+  height: 27px; padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--dc-chip-line);
+  background: var(--dc-chip-bg);
+  color: var(--dc-chip-ink);
+  font-size: 10.5px; font-weight: 800; white-space: nowrap;
+  transition: filter 0.15s ease, transform 0.1s ease;
+}
+.dash-review-chip.active {
+  background: var(--dc-accent);
+  border-color: transparent;
+  color: #0B1220;
+}
+.dash-review-chip:hover { filter: brightness(1.08); }
+.dash-review-chip:active { transform: scale(0.96); }
+
+.dash-review-summary { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
+.dash-review-summary-item {
+  display: inline-flex; align-items: center;
+  height: 24px; padding: 0 9px;
+  border-radius: 999px;
+  background: var(--surface-2); border: 1px solid var(--line);
+  color: var(--ink-2);
+  font-size: 10.5px; font-weight: 800; white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.dash-review-summary-item.is-done {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 30%, transparent);
+  background: var(--ok-soft);
+}
+.dash-review-summary-item.is-pending {
+  color: var(--amber-ink);
+  border-color: color-mix(in srgb, var(--amber) 30%, transparent);
+  background: var(--amber-soft);
+}
+
+.dash-review-list { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 9px; }
+.dash-review-card {
+  padding: 11px 12px;
+  border-radius: 13px;
+  background: var(--dc-chart-bg);
+  border: 1px solid var(--dc-panel-line);
+}
+.dash-review-top { display: flex; align-items: center; gap: 6px; }
+.dash-review-stars { font-size: 13px; letter-spacing: 0.5px; color: #F5C76A; line-height: 1; }
+.dash-review-rating { font-size: 11px; font-weight: 800; color: var(--muted); font-variant-numeric: tabular-nums; }
+.dash-review-meta {
+  margin-top: 6px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 3px 7px;
+  font-size: 10.5px; color: var(--muted);
+}
+.dash-review-store { font-weight: 800; color: var(--dc-updated); }
+.dash-review-author { font-weight: 700; color: var(--ink-2); }
+.dash-review-date { font-variant-numeric: tabular-nums; }
+.dash-review-menu { margin: 6px 0 0; font-size: 10.5px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; }
+.dash-review-body { margin: 6px 0 0; font-size: 12.5px; line-height: 1.55; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.dash-review-body.is-empty { color: var(--muted); font-style: italic; }
+.dash-review-photos { margin: 5px 0 0; font-size: 10.5px; font-weight: 700; color: var(--muted); }
+.dash-review-reply {
+  margin-top: 8px; padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--dc-panel-line);
+  background: var(--surface-2);
+}
+.dash-review-reply.is-done {
+  border-color: color-mix(in srgb, var(--ok) 26%, var(--dc-panel-line));
+}
+.dash-review-reply-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; }
+.dash-review-reply-label { font-size: 10px; font-weight: 800; color: var(--muted); }
+.dash-review-reply-badge {
+  display: inline-flex; align-items: center;
+  height: 18px; padding: 0 7px;
+  border-radius: 999px;
+  font-size: 9.5px; font-weight: 800; white-space: nowrap;
+}
+.dash-review-reply-badge.done { background: var(--ok-soft); color: var(--ok); }
+.dash-review-reply-badge.pending { background: var(--amber-soft); color: var(--amber-ink); }
+.dash-review-reply-date { font-size: 9.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.dash-review-reply-text { margin: 5px 0 0; font-size: 11.5px; line-height: 1.55; color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.dash-review-reply-text.is-empty { color: var(--faint); font-style: italic; }
+.dash-review-empty {
+  margin-top: 10px; padding: 16px 12px;
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  border-radius: 12px;
+  border: 1px dashed var(--dc-panel-line);
+  background: var(--dc-chart-bg);
+  text-align: center;
+}
+.dash-review-empty-ic { font-size: 20px; line-height: 1; }
+.dash-review-empty-text { margin: 0; font-size: 11.5px; line-height: 1.5; color: var(--muted); }
+.dash-review-more {
+  width: 100%; margin-top: 10px; height: 38px;
+  border-radius: 11px;
+  border: 1px solid var(--dc-panel-line);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 12px; font-weight: 800;
+}
+.dash-review-more:hover { filter: brightness(1.06); }
+
+/* 전용 대시보드 탭(배민·쿠팡)에서는 일반 피드/빈 게시판 박스를 숨김 */
+.feed-toolbar[hidden], .feed-list[hidden], .empty[hidden] { display: none !important; }
+.feed-readonly-note {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px dashed var(--line-strong);
+  font-size: 11.5px; line-height: 1.5; color: var(--muted);
+  text-align: center;
+}

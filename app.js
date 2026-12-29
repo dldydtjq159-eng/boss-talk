@@ -42,7 +42,9 @@
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
 
   const CATEGORIES = ['전체', '원가율 계산', '배민', '쿠팡', '자료실', '자유', '매출·정산', '식자재', '리뷰·CS', '질문'];
-  const WRITE_CATEGORIES = ['배민', '쿠팡', '자유', '매출·정산', '식자재', '리뷰·CS', '질문', '원가율 계산'];
+  // 배민·쿠팡·매출·정산 게시판은 읽기 전용(전용 대시보드·리뷰 탭) — 글쓰기 카테고리에서 제외
+  const WRITE_BLOCKED_CATEGORIES = ['배민', '쿠팡', '매출·정산'];
+  const WRITE_CATEGORIES = ['자유', '원가율 계산', '식자재', '리뷰·CS', '질문'];
   const CATEGORY_CLASS = {
     '배민': 'cat-baemin',
     '쿠팡': 'cat-coupang',
@@ -2164,10 +2166,13 @@
 
   function updateWriteLabels() {
     const isResource = state.category === '자료실';
+    const blocked = WRITE_BLOCKED_CATEGORIES.includes(state.category);
     $('headerWriteLabel').textContent = isResource ? '자료 올리기' : '글쓰기';
     $('fabWriteLabel').textContent = isResource ? '자료 올리기' : '글쓰기';
     $('headerWriteBtn').setAttribute('aria-label', isResource ? '자료실에 자료 올리기' : '새 글 쓰기');
     $('fabWrite').setAttribute('aria-label', isResource ? '자료실에 자료 올리기' : '새 글 쓰기');
+    $('headerWriteBtn').hidden = blocked;
+    $('fabWrite').hidden = blocked;
     $('resourceBanner').hidden = !isResource;
   }
 
@@ -2188,8 +2193,18 @@
     const empty = $('feedEmpty');
     const countEl = $('feedCount');
     const emptyWriteBtn = $('emptyWriteBtn');
+    const feedToolbar = $('feedToolbar');
     listBox.textContent = '';
     if (emptyWriteBtn) emptyWriteBtn.hidden = false;
+
+    // 배민·쿠팡 탭은 전용 대시보드·리뷰 영역만 보여 주고 일반 피드/빈 박스는 숨깁니다.
+    const platformOnly = state.category === '배민' || state.category === '쿠팡';
+    if (feedToolbar) feedToolbar.hidden = platformOnly;
+    listBox.hidden = platformOnly;
+    if (platformOnly) {
+      empty.hidden = true;
+      return;
+    }
 
     if (state.loading) {
       countEl.textContent = '불러오는 중…';
@@ -2223,6 +2238,12 @@
 
     if (!list.length) {
       empty.hidden = false;
+      if (WRITE_BLOCKED_CATEGORIES.includes(state.category)) {
+        $('emptyTitle').textContent = '이 게시판은 읽기 전용이에요';
+        $('emptyDesc').textContent = '배민·쿠팡·매출·정산 게시판에는 글을 쓸 수 없어요. 사장님 간 이야기는 자유·질문 게시판에 남겨 주세요.';
+        if (emptyWriteBtn) emptyWriteBtn.hidden = true;
+        return;
+      }
       if (q) {
         $('emptyTitle').textContent = '검색 결과가 없어요';
         $('emptyDesc').textContent = `‘${q}’에 맞는 글이 없어요. 다른 검색어로 찾아보거나 첫 글을 남겨보세요.`;
@@ -3243,7 +3264,11 @@
       }
     };
 
-    if (!WRITE_CATEGORIES.includes(category)) fail(null, 'postCategoryError', '카테고리를 선택해 주세요.');
+    if (!WRITE_CATEGORIES.includes(category)) {
+      fail(null, 'postCategoryError', WRITE_BLOCKED_CATEGORIES.includes(category)
+        ? '배민·쿠팡·매출·정산 게시판은 읽기 전용이에요. 자유·질문 게시판에 남겨 주세요.'
+        : '카테고리를 선택해 주세요.');
+    }
     if (title.length < 2) fail('postTitle', 'postTitleError', '제목은 2자 이상 입력해 주세요.');
     else if (title.length > 80) fail('postTitle', 'postTitleError', '제목은 80자까지 입력할 수 있어요.');
     if (body.length < 2) fail('postBody', 'postBodyError', '본문을 입력해 주세요.');
@@ -3330,7 +3355,7 @@
     $('resourceFileInput').value = '';
     state.resourceFile = null;
     renderSelectedFile('resource');
-    state.resourceCategory = (state.category !== '전체' && state.category !== '자료실') ? state.category : '자유';
+    state.resourceCategory = WRITE_CATEGORIES.includes(state.category) ? state.category : '자유';
     renderResourceCategories();
     updateResourceCounters();
     $('resourceWriter').textContent = `${state.session.nickname}(${state.session.userId}) 님으로 올라가요.`;
@@ -3428,6 +3453,10 @@
   }
 
   function primaryWriteAction() {
+    if (WRITE_BLOCKED_CATEGORIES.includes(state.category)) {
+      toast('이 게시판은 읽기 전용이에요. 자유·질문 게시판에 글을 써 주세요.', 'error');
+      return;
+    }
     if (state.category === '자료실') openResourceCompose();
     else openCompose();
   }

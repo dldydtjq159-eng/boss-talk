@@ -295,6 +295,271 @@
     return block;
   }
 
+  /* ===================== 5. 고객 리뷰 하위 탭 ===================== */
+  const REVIEW_EMPTY_TEXT = '최신 리뷰를 불러오는 중이거나 아직 동기화 전이에요. 곧 업데이트됩니다.';
+  const REVIEW_PAGE_SIZE = 20;
+  const TAB_STATE = { baemin: 'settle', coupang: 'settle' };
+  const REVIEW_FILTER = { baemin: 'all', coupang: 'all' };
+  const REVIEW_LIMIT = { baemin: REVIEW_PAGE_SIZE, coupang: REVIEW_PAGE_SIZE };
+
+  function pickFirst(obj, keys) {
+    if (!obj) return undefined;
+    for (let i = 0; i < keys.length; i++) {
+      const v = obj[keys[i]];
+      if (v !== undefined && v !== null && v !== '') return v;
+    }
+    return undefined;
+  }
+
+  /* d.reviews 는 배열이거나 { updatedAt, stores: [...], items: [...] } 형태를 모두 허용 */
+  function normalizeReviewsRaw(raw) {
+    if (Array.isArray(raw)) return { items: raw, stores: [], updatedAt: '' };
+    if (raw && typeof raw === 'object') {
+      const items = Array.isArray(raw.items) ? raw.items : (Array.isArray(raw.reviews) ? raw.reviews : null);
+      const stores = Array.isArray(raw.stores) ? raw.stores : [];
+      return { items, stores, updatedAt: raw.updatedAt || raw.updated_at || '' };
+    }
+    return null;
+  }
+
+  function storeNameOfStore(store) {
+    if (!store) return '';
+    if (typeof store === 'string') return store;
+    return String(pickFirst(store, ['name', 'storeName', 'store_name', 'shopName', 'title']) || '');
+  }
+
+  function reviewStoreName(item) {
+    return String(pickFirst(item, ['storeName', 'store_name', 'store', 'shopName', 'shop_name']) || '');
+  }
+
+  function reviewRating(item) {
+    const n = Number(pickFirst(item, ['rating', 'score', 'stars', 'star', 'grade']));
+    if (!Number.isFinite(n)) return 0;
+    return Math.max(0, Math.min(5, n));
+  }
+
+  function reviewAuthor(item) {
+    return String(pickFirst(item, ['author', 'reviewer', 'nickname', 'writer', 'userName', 'user_name', 'customer']) || '고객');
+  }
+
+  function reviewDateRaw(item) {
+    return String(pickFirst(item, ['date', 'createdAt', 'created_at', 'writtenAt', 'written_at', 'orderDate']) || '');
+  }
+
+  function fmtReviewDate(value) {
+    if (!value) return '';
+    const raw = String(value).trim();
+    const m = /^([0-9]{4})[-./]([0-9]{1,2})[-./]([0-9]{1,2})/.exec(raw);
+    if (m) return `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`;
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return raw;
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function reviewMenu(item) {
+    const v = pickFirst(item, ['menu', 'orderMenu', 'order_menu', 'orderItems', 'order_items', 'menus', 'items']);
+    if (Array.isArray(v)) {
+      return v.map((x) => {
+        if (typeof x === 'string') return x;
+        if (x && typeof x === 'object') {
+          const name = pickFirst(x, ['name', 'menu', 'title', 'menuName', 'menu_name']) || '';
+          const qty = pickFirst(x, ['quantity', 'qty', 'count']);
+          return qty ? `${name} ${qty}` : name;
+        }
+        return '';
+      }).filter(Boolean).join(', ');
+    }
+    return v ? String(v) : '';
+  }
+
+  function reviewBody(item) {
+    const v = pickFirst(item, ['body', 'content', 'text', 'review', 'reviewText', 'review_text', 'message']);
+    return v ? String(v) : '';
+  }
+
+  function reviewPhotoCount(item) {
+    const arr = pickFirst(item, ['photos', 'images', 'photoUrls', 'photo_urls']);
+    if (Array.isArray(arr)) return arr.length;
+    const n = Number(pickFirst(item, ['photoCount', 'photo_count', 'imageCount', 'image_count', 'photosCount', 'photos_count']));
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  }
+
+  function reviewReply(item) {
+    const r = pickFirst(item, ['reply', 'ownerReply', 'owner_reply', 'answer', 'ownerComment', 'owner_comment', 'replyText', 'reply_text']);
+    if (!r) return null;
+    if (typeof r === 'string') {
+      return { text: r, date: fmtReviewDate(pickFirst(item, ['replyDate', 'reply_date', 'answeredAt', 'answered_at']) || '') };
+    }
+    if (typeof r === 'object') {
+      const text = pickFirst(r, ['text', 'body', 'content', 'comment', 'reply', 'message']);
+      if (!text) return null;
+      return {
+        text: String(text),
+        date: fmtReviewDate(pickFirst(r, ['date', 'createdAt', 'created_at', 'answeredAt', 'answered_at']) || '')
+      };
+    }
+    return null;
+  }
+
+  function buildReviewCard(item) {
+    const rating = reviewRating(item);
+    const filled = Math.max(0, Math.min(5, Math.round(rating)));
+    const card = el('li', 'dash-review-card');
+
+    const top = el('div', 'dash-review-top');
+    const stars = el('span', 'dash-review-stars', '★'.repeat(filled) + '☆'.repeat(5 - filled));
+    stars.setAttribute('aria-label', `별점 ${rating}점 (5점 만점)`);
+    top.append(stars, el('strong', 'dash-review-rating', rating.toFixed(1)));
+    card.append(top);
+
+    const meta = el('div', 'dash-review-meta');
+    const storeName = reviewStoreName(item);
+    if (storeName) meta.append(el('span', 'dash-review-store', storeName));
+    meta.append(el('span', 'dash-review-author', reviewAuthor(item)));
+    const dateText = fmtReviewDate(reviewDateRaw(item));
+    if (dateText) meta.append(el('span', 'dash-review-date', dateText));
+    card.append(meta);
+
+    const menu = reviewMenu(item);
+    if (menu) card.append(el('p', 'dash-review-menu', `주문 ${menu}`));
+
+    const body = reviewBody(item);
+    card.append(el('p', 'dash-review-body' + (body ? '' : ' is-empty'), body || '리뷰 내용 없이 별점만 남겼어요.'));
+
+    const photos = reviewPhotoCount(item);
+    if (photos > 0) card.append(el('p', 'dash-review-photos', `📷 사진 ${photos}장`));
+
+    const reply = reviewReply(item);
+    const replyBox = el('div', 'dash-review-reply' + (reply ? ' is-done' : ' is-pending'));
+    const rhead = el('div', 'dash-review-reply-head');
+    rhead.append(el('span', 'dash-review-reply-label', '사장님 답글'));
+    rhead.append(el('span', 'dash-review-reply-badge' + (reply ? ' done' : ' pending'), reply ? '답글 완료' : '미답변'));
+    if (reply && reply.date) rhead.append(el('span', 'dash-review-reply-date', reply.date));
+    replyBox.append(rhead);
+    replyBox.append(el('p', 'dash-review-reply-text' + (reply ? '' : ' is-empty'), reply ? reply.text : '아직 사장님 답글이 등록되지 않았어요.'));
+    card.append(replyBox);
+    return card;
+  }
+
+  function buildReviews(platform, d) {
+    const block = el('section', 'dash-block dash-block--reviews');
+    block.append(blockHead('고객 리뷰', ''));
+
+    const raw = normalizeReviewsRaw(d.reviews);
+    if (!raw || !Array.isArray(raw.items)) {
+      const empty = el('div', 'dash-review-empty');
+      empty.setAttribute('role', 'status');
+      empty.append(el('span', 'dash-review-empty-ic', '💬'), el('p', 'dash-review-empty-text', REVIEW_EMPTY_TEXT));
+      block.append(empty);
+      return block;
+    }
+
+    const items = raw.items.filter((it) => it && typeof it === 'object');
+    const storeNames = [];
+    raw.stores.forEach((s) => {
+      const n = storeNameOfStore(s);
+      if (n && !storeNames.includes(n)) storeNames.push(n);
+    });
+    items.forEach((it) => {
+      const n = reviewStoreName(it);
+      if (n && !storeNames.includes(n)) storeNames.push(n);
+    });
+
+    if (REVIEW_FILTER[platform] !== 'all' && !storeNames.includes(REVIEW_FILTER[platform])) {
+      REVIEW_FILTER[platform] = 'all';
+    }
+    const activeStore = REVIEW_FILTER[platform];
+    const filtered = activeStore === 'all' ? items : items.filter((it) => reviewStoreName(it) === activeStore);
+
+    if (raw.updatedAt) {
+      const up = el('p', 'dash-updated dash-review-updated');
+      up.append(el('span', 'dash-live-dot'), document.createTextNode(`리뷰 업데이트 ${raw.updatedAt} 기준`));
+      block.append(up);
+    }
+
+    if (storeNames.length) {
+      const filters = el('div', 'dash-review-filters');
+      filters.setAttribute('role', 'tablist');
+      filters.setAttribute('aria-label', '매장별 리뷰 필터');
+      const addChip = (key, label, count) => {
+        const btn = el('button', 'dash-review-chip' + (activeStore === key ? ' active' : ''), `${label} ${fmtNum(count)}`);
+        btn.type = 'button';
+        btn.setAttribute('role', 'tab');
+        btn.setAttribute('aria-selected', String(activeStore === key));
+        btn.addEventListener('click', () => {
+          if (REVIEW_FILTER[platform] === key) return;
+          REVIEW_FILTER[platform] = key;
+          REVIEW_LIMIT[platform] = REVIEW_PAGE_SIZE;
+          render(platform);
+        });
+        filters.append(btn);
+      };
+      addChip('all', '전체', items.length);
+      storeNames.forEach((name) => {
+        addChip(name, name, items.filter((it) => reviewStoreName(it) === name).length);
+      });
+      block.append(filters);
+    }
+
+    if (!filtered.length) {
+      const empty = el('div', 'dash-review-empty');
+      empty.setAttribute('role', 'status');
+      empty.append(el('span', 'dash-review-empty-ic', '💬'), el('p', 'dash-review-empty-text', '아직 등록된 리뷰가 없어요.'));
+      block.append(empty);
+      return block;
+    }
+
+    const rated = filtered.filter((it) => reviewRating(it) > 0);
+    const avg = rated.length ? (rated.reduce((sum, it) => sum + reviewRating(it), 0) / rated.length) : 0;
+    const answered = filtered.filter((it) => Boolean(reviewReply(it))).length;
+    const pending = filtered.length - answered;
+    const summary = el('div', 'dash-review-summary');
+    summary.append(
+      el('span', 'dash-review-summary-item', `총 ${fmtNum(filtered.length)}건`),
+      el('span', 'dash-review-summary-item', `평균 ★ ${avg.toFixed(1)}`),
+      el('span', 'dash-review-summary-item is-done', `답글 완료 ${fmtNum(answered)}`),
+      el('span', 'dash-review-summary-item is-pending', `미답변 ${fmtNum(pending)}`)
+    );
+    block.append(summary);
+
+    const limit = Math.max(REVIEW_PAGE_SIZE, REVIEW_LIMIT[platform] || REVIEW_PAGE_SIZE);
+    const shown = filtered.slice(0, limit);
+    const list = el('ul', 'dash-review-list');
+    shown.forEach((item) => list.append(buildReviewCard(item)));
+    block.append(list);
+
+    if (filtered.length > shown.length) {
+      const more = el('button', 'dash-review-more', `리뷰 더 보기 (${fmtNum(filtered.length - shown.length)}건 남음)`);
+      more.type = 'button';
+      more.addEventListener('click', () => {
+        REVIEW_LIMIT[platform] = limit + REVIEW_PAGE_SIZE;
+        render(platform);
+      });
+      block.append(more);
+    }
+    return block;
+  }
+
+  function buildDashTabs(platform) {
+    const tabs = el('div', 'dash-tabs');
+    tabs.setAttribute('role', 'tablist');
+    tabs.setAttribute('aria-label', platform === 'baemin' ? '배민 대시보드 하위 메뉴' : '쿠팡 대시보드 하위 메뉴');
+    const active = TAB_STATE[platform] || 'settle';
+    [['settle', '정산·매출'], ['reviews', '리뷰']].forEach(([key, label]) => {
+      const btn = el('button', 'dash-tab' + (active === key ? ' active' : ''), label);
+      btn.type = 'button';
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('aria-selected', String(active === key));
+      btn.addEventListener('click', () => {
+        if (TAB_STATE[platform] === key) return;
+        TAB_STATE[platform] = key;
+        render(platform);
+      });
+      tabs.append(btn);
+    });
+    return tabs;
+  }
+
   /* ===================== 카드 전체 렌더 ===================== */
   function render(platform) {
     if (!DATA) return;
@@ -316,6 +581,13 @@
     updated.append(el('span', 'dash-live-dot'), document.createTextNode(`업데이트 ${DATA.updatedAt} 기준`));
 
     root.append(head, sub, updated);
+    root.append(buildDashTabs(platform));
+
+    if ((TAB_STATE[platform] || 'settle') === 'reviews') {
+      root.append(buildReviews(platform, d));
+      return;
+    }
+
     root.append(buildScheduled(platform, d));
     root.append(buildDaily7(platform, d));
     root.append(buildStore7(d, platform));
@@ -364,7 +636,7 @@
   }
 
   window.BOSS_DASHBOARD = {
-    version: '2.1.0',
+    version: '2.2.0',
     setupNotice: SETUP_NOTICE,
     loadingNotice: LOADING_NOTICE,
     expiredNotice: EXPIRED_NOTICE,
@@ -377,7 +649,7 @@
     showExpiredNotice,
     hasData: () => Boolean(DATA)
   };
-  window.__BOSS_TALK_DASH__ = { version: '2.1.0', hasData: () => Boolean(DATA) };
+  window.__BOSS_TALK_DASH__ = { version: '2.2.0', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE) };
 
   /* 시작 상태: 데이터 로드 전 — 로딩 안내 문구 */
   clearData();
