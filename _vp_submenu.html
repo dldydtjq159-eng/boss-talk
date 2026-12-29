@@ -11,10 +11,11 @@
 </head>
 <body>
 <script>
-  var w = Number(new URLSearchParams(location.search).get('w') || 390);
+  var params = new URLSearchParams(location.search);
+  var w = Number(params.get('w') || 390);
   if (!(w >= 280 && w <= 1600)) w = 390;
   var f = document.createElement('iframe');
-  f.src = '/?v=vp-' + w;
+  f.src = '/?v=' + (params.get('v') || ('vp-' + w));
   f.style.width = w + 'px';
   f.setAttribute('data-vp', String(w));
   f.title = 'viewport ' + w;
