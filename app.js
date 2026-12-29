@@ -70,11 +70,11 @@
   // 일반 게시판이지만 관리자에게는 배민+쿠팡 통합 매출·정산 대시보드 탭으로 보이는 게시판(내부 키 고정)
   const COMBINED_TAB = '매출·정산';
   const DEFAULT_BOARDS = [
-    { name: '자유', description: '일상·운영 이야기', sort_order: 10, writable: true },
-    { name: '식자재', description: '재료·시세·구매처', sort_order: 20, writable: true },
-    { name: '리뷰·CS', description: '리뷰·고객 응대', sort_order: 30, writable: true },
-    { name: '질문', description: '궁금한 점 질문', sort_order: 40, writable: true },
-    { name: '매출·정산', description: '매출·정산 이야기 (읽기 전용)', sort_order: 50, writable: false }
+    { name: '자유', description: '일상·운영 이야기', sort_order: 10, writable: true, parent_name: null },
+    { name: '식자재', description: '재료·시세·구매처', sort_order: 20, writable: true, parent_name: null },
+    { name: '리뷰·CS', description: '리뷰·고객 응대', sort_order: 30, writable: true, parent_name: null },
+    { name: '질문', description: '궁금한 점 질문', sort_order: 40, writable: true, parent_name: null },
+    { name: '매출·정산', description: '매출·정산 이야기 (읽기 전용)', sort_order: 50, writable: false, parent_name: null }
   ];
   const CATEGORY_CLASS = {
     '배민': 'cat-baemin',
@@ -108,6 +108,7 @@
         description: String(b.description || ''),
         sort_order: Number(b.sort_order) || 100,
         writable: b.writable !== false,
+        parent_name: b.parent_name ? String(b.parent_name) : null,
         created_at: b.created_at || null
       }))
       .sort((a, b) => (a.sort_order - b.sort_order) || a.name.localeCompare(b.name, 'ko'));
@@ -117,10 +118,41 @@
     return state.boards.find((b) => b.name === name) || null;
   }
 
-  // 상단 탭 전체 목록: 고정 탭 + 일반 게시판(sort_order 순)
+  /* ----- 하위 메뉴(게시판 1단계 계층) -----
+     · parent_name 이 null/빈칸이면 최상위 메뉴, 값이 있으면 그 부모 아래의 하위 메뉴
+     · 부모가 사라진 게시판은 안전하게 최상위 메뉴로 취급 */
+  function hasBoard(name) {
+    return state.boards.some((b) => b.name === name);
+  }
+
+  function topLevelBoards() {
+    return state.boards.filter((b) => !b.parent_name || b.parent_name === b.name || !hasBoard(b.parent_name));
+  }
+
+  function childrenOf(name) {
+    return state.boards.filter((b) => b.parent_name === name && b.name !== name);
+  }
+
+  function hasChildren(name) {
+    return childrenOf(name).length > 0;
+  }
+
+  // 화면 표시 순서: 최상위 메뉴 바로 뒤에 그 하위 메뉴들이 sort_order 순으로 이어집니다.
+  function orderedBoards() {
+    const out = [];
+    const seen = new Set();
+    const push = (b) => { if (!seen.has(b.name)) { seen.add(b.name); out.push(b); } };
+    topLevelBoards().forEach((b) => {
+      push(b);
+      childrenOf(b.name).forEach(push);
+    });
+    state.boards.forEach(push);
+    return out;
+  }
+
+  // 상단 탭 전체 목록: 고정 탭 + 최상위 일반 게시판(sort_order 순) — 하위 메뉴는 드롭다운에 보입니다
   function allCategories() {
-    const names = state.boards.map((b) => b.name).filter((n) => !FIXED_TABS.includes(n));
-    return FIXED_TABS.concat(names);
+    return FIXED_TABS.concat(topLevelBoards().map((b) => b.name));
   }
 
   // 글쓰기에서 고를 수 있는 카테고리: '원가율 계산' + 글쓰기 허용 게시판
@@ -147,7 +179,8 @@
   }
 
   function ensureValidCategory() {
-    if (!allCategories().includes(state.category)) state.category = '전체';
+    if (FIXED_TABS.includes(state.category)) return;
+    if (!state.boards.some((b) => b.name === state.category)) state.category = '전체';
   }
 
   /* ===================== 탭·게시판 표시 이름(라벨) =====================
@@ -896,7 +929,7 @@
       return sortBoards(Array.isArray(db.boards) ? db.boards : cloneDefaultBoards());
     },
 
-    async addBoardAsAdmin(session, name, description, writable) {
+    async addBoardAsAdmin(session, name, description, writable, parentName) {
       if (!session || session.role !== 'admin') return { ok: false, reason: 'forbidden' };
       const vName = String(name || '').trim();
       if (charLength(vName) < 1 || charLength(vName) > 12) return { ok: false, reason: 'invalid_name' };
@@ -904,12 +937,20 @@
       const db = previewDb.read();
       const boards = Array.isArray(db.boards) ? db.boards : cloneDefaultBoards();
       if (boards.some((b) => b.name === vName)) return { ok: false, reason: 'duplicate' };
+      const parent = String(parentName || '').trim() || null;
+      if (parent) {
+        if (parent === vName) return { ok: false, reason: 'invalid_parent' };
+        const p = boards.find((b) => b.name === parent);
+        if (!p) return { ok: false, reason: 'parent_not_found' };
+        if (p.parent_name) return { ok: false, reason: 'invalid_parent' };
+      }
       const maxSort = boards.reduce((m, b) => Math.max(m, Number(b.sort_order) || 0), 0);
       const board = {
         name: vName,
         description: Array.from(String(description || '').trim()).slice(0, 80).join(''),
         sort_order: maxSort + 10,
         writable: writable !== false,
+        parent_name: parent,
         created_at: new Date().toISOString()
       };
       db.boards = sortBoards(boards.concat(board));
@@ -924,6 +965,8 @@
       const db = previewDb.read();
       const boards = Array.isArray(db.boards) ? db.boards : cloneDefaultBoards();
       if (!boards.some((b) => b.name === vName)) return { ok: false, reason: 'not_found' };
+      const childCount = boards.filter((b) => b.parent_name === vName).length;
+      if (childCount > 0) return { ok: false, reason: 'has_children', child_count: childCount };
       const deletedIds = new Set(db.posts.filter((p) => normalizeCategory(p.category) === vName).map((p) => p.id));
       db.posts = db.posts.filter((p) => !deletedIds.has(p.id));
       db.comments = db.comments.filter((c) => !deletedIds.has(c.post_id));
@@ -932,6 +975,28 @@
       db.boards = boards.filter((b) => b.name !== vName);
       previewDb.write(db);
       return { ok: true, name: vName, deleted_posts_count: deletedIds.size };
+    },
+
+    async setBoardParentAsAdmin(session, name, parentName) {
+      if (!session || session.role !== 'admin') return { ok: false, reason: 'forbidden' };
+      const vName = String(name || '').trim();
+      if (FIXED_TABS.includes(vName)) return { ok: false, reason: 'locked' };
+      const db = previewDb.read();
+      const boards = Array.isArray(db.boards) ? db.boards : cloneDefaultBoards();
+      const board = boards.find((b) => b.name === vName);
+      if (!board) return { ok: false, reason: 'not_found' };
+      const parent = String(parentName || '').trim() || null;
+      if (parent) {
+        if (parent === vName) return { ok: false, reason: 'invalid_parent' };
+        const p = boards.find((b) => b.name === parent);
+        if (!p) return { ok: false, reason: 'parent_not_found' };
+        if (p.parent_name) return { ok: false, reason: 'invalid_parent' };
+        if (boards.some((b) => b.parent_name === vName)) return { ok: false, reason: 'has_children' };
+      }
+      board.parent_name = parent;
+      db.boards = sortBoards(boards);
+      previewDb.write(db);
+      return { ok: true, name: vName, parent_name: parent };
     },
 
     async reorderBoardsAsAdmin(session, names) {
@@ -1451,17 +1516,33 @@
     /* ----- 게시판 (공개 SELECT + 관리자 토큰 RPC) ----- */
     async listBoards() {
       const rows = await sbRequest(
-        '/rest/v1/boards?select=name,description,sort_order,writable,created_at&order=sort_order.asc,name.asc&limit=200'
+        '/rest/v1/boards?select=name,description,sort_order,writable,parent_name,created_at&order=sort_order.asc,name.asc&limit=200'
       );
       return Array.isArray(rows) ? sortBoards(rows) : [];
     },
 
-    async addBoardAsAdmin(token, name, description, writable) {
+    async addBoardAsAdmin(token, name, description, writable, parentName) {
       if (!token) return { ok: false, reason: 'forbidden' };
       const data = await sbRequest('/rest/v1/rpc/add_board_as_admin', {
         method: 'POST',
         prefer: 'return=representation',
-        body: { p_token: token, p_name: name, p_description: description || '', p_writable: writable !== false }
+        body: {
+          p_token: token,
+          p_name: name,
+          p_description: description || '',
+          p_writable: writable !== false,
+          p_parent_name: parentName || null
+        }
+      });
+      return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
+    },
+
+    async setBoardParentAsAdmin(token, name, parentName) {
+      if (!token) return { ok: false, reason: 'forbidden' };
+      const data = await sbRequest('/rest/v1/rpc/set_board_parent_as_admin', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: { p_token: token, p_board_name: name, p_parent_name: parentName || null }
       });
       return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
     },
@@ -1533,6 +1614,7 @@
     boardFallback: false,
     boardLoading: false,
     boardReordering: false,
+    boardUpdating: false,
     boardError: '',
     tabLabels: {},
     tabLabelsFallback: false,
@@ -2379,6 +2461,9 @@
     if (reason === 'locked') return '고정 탭 이름은 게시판으로 쓸 수 없어요.';
     if (reason === 'duplicate') return '이미 있는 게시판 이름이에요.';
     if (reason === 'not_found') return '이미 삭제된 게시판이에요.';
+    if (reason === 'invalid_parent') return '하위 메뉴는 상위 메뉴가 될 수 없어요. 하위 메뉴는 한 단계 아래까지만 만들 수 있어요.';
+    if (reason === 'parent_not_found') return '상위 메뉴를 찾을 수 없어요. 새로고침 후 다시 시도해 주세요.';
+    if (reason === 'has_children') return '하위 메뉴가 있는 게시판은 옮기거나 삭제할 수 없어요. 하위 메뉴를 먼저 정리해 주세요.';
     if (reason === 'db_setup') return '서버 DB에 게시판 저장소가 아직 없어요. Supabase SQL Editor에서 boss-talk-boards-migration.sql을 실행해 주세요.';
     return '게시판을 바꾸지 못했어요. 잠시 후 다시 시도해 주세요.';
   }
@@ -2565,23 +2650,35 @@
     return li;
   }
 
+  // 같은 상위(부모) 아래에서의 형제 게시판 목록 — ↑/↓ 순서 이동은 같은 단계 안에서만 일어납니다.
+  function siblingBoards(board) {
+    if (board && board.parent_name) {
+      const kids = childrenOf(board.parent_name);
+      if (kids.some((b) => b.name === board.name)) return kids;
+    }
+    return topLevelBoards();
+  }
+
   function buildBoardRow(board, index, total) {
     if (state.renamingKey === board.name) return buildBoardRenameRow(board.name, labelOf(board.name));
     const li = document.createElement('li');
-    li.className = 'board-row';
+    li.className = 'board-row' + (board.parent_name ? ' board-row--child' : '');
     li.dataset.boardName = board.name;
     const label = labelOf(board.name);
+    const kids = childrenOf(board.name);
     const info = div('board-row-info');
     const nameRow = div('board-row-name');
+    if (board.parent_name) nameRow.append(span('board-row-parent-tag', `↳ ${labelOf(board.parent_name)}`));
     nameRow.append(span('board-row-title', label));
     if (state.tabLabels[board.name]) nameRow.append(span('board-row-default', `기본 ${board.name}`));
+    if (kids.length) nameRow.append(span('board-badge child', `하위 메뉴 ${kids.length}`));
     nameRow.append(span('board-badge ' + (board.writable ? 'write' : 'locked'), board.writable ? '글쓰기 허용' : '읽기 전용'));
     info.append(nameRow);
     if (board.description) info.append(span('board-row-desc', board.description));
-    const count = state.posts.filter((p) => p.category === board.name).length;
+    const count = state.posts.filter((p) => normalizeCategory(p.category) === board.name).length;
     info.append(span('board-row-meta', count ? `글 ${count}개` : '아직 글이 없어요'));
 
-    const busy = Boolean(state.boardFallback) || Boolean(state.boardLoading) || Boolean(state.boardReordering);
+    const busy = Boolean(state.boardFallback) || Boolean(state.boardLoading) || Boolean(state.boardReordering) || Boolean(state.boardUpdating);
     const actions = div('board-row-actions');
     const makeMoveBtn = (dir, symbol, label, edgeDisabled) => {
       const moveBtn = document.createElement('button');
@@ -2610,6 +2707,35 @@
     btn.setAttribute('aria-label', `${label} 게시판 삭제`);
     actions.append(btn);
     li.append(info, actions);
+
+    // 상위 메뉴(부모) 선택 — 다른 최상위 게시판 아래 하위 메뉴로 옮기거나 최상위로 되돌립니다.
+    const parentRow = document.createElement('label');
+    parentRow.className = 'board-row-parent';
+    parentRow.append(span('board-parent-cap', '상위 메뉴'));
+    const select = document.createElement('select');
+    select.className = 'board-parent-select';
+    select.dataset.boardParent = board.name;
+    select.setAttribute('aria-label', `${label} 상위 메뉴 선택`);
+    const addOpt = (value, text) => {
+      const o = document.createElement('option');
+      o.value = value;
+      o.textContent = text;
+      select.append(o);
+    };
+    addOpt('', '없음 — 최상위 메뉴');
+    topLevelBoards().forEach((top) => {
+      if (top.name === board.name) return;
+      addOpt(top.name, labelOf(top.name));
+    });
+    select.value = board.parent_name || '';
+    if (kids.length) {
+      select.disabled = true;
+      select.title = '하위 메뉴가 있는 게시판은 최상위에만 둘 수 있어요';
+    } else {
+      select.disabled = busy;
+    }
+    parentRow.append(select);
+    li.append(parentRow);
     return li;
   }
 
@@ -2647,20 +2773,46 @@
       li.textContent = '게시판이 없어요. 아래에서 새 게시판을 추가해 보세요.';
       list.append(li);
     } else {
-      state.boards.forEach((board, index) => list.append(buildBoardRow(board, index, state.boards.length)));
+      orderedBoards().forEach((board) => {
+        const siblings = siblingBoards(board);
+        const idx = siblings.findIndex((b) => b.name === board.name);
+        list.append(buildBoardRow(board, idx, siblings.length));
+      });
     }
 
     const hint = $('boardCountHint');
-    if (hint) hint.textContent = state.boardFallback ? '기본 게시판' : `게시판 ${state.boards.length}개`;
+    if (hint) {
+      const childTotal = state.boards.filter((b) => b.parent_name).length;
+      hint.textContent = state.boardFallback
+        ? '기본 게시판'
+        : `게시판 ${state.boards.length}개` + (childTotal ? ` · 하위 메뉴 ${childTotal}개` : '');
+    }
 
     const nameInput = $('boardNameInput');
     const descInput = $('boardDescInput');
     const writableInput = $('boardWritableInput');
+    const parentInput = $('boardParentInput');
     const addBtn = $('boardAddBtn');
     const disabled = Boolean(state.boardFallback);
     if (nameInput) nameInput.disabled = disabled;
     if (descInput) descInput.disabled = disabled;
     if (writableInput) writableInput.disabled = disabled;
+    if (parentInput) {
+      const prev = parentInput.value;
+      parentInput.textContent = '';
+      const none = document.createElement('option');
+      none.value = '';
+      none.textContent = '없음 — 최상위 메뉴';
+      parentInput.append(none);
+      topLevelBoards().forEach((top) => {
+        const o = document.createElement('option');
+        o.value = top.name;
+        o.textContent = labelOf(top.name);
+        parentInput.append(o);
+      });
+      parentInput.value = (prev && topLevelBoards().some((t) => t.name === prev)) ? prev : '';
+      parentInput.disabled = disabled;
+    }
     if (addBtn) addBtn.disabled = disabled;
   }
 
@@ -2684,10 +2836,12 @@
     const nameInput = $('boardNameInput');
     const descInput = $('boardDescInput');
     const writableInput = $('boardWritableInput');
+    const parentInput = $('boardParentInput');
     const err = $('boardAddError');
     const name = String(nameInput.value || '').trim();
     const description = String(descInput.value || '').trim();
     const writable = Boolean(writableInput.checked);
+    const parentName = String((parentInput && parentInput.value) || '').trim() || null;
     err.textContent = '';
     nameInput.classList.remove('invalid');
     const invalid = (msg) => {
@@ -2703,6 +2857,12 @@
     if (LOCKED_BOARD_NAMES.includes(name)) return invalid('고정 탭 이름은 게시판으로 쓸 수 없어요.');
     if (state.boards.some((b) => b.name === name)) return invalid('이미 있는 게시판 이름이에요.');
     if (charLength(description) > 80) return invalid('설명은 80자까지 입력할 수 있어요.');
+    if (parentName) {
+      if (parentName === name) return invalid(boardFailureMessage('invalid_parent'));
+      const parentBoard = boardByName(parentName);
+      if (!parentBoard) return invalid(boardFailureMessage('parent_not_found'));
+      if (parentBoard.parent_name) return invalid(boardFailureMessage('invalid_parent'));
+    }
 
     const btn = $('boardAddBtn');
     const prev = btn ? btn.textContent : '';
@@ -2710,10 +2870,10 @@
     try {
       let res;
       if (PREVIEW_MODE) {
-        res = await api.addBoardAsAdmin(state.session, name, description, writable);
+        res = await api.addBoardAsAdmin(state.session, name, description, writable, parentName);
       } else {
         if (!state.session.token) return invalid(boardFailureMessage('forbidden'));
-        res = await api.addBoardAsAdmin(state.session.token, name, description, writable);
+        res = await api.addBoardAsAdmin(state.session.token, name, description, writable, parentName);
       }
       if (!res || !res.ok) {
         return invalid(boardFailureMessage((res && res.reason) || 'unknown'));
@@ -2724,14 +2884,18 @@
         description: String(raw.description || ''),
         sort_order: Number(raw.sort_order) || 100,
         writable: raw.writable !== false,
+        parent_name: raw.parent_name ? String(raw.parent_name) : parentName,
         created_at: raw.created_at || new Date().toISOString()
       };
       state.boards = sortBoards(state.boards.concat(board));
       nameInput.value = '';
       descInput.value = '';
       writableInput.checked = true;
+      if (parentInput) parentInput.value = '';
       refreshBoardViews();
-      toast(`'${board.name}' 게시판을 추가했어요`);
+      toast(board.parent_name
+        ? `'${labelOf(board.parent_name)}' 아래에 '${board.name}' 하위 메뉴를 추가했어요`
+        : `'${board.name}' 게시판을 추가했어요`);
       return undefined;
     } catch (ex) {
       console.warn('[사장님 톡] 게시판을 추가하지 못했어요', ex);
@@ -2749,7 +2913,12 @@
     if (!name || FIXED_TABS.includes(name)) return;
     const board = boardByName(name);
     if (!board) return;
-    const count = state.posts.filter((p) => p.category === name).length;
+    const kids = childrenOf(name);
+    if (kids.length) {
+      toast(`'${labelOf(name)}'에는 하위 메뉴가 ${kids.length}개 있어 삭제할 수 없어요. 하위 메뉴를 먼저 최상위로 옮기거나 삭제해 주세요.`, 'error');
+      return;
+    }
+    const count = state.posts.filter((p) => normalizeCategory(p.category) === name).length;
     openConfirm({
       title: `'${name}' 게시판을 삭제할까요?`,
       desc: count
@@ -2801,28 +2970,48 @@
   }
 
   async function moveBoard(name, direction) {
-    if (state.boardReordering || state.boardLoading || state.boardFallback) return;
+    if (state.boardReordering || state.boardUpdating || state.boardLoading || state.boardFallback) return;
     if (!isAdminUser()) {
       toast('관리자 권한이 있는 계정만 게시판 순서를 바꿀 수 있어요.', 'error');
       return;
     }
-    const index = state.boards.findIndex((b) => b.name === name);
+    const board = boardByName(name);
+    if (!board) return;
+    const siblings = siblingBoards(board);
+    const index = siblings.findIndex((b) => b.name === name);
     const target = direction === 'up' ? index - 1 : index + 1;
-    if (index < 0 || target < 0 || target >= state.boards.length) return;
+    if (index < 0 || target < 0 || target >= siblings.length) return;
 
     const previous = state.boards.map((b) => Object.assign({}, b));
-    const next = state.boards.slice();
-    const moved = next.splice(index, 1)[0];
-    next.splice(target, 0, moved);
-    const ordered = sortBoards(next.map((b, i) => Object.assign({}, b, { sort_order: (i + 1) * 10 })));
+    const nextSiblings = siblings.slice();
+    const moved = nextSiblings.splice(index, 1)[0];
+    nextSiblings.splice(target, 0, moved);
 
-    state.boards = ordered;
+    // 최상위 순서 + 각 최상위 뒤에 하위 메뉴 순서를 이어 붙여 전체 순서를 다시 만듭니다.
+    const ordered = [];
+    const seen = new Set();
+    const push = (b) => { if (b && !seen.has(b.name)) { seen.add(b.name); ordered.push(b); } };
+    if (board.parent_name) {
+      topLevelBoards().forEach((top) => {
+        push(top);
+        (top.name === board.parent_name ? nextSiblings : childrenOf(top.name)).forEach(push);
+      });
+    } else {
+      nextSiblings.forEach((top) => {
+        push(top);
+        childrenOf(top.name).forEach(push);
+      });
+    }
+    state.boards.forEach(push);
+    const reordered = sortBoards(ordered.map((b, i) => Object.assign({}, b, { sort_order: (i + 1) * 10 })));
+
+    state.boards = reordered;
     state.boardReordering = true;
     refreshBoardViews();
     focusBoardMoveButton(name, direction);
     try {
       const s = state.session;
-      const names = ordered.map((b) => b.name);
+      const names = reordered.map((b) => b.name);
       const res = PREVIEW_MODE
         ? await api.reorderBoardsAsAdmin(s, names)
         : await api.reorderBoardsAsAdmin(s && s.token, names);
@@ -2840,6 +3029,50 @@
       state.boardReordering = false;
       renderBoardList();
       focusBoardMoveButton(name, direction === 'up' ? 'up' : 'down');
+    }
+  }
+
+  /* ----- 상위 메뉴(부모) 지정/변경 ----- */
+  async function changeBoardParent(name, parentRaw) {
+    if (state.boardReordering || state.boardUpdating || state.boardLoading || state.boardFallback) return;
+    if (!isAdminUser()) {
+      toast('관리자 권한이 있는 계정만 상위 메뉴를 바꿀 수 있어요.', 'error');
+      renderBoardList();
+      return;
+    }
+    const board = boardByName(name);
+    if (!board) return;
+    const parentName = String(parentRaw || '').trim() || null;
+    if ((board.parent_name || null) === parentName) return;
+    if (parentName && childrenOf(name).length) {
+      toast(boardFailureMessage('has_children'), 'error');
+      renderBoardList();
+      return;
+    }
+    const previous = state.boards.map((b) => Object.assign({}, b));
+    state.boardUpdating = true;
+    state.boards = state.boards.map((b) => (b.name === name ? Object.assign({}, b, { parent_name: parentName }) : b));
+    refreshBoardViews();
+    try {
+      const s = state.session;
+      const res = PREVIEW_MODE
+        ? await api.setBoardParentAsAdmin(s, name, parentName)
+        : await api.setBoardParentAsAdmin(s && s.token, name, parentName);
+      if (!res || !res.ok) {
+        state.boards = previous;
+        toast(boardFailureMessage((res && res.reason) || 'unknown'), 'error');
+        return;
+      }
+      toast(parentName
+        ? `‘${labelOf(name)}’을(를) ‘${labelOf(parentName)}’ 아래 하위 메뉴로 옮겼어요`
+        : `‘${labelOf(name)}’을(를) 최상위 메뉴로 옮겼어요`);
+    } catch (ex) {
+      console.warn('[사장님 톡] 상위 메뉴를 바꾸지 못했어요', ex);
+      state.boards = previous;
+      toast(boardFailureMessage(isSchemaMissingError(ex) ? 'db_setup' : 'network'), 'error');
+    } finally {
+      state.boardUpdating = false;
+      refreshBoardViews();
     }
   }
 
@@ -2993,7 +3226,7 @@
       overlay.hidden = true;
       if ($('composeOverlay').hidden && $('resourceOverlay').hidden && $('authOverlay').hidden &&
           $('accountOverlay').hidden && $('confirmOverlay').hidden && $('roleOverlay').hidden &&
-          $('boardOverlay').hidden) {
+          $('boardOverlay').hidden && $('submenuOverlay').hidden && $('installOverlay').hidden) {
         document.body.classList.remove('modal-open');
       }
     }, 260);
@@ -3499,26 +3732,203 @@
     } catch (e) { /* DB 초기화 전이면 loadDashboardData 안내로 처리 */ }
   }
 
+  /* ===================== 상단 탭 칩 · 하위 메뉴 드롭다운 =====================
+     · PC(호버·≥768px): 최상위 메뉴에 마우스를 가리키면 아래로 다크 드롭다운이 열립니다
+       (▾ 배지를 누르면 고정/해제, 부모 칩을 누르면 부모 게시판으로 이동)
+     · 모바일(터치): 부모 칩을 탭하면 하위 메뉴 시트가 아래에서 펼쳐집니다 (부모 게시판 포함) */
+  const chipUi = { hoverCloseTimer: null, sheetKey: null };
+
+  function isHoverDesktop() {
+    try {
+      return window.matchMedia('(hover: hover) and (pointer: fine)').matches && window.innerWidth >= 768;
+    } catch (e) { return false; }
+  }
+
+  function boardPostCount(name) {
+    return state.posts.filter((p) => normalizeCategory(p.category) === name).length;
+  }
+
+  function openChipDropdown(item, cat) {
+    if (!item) return;
+    clearTimeout(chipUi.hoverCloseTimer);
+    document.querySelectorAll('.chip-item.open').forEach((other) => {
+      if (other === item) return;
+      other.classList.remove('open');
+      const t = other.querySelector('.chip');
+      if (t) t.setAttribute('aria-expanded', 'false');
+    });
+    item.classList.add('open');
+    const trigger = item.querySelector('.chip');
+    if (trigger) trigger.setAttribute('aria-expanded', 'true');
+  }
+
+  function closeChipDropdown(item) {
+    if (!item) return;
+    item.classList.remove('open');
+    const trigger = item.querySelector('.chip');
+    if (trigger) trigger.setAttribute('aria-expanded', 'false');
+  }
+
+  function closeChipDropdowns() {
+    document.querySelectorAll('.chip-item.open').forEach((item) => closeChipDropdown(item));
+  }
+
+  function toggleChipDropdown(item, cat) {
+    if (item.classList.contains('open')) closeChipDropdown(item);
+    else openChipDropdown(item, cat);
+  }
+
+  function selectCategory(cat) {
+    closeChipDropdowns();
+    if (state.category === cat) return;
+    state.category = cat;
+    renderChips();
+    renderFeed();
+  }
+
+  function buildDropdownItem(kid) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'chip-dropdown-item' + (state.category === kid.name ? ' active' : '');
+    btn.setAttribute('role', 'menuitem');
+    btn.dataset.subKey = kid.name;
+    btn.append(span('chip-dropdown-title', labelOf(kid.name)));
+    const metaBits = [];
+    if (kid.description) metaBits.push(kid.description);
+    metaBits.push(`글 ${boardPostCount(kid.name)}개`);
+    if (!kid.writable) metaBits.push('읽기 전용');
+    btn.append(span('chip-dropdown-meta', metaBits.join(' · ')));
+    btn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      selectCategory(kid.name);
+    });
+    return btn;
+  }
+
+  function buildSheetItem(board, isParent) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'submenu-item' + (state.category === board.name ? ' active' : '') + (isParent ? ' submenu-item--parent' : '');
+    btn.dataset.subKey = board.name;
+    btn.setAttribute('role', 'menuitem');
+    const main = div('submenu-item-main');
+    main.append(span('submenu-item-title', labelOf(board.name)));
+    const metaBits = [];
+    if (isParent) metaBits.push('상위 게시판');
+    if (board.description) metaBits.push(board.description);
+    metaBits.push(`글 ${boardPostCount(board.name)}개`);
+    if (!board.writable) metaBits.push('읽기 전용');
+    main.append(span('submenu-item-meta', metaBits.join(' · ')));
+    const arrow = span('submenu-item-arrow', state.category === board.name ? '✓' : '›');
+    arrow.setAttribute('aria-hidden', 'true');
+    btn.append(main, arrow);
+    btn.addEventListener('click', () => {
+      closeSubmenuSheet();
+      selectCategory(board.name);
+    });
+    return btn;
+  }
+
+  function openSubmenuSheet(parentKey) {
+    const overlay = $('submenuOverlay');
+    const list = $('submenuList');
+    const title = $('submenuTitle');
+    const sub = $('submenuSubtitle');
+    if (!overlay || !list || !title) return;
+    closeChipDropdowns();
+    chipUi.sheetKey = parentKey;
+    title.textContent = labelOf(parentKey);
+    const kids = childrenOf(parentKey);
+    if (sub) sub.textContent = `하위 메뉴 ${kids.length}개`;
+    list.textContent = '';
+    const parentBoard = boardByName(parentKey) || { name: parentKey, description: '', writable: true };
+    list.append(buildSheetItem(parentBoard, true));
+    kids.forEach((kid) => list.append(buildSheetItem(kid, false)));
+    openOverlay(overlay);
+  }
+
+  function closeSubmenuSheet() {
+    const overlay = $('submenuOverlay');
+    if (overlay && !overlay.hidden) closeOverlay(overlay);
+    chipUi.sheetKey = null;
+  }
+
   function renderChips() {
     const box = $('categoryChips');
+    if (!box) return;
+    const hoverDesktop = isHoverDesktop();
     box.textContent = '';
     allCategories().forEach((cat) => {
+      const label = labelOf(cat);
+      const kids = hasChildren(cat) ? childrenOf(cat) : [];
+      const active = state.category === cat;
+      const inGroup = kids.some((k) => k.name === state.category);
+
+      if (!kids.length) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'chip' + (active ? ' active' : '');
+        btn.setAttribute('role', 'tab');
+        btn.setAttribute('aria-selected', String(active));
+        btn.dataset.tabKey = cat;
+        btn.textContent = label;
+        if (label !== cat) btn.title = `기본 이름: ${cat}`;
+        btn.addEventListener('click', () => selectCategory(cat));
+        box.append(btn);
+        return;
+      }
+
+      const item = document.createElement('div');
+      item.className = 'chip-item has-children' + ((active || inGroup) ? ' is-active-group' : '');
+      item.dataset.chipParent = cat;
+
       const btn = document.createElement('button');
       btn.type = 'button';
-      const label = labelOf(cat);
-      btn.className = 'chip' + (state.category === cat ? ' active' : '');
+      btn.className = 'chip chip--parent' + (active ? ' active' : '') + (!active && inGroup ? ' group-active' : '');
       btn.setAttribute('role', 'tab');
-      btn.setAttribute('aria-selected', String(state.category === cat));
+      btn.setAttribute('aria-selected', String(active));
+      btn.setAttribute('aria-haspopup', 'true');
+      btn.setAttribute('aria-expanded', 'false');
       btn.dataset.tabKey = cat;
-      btn.textContent = label;
       if (label !== cat) btn.title = `기본 이름: ${cat}`;
-      btn.addEventListener('click', () => {
-        if (state.category === cat) return;
-        state.category = cat;
-        renderChips();
-        renderFeed();
+      const labelSpan = span('chip-label', label);
+      const caret = span('chip-caret', '▾');
+      caret.setAttribute('aria-hidden', 'true');
+      btn.append(labelSpan, caret);
+      btn.addEventListener('click', (event) => {
+        const onCaret = event.target && event.target.closest && event.target.closest('.chip-caret');
+        if (hoverDesktop) {
+          if (onCaret) {
+            toggleChipDropdown(item, cat);
+            return;
+          }
+          selectCategory(cat);
+          return;
+        }
+        openSubmenuSheet(cat);
       });
-      box.append(btn);
+
+      const dropdown = div('chip-dropdown');
+      dropdown.setAttribute('role', 'menu');
+      dropdown.setAttribute('aria-label', `${label} 하위 메뉴`);
+      kids.forEach((kid) => dropdown.append(buildDropdownItem(kid)));
+
+      item.append(btn, dropdown);
+
+      if (hoverDesktop) {
+        item.addEventListener('mouseenter', () => openChipDropdown(item, cat));
+        item.addEventListener('mouseleave', () => {
+          clearTimeout(chipUi.hoverCloseTimer);
+          chipUi.hoverCloseTimer = setTimeout(() => {
+            if (!item.matches(':hover') && !item.contains(document.activeElement)) closeChipDropdown(item);
+          }, 180);
+        });
+        item.addEventListener('focusin', () => openChipDropdown(item, cat));
+        item.addEventListener('focusout', () => {
+          setTimeout(() => { if (!item.contains(document.activeElement)) closeChipDropdown(item); }, 20);
+        });
+      }
+      box.append(item);
     });
     updateWriteLabels();
   }
@@ -4944,6 +5354,115 @@
     setTimeout(updateChipNav, 140);
   }
 
+  /* ===================== 폰 앱 설치 (PWA) =====================
+     · Android Chrome·삼성 인터넷: beforeinstallprompt 를 잡아 두었다가 버튼 클릭 시 네이티브 설치 창을 띄웁니다.
+     · iOS Safari·기타: 버튼 클릭 시 단계별 안내 모달을 보여 줍니다.
+     · 이미 standalone(홈 화면 앱)으로 열려 있으면 버튼을 자동으로 숨깁니다. */
+  const installState = { promptEvent: null };
+
+  function isStandaloneApp() {
+    try {
+      if (window.matchMedia && (window.matchMedia('(display-mode: standalone)').matches || window.matchMedia('(display-mode: minimal-ui)').matches)) return true;
+    } catch (e) { /* 무시 */ }
+    return Boolean(window.navigator && window.navigator.standalone === true);
+  }
+
+  function detectInstallPlatform() {
+    const ua = String(navigator.userAgent || '');
+    const iOS = /iPad|iPhone|iPod/.test(ua) || (/Macintosh/.test(ua) && 'ontouchend' in document);
+    const android = /Android/i.test(ua);
+    return { iOS, android };
+  }
+
+  function updateInstallButton() {
+    const btn = $('installBtn');
+    if (!btn) return;
+    btn.hidden = isStandaloneApp();
+  }
+
+  function setupInstallUI() {
+    updateInstallButton();
+    const btn = $('installBtn');
+    if (btn) btn.addEventListener('click', handleInstallClick);
+    const closeBtn = $('installClose');
+    if (closeBtn) closeBtn.addEventListener('click', () => closeOverlay($('installOverlay')));
+    window.addEventListener('beforeinstallprompt', (event) => {
+      event.preventDefault();
+      installState.promptEvent = event;
+      updateInstallButton();
+    });
+    window.addEventListener('appinstalled', () => {
+      installState.promptEvent = null;
+      updateInstallButton();
+      toast('홈 화면에 ‘사장님 톡’을 추가했어요');
+    });
+  }
+
+  async function handleInstallClick() {
+    if (isStandaloneApp()) return;
+    const promptEvent = installState.promptEvent;
+    if (promptEvent) {
+      installState.promptEvent = null;
+      try {
+        promptEvent.prompt();
+        const choice = await promptEvent.userChoice;
+        if (choice && choice.outcome === 'accepted') toast('앱으로 설치하고 있어요…');
+        else toast('설치는 언제든 다시 누를 수 있어요');
+      } catch (e) {
+        openInstallGuide();
+      }
+      updateInstallButton();
+      return;
+    }
+    openInstallGuide();
+  }
+
+  function openInstallGuide() {
+    const overlay = $('installOverlay');
+    const stepsEl = $('installSteps');
+    const subEl = $('installSubtitle');
+    if (!overlay || !stepsEl) return;
+    const p = detectInstallPlatform();
+    stepsEl.textContent = '';
+    const addStep = (num, html) => {
+      const li = document.createElement('li');
+      li.className = 'install-step';
+      const n = span('install-step-num', String(num));
+      const t = span('install-step-text');
+      t.innerHTML = html; // 정적 안내 문구만 사용
+      li.append(n, t);
+      stepsEl.append(li);
+    };
+    if (p.iOS) {
+      if (subEl) subEl.textContent = 'Safari 하단의 공유 버튼을 누르면 홈 화면에 추가할 수 있어요.';
+      addStep(1, '하단 <b>공유(↑)</b> 버튼을 누르세요.');
+      addStep(2, '메뉴에서 <b>“홈 화면에 추가”</b>를 선택하세요.');
+      addStep(3, '오른쪽 위 <b>“추가”</b>를 누르면 폰에 앱처럼 설치돼요.');
+      stepsEl.append(div('install-guide-note', '카카오톡·네이버 같은 앱 안 브라우저라면 오른쪽 위 메뉴에서 “Safari로 열기”를 먼저 눌러 주세요.'));
+    } else if (p.android) {
+      if (subEl) subEl.textContent = '크롬·삼성 인터넷 오른쪽 위 메뉴에서 홈 화면에 추가할 수 있어요.';
+      addStep(1, '오른쪽 위 <b>⋮ (메뉴)</b>를 누르세요.');
+      addStep(2, '<b>“앱 설치”</b> 또는 <b>“홈 화면에 추가”</b>를 선택하세요.');
+      addStep(3, '<b>“설치”</b>를 누르면 폰에 앱처럼 설치돼요.');
+    } else {
+      if (subEl) subEl.textContent = '크롬·엣지 주소창 오른쪽의 설치 버튼으로 PC·폰에 설치할 수 있어요.';
+      addStep(1, '주소창 오른쪽의 <b>설치 아이콘</b>(모니터+화살표)을 누르세요.');
+      addStep(2, '또는 브라우저 <b>⋮ 메뉴 → “앱 설치”</b>를 선택하세요.');
+      addStep(3, '<b>“설치”</b>를 누르면 독립 앱처럼 열려요. 폰에서는 이 사이트를 열고 <b>폰 바로가기</b>를 다시 눌러 주세요.');
+    }
+    openOverlay(overlay);
+  }
+
+  function registerServiceWorker() {
+    if (!('serviceWorker' in navigator)) return;
+    if (location.protocol !== 'https:' && location.hostname !== 'localhost') return;
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js').catch((err) => {
+        console.warn('[사장님 톡] 서비스 워커를 등록하지 못했어요', err);
+      });
+    });
+  }
+
   /* ===================== 이벤트 연결 ===================== */
   function wireEvents() {
     /* 테마 */
@@ -4951,6 +5470,12 @@
 
     /* 상단 탭 가로 스크롤 보조 */
     setupChipScroller();
+
+    /* 하위 메뉴 드롭다운: 바깥을 누르면 닫기 */
+    document.addEventListener('pointerdown', (event) => {
+      if (event.target && event.target.closest && event.target.closest('.chip-item')) return;
+      closeChipDropdowns();
+    });
 
     /* 인증 */
     $('authBtn').addEventListener('click', () => openAuth('login'));
@@ -5037,6 +5562,8 @@
     const adminBarBoardBtn = $('adminBarBoardBtn');
     if (adminBarBoardBtn) adminBarBoardBtn.addEventListener('click', openBoardModal);
     $('boardClose').addEventListener('click', () => closeOverlay($('boardOverlay')));
+    const submenuCloseBtn = $('submenuClose');
+    if (submenuCloseBtn) submenuCloseBtn.addEventListener('click', closeSubmenuSheet);
     $('boardRefreshBtn').addEventListener('click', () => loadBoards({ spinner: true }));
     $('boardAddForm').addEventListener('submit', handleBoardAddSubmit);
     $('boardNameInput').addEventListener('input', () => {
@@ -5047,6 +5574,11 @@
       $('boardAddError').textContent = '';
     });
     $('boardList').addEventListener('click', handleBoardListClick);
+    $('boardList').addEventListener('change', (event) => {
+      const sel = event.target && event.target.closest ? event.target.closest('select[data-board-parent]') : null;
+      if (!sel || sel.disabled) return;
+      changeBoardParent(sel.dataset.boardParent, sel.value);
+    });
     const boardFixedList = $('boardFixedList');
     if (boardFixedList) boardFixedList.addEventListener('click', handleBoardListClick);
     const boardOverlayEl = $('boardOverlay');
@@ -5136,6 +5668,8 @@
       ['accountOverlay', () => closeOverlay($('accountOverlay'))],
       ['roleOverlay', () => closeOverlay($('roleOverlay'))],
       ['boardOverlay', () => closeOverlay($('boardOverlay'))],
+      ['submenuOverlay', closeSubmenuSheet],
+      ['installOverlay', () => closeOverlay($('installOverlay'))],
       ['confirmOverlay', closeConfirm]
     ].forEach(([id, fn]) => {
       $(id).addEventListener('click', (event) => {
@@ -5158,7 +5692,11 @@
 
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape') return;
-      if (!$('confirmOverlay').hidden) closeConfirm();
+      if (document.querySelector('.chip-item.open')) {
+        closeChipDropdowns();
+      } else if (!$('submenuOverlay').hidden) closeSubmenuSheet();
+      else if (!$('installOverlay').hidden) closeOverlay($('installOverlay'));
+      else if (!$('confirmOverlay').hidden) closeConfirm();
       else if (!$('boardOverlay').hidden) closeOverlay($('boardOverlay'));
       else if (!$('roleOverlay').hidden) closeOverlay($('roleOverlay'));
       else if (!$('accountOverlay').hidden) closeOverlay($('accountOverlay'));
@@ -5205,6 +5743,8 @@
     updateCounters();
     updateResourceCounters();
     initCalc();
+    setupInstallUI();
+    registerServiceWorker();
     wireEvents();
     state.loading = true;
     renderFeed();
@@ -5239,7 +5779,7 @@
     dashboardStatus: () => state.dashboardStatus,
     hasDashboardData: () => Boolean(state.dashboardData),
     reloadDashboard: () => loadDashboardData(true),
-    version: '2.5.0'
+    version: '2.6.0'
   };
 
   init().catch((err) => {

@@ -93,8 +93,20 @@ create table if not exists public.boards (
   description text not null default '',
   sort_order int not null default 100,
   writable boolean not null default true,
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  -- 하위 메뉴: null 이면 최상위 메뉴, 값이 있으면 해당 부모 게시판 아래의 하위 메뉴 (1단계 깊이만 허용)
+  parent_name text
 );
+-- 기존 DB에 parent_name 컬럼이 없으면 추가합니다.
+alter table public.boards add column if not exists parent_name text;
+alter table public.boards drop constraint if exists boards_parent_not_self;
+alter table public.boards
+  add constraint boards_parent_not_self check (parent_name is null or parent_name <> name);
+alter table public.boards drop constraint if exists boards_parent_fk;
+alter table public.boards
+  add constraint boards_parent_fk
+  foreign key (parent_name) references public.boards(name)
+  on update cascade on delete set null;
 
 -- 탭·게시판 표시 이름(사용자 지정 라벨)
 -- · 내부 키(고정 탭 이름 / boards.name)는 그대로 두고 화면에 보이는 이름만 바꿉니다.
@@ -209,7 +221,7 @@ grant select (id, post_id, file_name, mime_type, size_bytes, storage_path, creat
 grant insert (post_id, file_name, mime_type, size_bytes, storage_path) on public.files to anon, authenticated;
 
 -- 게시판 목록은 읽기만 허용 (추가·삭제는 관리자 RPC 로만)
-grant select (name, description, sort_order, writable, created_at) on public.boards to anon, authenticated;
+grant select (name, description, sort_order, writable, created_at, parent_name) on public.boards to anon, authenticated;
 
 -- 탭·게시판 표시 이름도 읽기만 허용 (이름 수정은 관리자 RPC 로만)
 grant select (target_key, label, updated_at) on public.site_tab_labels to anon, authenticated;
@@ -654,11 +666,15 @@ end;
 $$;
 
 -- 5-9) 게시판 추가: 관리자 토큰일 때만. 고정 탭 이름·중복·1~12자 벗어나면 거부
+--      p_parent_name 이 있으면 해당 최상위 게시판의 '하위 메뉴'로 추가 (1단계 깊이만 허용)
+--      시그니처가 4인자 → 5인자로 바뀌었으므로 예전 함수를 먼저 지웁니다.
+drop function if exists public.add_board_as_admin(text, text, text, boolean);
 create or replace function public.add_board_as_admin(
   p_token text,
   p_name text,
   p_description text default '',
-  p_writable boolean default true
+  p_writable boolean default true,
+  p_parent_name text default null
 )
 returns jsonb
 language plpgsql
@@ -669,6 +685,8 @@ declare
   v_role text;
   v_name text := btrim(coalesce(p_name, ''));
   v_desc text := btrim(coalesce(p_description, ''));
+  v_parent text := nullif(btrim(coalesce(p_parent_name, '')), '');
+  v_parent_parent text;
   v_sort int;
   v_board public.boards%rowtype;
 begin
@@ -698,10 +716,26 @@ begin
     return jsonb_build_object('ok', false, 'reason', 'duplicate');
   end if;
 
+  -- 상위 메뉴 검증: 존재하는 최상위 게시판만 부모가 될 수 있음 (자기 자신·2단계 중첩 차단)
+  if v_parent is not null then
+    if v_parent = v_name then
+      return jsonb_build_object('ok', false, 'reason', 'invalid_parent');
+    end if;
+    select b.parent_name into v_parent_parent
+    from public.boards b
+    where b.name = v_parent;
+    if not found then
+      return jsonb_build_object('ok', false, 'reason', 'parent_not_found');
+    end if;
+    if v_parent_parent is not null then
+      return jsonb_build_object('ok', false, 'reason', 'invalid_parent');
+    end if;
+  end if;
+
   select coalesce(max(sort_order), 0) + 10 into v_sort from public.boards;
 
-  insert into public.boards (name, description, sort_order, writable)
-  values (v_name, v_desc, v_sort, coalesce(p_writable, true))
+  insert into public.boards (name, description, sort_order, writable, parent_name)
+  values (v_name, v_desc, v_sort, coalesce(p_writable, true), v_parent)
   returning * into v_board;
 
   return jsonb_build_object(
@@ -711,9 +745,72 @@ begin
       'description', v_board.description,
       'sort_order', v_board.sort_order,
       'writable', v_board.writable,
+      'parent_name', v_board.parent_name,
       'created_at', v_board.created_at
     )
   );
+end;
+$$;
+
+-- 5-9-2) 게시판의 상위 메뉴 지정/해제: 관리자 토큰일 때만.
+--        · p_parent_name 이 null/빈칸 → 최상위 메뉴로 승격
+--        · 자기 자신 → invalid_parent · 없는 부모 → parent_not_found
+--        · 하위 메뉴가 이미 있는 게시판을 다른 게시판 밑으로 옮기기 → has_children
+--        · 부모가 될 게시판이 그 자체로 하위 메뉴면(2단계 중첩) → invalid_parent
+create or replace function public.set_board_parent_as_admin(
+  p_token text,
+  p_board_name text,
+  p_parent_name text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_role text;
+  v_name text := btrim(coalesce(p_board_name, ''));
+  v_parent text := nullif(btrim(coalesce(p_parent_name, '')), '');
+  v_parent_parent text;
+begin
+  select role into v_role
+  from public.accounts
+  where token = coalesce(p_token, '')
+  limit 1;
+
+  if v_role is null or v_role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  if v_name in ('전체', '원가율 계산', '매장 ON·OFF', '배민', '쿠팡', '자료실') then
+    return jsonb_build_object('ok', false, 'reason', 'locked');
+  end if;
+
+  if not exists (select 1 from public.boards where name = v_name) then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  if v_parent is not null then
+    if v_parent = v_name then
+      return jsonb_build_object('ok', false, 'reason', 'invalid_parent');
+    end if;
+    select b.parent_name into v_parent_parent
+    from public.boards b
+    where b.name = v_parent;
+    if not found then
+      return jsonb_build_object('ok', false, 'reason', 'parent_not_found');
+    end if;
+    if v_parent_parent is not null then
+      return jsonb_build_object('ok', false, 'reason', 'invalid_parent');
+    end if;
+    if exists (select 1 from public.boards where parent_name = v_name) then
+      return jsonb_build_object('ok', false, 'reason', 'has_children');
+    end if;
+  end if;
+
+  update public.boards set parent_name = v_parent where name = v_name;
+
+  return jsonb_build_object('ok', true, 'name', v_name, 'parent_name', v_parent);
 end;
 $$;
 
@@ -733,6 +830,7 @@ declare
   v_name text := btrim(coalesce(p_name, ''));
   v_deleted_posts int := 0;
   v_deleted_boards int := 0;
+  v_child_count int := 0;
 begin
   select role into v_role
   from public.accounts
@@ -749,6 +847,12 @@ begin
 
   if not exists (select 1 from public.boards where name = v_name) then
     return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  -- 하위 메뉴가 남아 있으면 삭제 거부 (실수로 하위 메뉴·글까지 지워지지 않게)
+  select count(*) into v_child_count from public.boards where parent_name = v_name;
+  if v_child_count > 0 then
+    return jsonb_build_object('ok', false, 'reason', 'has_children', 'child_count', v_child_count);
   end if;
 
   delete from public.posts where category = v_name;
@@ -954,7 +1058,8 @@ revoke all on function public.get_dashboard_snapshot(text) from public;
 revoke all on function public.list_accounts_as_admin(text) from public;
 revoke all on function public.set_account_role_as_admin(text, text, text) from public;
 revoke all on function public.delete_account_as_admin(text, text) from public;
-revoke all on function public.add_board_as_admin(text, text, text, boolean) from public;
+revoke all on function public.add_board_as_admin(text, text, text, boolean, text) from public;
+revoke all on function public.set_board_parent_as_admin(text, text, text) from public;
 revoke all on function public.delete_board_as_admin(text, text) from public;
 revoke all on function public.reorder_boards_as_admin(text, text[]) from public;
 revoke all on function public.rename_board_as_admin(text, text, text) from public;
@@ -970,7 +1075,8 @@ grant execute on function public.get_dashboard_snapshot(text) to anon, authentic
 grant execute on function public.list_accounts_as_admin(text) to anon, authenticated;
 grant execute on function public.set_account_role_as_admin(text, text, text) to anon, authenticated;
 grant execute on function public.delete_account_as_admin(text, text) to anon, authenticated;
-grant execute on function public.add_board_as_admin(text, text, text, boolean) to anon, authenticated;
+grant execute on function public.add_board_as_admin(text, text, text, boolean, text) to anon, authenticated;
+grant execute on function public.set_board_parent_as_admin(text, text, text) to anon, authenticated;
 grant execute on function public.delete_board_as_admin(text, text) to anon, authenticated;
 grant execute on function public.reorder_boards_as_admin(text, text[]) to anon, authenticated;
 grant execute on function public.rename_board_as_admin(text, text, text) to anon, authenticated;
