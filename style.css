@@ -305,7 +305,7 @@ a { color: inherit; }
 
 /* ---------- 미리보기 배지 ---------- */
 .mode-bar { position: relative; z-index: 40; }
-.mode-wrap { padding-top: 10px; padding-bottom: 0; }
+.wrap.mode-wrap { padding: 10px 14px 0; }
 .mode-badge {
   display: inline-flex;
   align-items: center;
@@ -1573,7 +1573,7 @@ a { color: inherit; }
   .topbar-write { display: inline-flex; }
   .fab { display: none; }
   .wrap { padding-top: 18px; }
-  .mode-wrap { padding-top: 12px; }
+  .wrap.mode-wrap { padding-top: 12px; }
   .chips { margin-left: 0; margin-right: 0; padding-left: 0; padding-right: 0; }
 }
 
@@ -1598,6 +1598,7 @@ a { color: inherit; }
   .brand-text strong { font-size: 16.5px; }
   .brand-text small { font-size: 11px; }
   .wrap { padding: 20px 16px 84px; }
+  .wrap.mode-wrap { padding: 12px 16px 0; }
   .hero { padding: 24px 24px 21px 29px; flex-direction: row; align-items: center; justify-content: space-between; gap: 20px; }
   .hero-title { font-size: 33px; }
   .hero-subtitle { font-size: 14.5px; }
