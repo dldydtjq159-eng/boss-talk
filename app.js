@@ -41,10 +41,30 @@
 
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
 
-  const CATEGORIES = ['전체', '원가율 계산', '배민', '쿠팡', '자료실', '자유', '매출·정산', '식자재', '리뷰·CS', '질문'];
-  // 배민·쿠팡·매출·정산 게시판은 읽기 전용(전용 대시보드·리뷰 탭) — 글쓰기 카테고리에서 제외
-  const WRITE_BLOCKED_CATEGORIES = ['배민', '쿠팡', '매출·정산'];
-  const WRITE_CATEGORIES = ['자유', '원가율 계산', '식자재', '리뷰·CS', '질문'];
+  /* ===================== 게시판(카테고리) =====================
+     · 고정 시스템 탭: 전체 / 원가율 계산 / 배민 / 쿠팡 / 자료실 (삭제 불가)
+     · 일반 게시판: public.boards (미리보기 모드에서는 localStorage)에서 읽고
+       관리자 '게시판 관리' 모달에서 추가·삭제합니다.
+     · boards 테이블이 아직 없으면(PGRST205) 기본 게시판으로 안전 폴백 */
+  const FIXED_TABS = ['전체', '원가율 계산', '배민', '쿠팡', '자료실'];
+  const FIXED_TAB_DESC = {
+    '전체': '모든 게시판 글 모아보기',
+    '원가율 계산': '원가율 계산기 · 계산 결과 글',
+    '배민': '배민 정산·매출·리뷰 전용 탭',
+    '쿠팡': '쿠팡이츠 정산·매출·리뷰 전용 탭',
+    '자료실': '파일 자료 모음'
+  };
+  // boards 에 넣을 수 없는 이름 (고정 탭 + 예전 통합 카테고리)
+  const LOCKED_BOARD_NAMES = FIXED_TABS.concat(['배민·쿠팡']);
+  // 배민·쿠팡은 전용 대시보드 탭이라 글쓰기를 막습니다
+  const FIXED_READONLY_TABS = ['배민', '쿠팡'];
+  const DEFAULT_BOARDS = [
+    { name: '자유', description: '일상·운영 이야기', sort_order: 10, writable: true },
+    { name: '식자재', description: '재료·시세·구매처', sort_order: 20, writable: true },
+    { name: '리뷰·CS', description: '리뷰·고객 응대', sort_order: 30, writable: true },
+    { name: '질문', description: '궁금한 점 질문', sort_order: 40, writable: true },
+    { name: '매출·정산', description: '매출·정산 이야기 (읽기 전용)', sort_order: 50, writable: false }
+  ];
   const CATEGORY_CLASS = {
     '배민': 'cat-baemin',
     '쿠팡': 'cat-coupang',
@@ -59,6 +79,64 @@
   const LEGACY_CATEGORY_MAP = { '배민·쿠팡': '배민' };
   function normalizeCategory(category) {
     return LEGACY_CATEGORY_MAP[category] || category;
+  }
+
+  function charLength(text) {
+    return Array.from(String(text || '')).length;
+  }
+
+  function cloneDefaultBoards() {
+    return DEFAULT_BOARDS.map((b) => Object.assign({}, b));
+  }
+
+  function sortBoards(list) {
+    return (Array.isArray(list) ? list : [])
+      .filter((b) => b && b.name)
+      .map((b) => ({
+        name: String(b.name),
+        description: String(b.description || ''),
+        sort_order: Number(b.sort_order) || 100,
+        writable: b.writable !== false,
+        created_at: b.created_at || null
+      }))
+      .sort((a, b) => (a.sort_order - b.sort_order) || a.name.localeCompare(b.name, 'ko'));
+  }
+
+  function boardByName(name) {
+    return state.boards.find((b) => b.name === name) || null;
+  }
+
+  // 상단 탭 전체 목록: 고정 탭 + 일반 게시판(sort_order 순)
+  function allCategories() {
+    const names = state.boards.map((b) => b.name).filter((n) => !FIXED_TABS.includes(n));
+    return FIXED_TABS.concat(names);
+  }
+
+  // 글쓰기에서 고를 수 있는 카테고리: '원가율 계산' + 글쓰기 허용 게시판
+  function writeCategories() {
+    const writable = state.boards
+      .filter((b) => b.writable && !FIXED_TABS.includes(b.name))
+      .map((b) => b.name);
+    return ['원가율 계산'].concat(writable);
+  }
+
+  function isWriteBlocked(category) {
+    if (!category || category === '전체' || category === '자료실') return false;
+    if (category === '원가율 계산') return false;
+    if (FIXED_READONLY_TABS.includes(category)) return true;
+    const board = boardByName(category);
+    if (board) return !board.writable;
+    return category === '매출·정산';
+  }
+
+  function defaultWriteCategory() {
+    const list = writeCategories();
+    if (list.includes('자유')) return '자유';
+    return list[0] || '원가율 계산';
+  }
+
+  function ensureValidCategory() {
+    if (!allCategories().includes(state.category)) state.category = '전체';
   }
 
   const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp']);
@@ -472,7 +550,8 @@
       posts: [],
       comments: [],
       likes: [],
-      files: []
+      files: [],
+      boards: cloneDefaultBoards()
     };
     SEED_POSTS.forEach((seed) => {
       const postId = data.nextPostId++;
@@ -509,7 +588,8 @@
       posts: parsed.posts.filter((p) => !seedPostIds.has(p.id)),
       comments: Array.isArray(parsed.comments) ? parsed.comments.filter((c) => !seedPostIds.has(c.post_id)) : [],
       likes: Array.isArray(parsed.likes) ? parsed.likes.filter((l) => !seedPostIds.has(l.post_id)) : [],
-      files: Array.isArray(parsed.files) ? parsed.files.filter((f) => !seedPostIds.has(f.post_id)) : []
+      files: Array.isArray(parsed.files) ? parsed.files.filter((f) => !seedPostIds.has(f.post_id)) : [],
+      boards: Array.isArray(parsed.boards) ? parsed.boards : cloneDefaultBoards()
     };
     try {
       localStorage.setItem(LS.data, JSON.stringify(data));
@@ -772,6 +852,50 @@
       previewDb.write(db);
       const likes = db.likes.filter((l) => l.post_id === postId);
       return { liked: likes.some((l) => l.client_id === clientId), count: likes.length };
+    },
+
+    /* ----- 게시판 (미리보기 모드: localStorage) ----- */
+    async listBoards() {
+      const db = previewDb.read();
+      return sortBoards(Array.isArray(db.boards) ? db.boards : cloneDefaultBoards());
+    },
+
+    async addBoardAsAdmin(session, name, description, writable) {
+      if (!session || session.role !== 'admin') return { ok: false, reason: 'forbidden' };
+      const vName = String(name || '').trim();
+      if (charLength(vName) < 1 || charLength(vName) > 12) return { ok: false, reason: 'invalid_name' };
+      if (LOCKED_BOARD_NAMES.includes(vName)) return { ok: false, reason: 'locked' };
+      const db = previewDb.read();
+      const boards = Array.isArray(db.boards) ? db.boards : cloneDefaultBoards();
+      if (boards.some((b) => b.name === vName)) return { ok: false, reason: 'duplicate' };
+      const maxSort = boards.reduce((m, b) => Math.max(m, Number(b.sort_order) || 0), 0);
+      const board = {
+        name: vName,
+        description: Array.from(String(description || '').trim()).slice(0, 80).join(''),
+        sort_order: maxSort + 10,
+        writable: writable !== false,
+        created_at: new Date().toISOString()
+      };
+      db.boards = sortBoards(boards.concat(board));
+      previewDb.write(db);
+      return { ok: true, board };
+    },
+
+    async deleteBoardAsAdmin(session, name) {
+      if (!session || session.role !== 'admin') return { ok: false, reason: 'forbidden' };
+      const vName = String(name || '').trim();
+      if (FIXED_TABS.includes(vName)) return { ok: false, reason: 'locked' };
+      const db = previewDb.read();
+      const boards = Array.isArray(db.boards) ? db.boards : cloneDefaultBoards();
+      if (!boards.some((b) => b.name === vName)) return { ok: false, reason: 'not_found' };
+      const deletedIds = new Set(db.posts.filter((p) => normalizeCategory(p.category) === vName).map((p) => p.id));
+      db.posts = db.posts.filter((p) => !deletedIds.has(p.id));
+      db.comments = db.comments.filter((c) => !deletedIds.has(c.post_id));
+      db.likes = db.likes.filter((l) => !deletedIds.has(l.post_id));
+      db.files = db.files.filter((f) => !deletedIds.has(f.post_id));
+      db.boards = boards.filter((b) => b.name !== vName);
+      previewDb.write(db);
+      return { ok: true, name: vName, deleted_posts_count: deletedIds.size };
     },
 
     /* ----- 계정 ----- */
@@ -1188,6 +1312,34 @@
         body: { p_token: token, p_target_user_id: targetUserId, p_role: role }
       });
       return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
+    },
+
+    /* ----- 게시판 (공개 SELECT + 관리자 토큰 RPC) ----- */
+    async listBoards() {
+      const rows = await sbRequest(
+        '/rest/v1/boards?select=name,description,sort_order,writable,created_at&order=sort_order.asc,name.asc&limit=200'
+      );
+      return Array.isArray(rows) ? sortBoards(rows) : [];
+    },
+
+    async addBoardAsAdmin(token, name, description, writable) {
+      if (!token) return { ok: false, reason: 'forbidden' };
+      const data = await sbRequest('/rest/v1/rpc/add_board_as_admin', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: { p_token: token, p_name: name, p_description: description || '', p_writable: writable !== false }
+      });
+      return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
+    },
+
+    async deleteBoardAsAdmin(token, name) {
+      if (!token) return { ok: false, reason: 'forbidden' };
+      const data = await sbRequest('/rest/v1/rpc/delete_board_as_admin', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: { p_token: token, p_name: name }
+      });
+      return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
     }
   };
 
@@ -1210,6 +1362,10 @@
     roleLoading: false,
     roleError: '',
     roleQuery: '',
+    boards: cloneDefaultBoards(),
+    boardFallback: false,
+    boardLoading: false,
+    boardError: '',
     feedScrollY: 0,
     currentPostId: null,
     detail: null,
@@ -1282,8 +1438,12 @@
     $('userChip').hidden = !loggedIn;
     const roleManageBtn = $('roleManageBtn');
     if (roleManageBtn) roleManageBtn.hidden = !admin;
+    const boardManageBtn = $('boardManageBtn');
+    if (boardManageBtn) boardManageBtn.hidden = !admin;
     const adminBarBtn = $('adminBarBtn');
     if (adminBarBtn) adminBarBtn.hidden = !admin;
+    const adminBarBoardBtn = $('adminBarBoardBtn');
+    if (adminBarBoardBtn) adminBarBoardBtn.hidden = !admin;
     const accountRoleBtn = $('accountRoleBtn');
     if (accountRoleBtn) accountRoleBtn.hidden = !admin;
     if (loggedIn) {
@@ -1296,6 +1456,7 @@
       $('userChip').setAttribute('aria-label', `${name}님 계정 열기`);
     }
     if (!admin && $('roleOverlay') && !$('roleOverlay').hidden) closeOverlay($('roleOverlay'));
+    if (!admin && $('boardOverlay') && !$('boardOverlay').hidden) closeOverlay($('boardOverlay'));
     updateDashAccess();
     loadDashboardData();
     if (!$('detailView').hidden && state.detail) {
@@ -1897,12 +2058,296 @@
     }
   }
 
+  /* ===================== 게시판 관리 (관리자) =====================
+     · 미리보기 모드: localStorage(미리보기 DB).boards
+     · Supabase 모드: public.boards SELECT + add_board_as_admin / delete_board_as_admin RPC
+     · boards 테이블이 아직 없으면(PGRST205) 기본 게시판으로 안전 폴백 */
+  function boardFailureMessage(reason) {
+    if (reason === 'forbidden') return '관리자 권한이 있는 계정만 게시판을 바꿀 수 있어요.';
+    if (reason === 'invalid_name') return '게시판 이름은 1~12자로 입력해 주세요.';
+    if (reason === 'locked') return '고정 탭 이름은 게시판으로 쓸 수 없어요.';
+    if (reason === 'duplicate') return '이미 있는 게시판 이름이에요.';
+    if (reason === 'not_found') return '이미 삭제된 게시판이에요.';
+    if (reason === 'db_setup') return '서버 DB에 게시판 저장소가 아직 없어요. Supabase SQL Editor에서 boss-talk-boards-migration.sql을 실행해 주세요.';
+    return '게시판을 바꾸지 못했어요. 잠시 후 다시 시도해 주세요.';
+  }
+
+  function refreshBoardViews() {
+    ensureValidCategory();
+    renderChips();
+    renderComposeCategories();
+    renderResourceCategories();
+    renderBoardList();
+  }
+
+  async function loadBoards(options) {
+    const opts = options || {};
+    if (PREVIEW_MODE) {
+      try {
+        state.boards = sortBoards(await api.listBoards());
+      } catch (e) {
+        state.boards = cloneDefaultBoards();
+      }
+      state.boardFallback = false;
+      state.boardError = '';
+      refreshBoardViews();
+      return;
+    }
+    if (opts.spinner) {
+      state.boardLoading = true;
+      updateBoardRefreshState();
+    }
+    try {
+      const list = await api.listBoards();
+      state.boards = sortBoards(list);
+      state.boardFallback = false;
+      state.boardError = '';
+    } catch (err) {
+      if (isSchemaMissingError(err)) {
+        // boards 테이블 미생성(PGRST205) → 기본 게시판으로 안전 폴백 (에러 없이 동작)
+        state.boards = cloneDefaultBoards();
+        state.boardFallback = true;
+        state.boardError = '';
+        console.warn('[사장님 톡] boards 테이블이 아직 없어 기본 게시판으로 동작해요', err);
+      } else {
+        console.warn('[사장님 톡] 게시판 목록을 불러오지 못했어요', err);
+        if (!state.boards.length) state.boards = cloneDefaultBoards();
+        state.boardError = '게시판 목록을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.';
+      }
+    } finally {
+      state.boardLoading = false;
+      refreshBoardViews();
+    }
+  }
+
+  function updateBoardRefreshState() {
+    const btn = $('boardRefreshBtn');
+    if (!btn) return;
+    btn.disabled = Boolean(state.boardLoading);
+    btn.classList.toggle('spinning', Boolean(state.boardLoading));
+    btn.setAttribute('aria-busy', String(Boolean(state.boardLoading)));
+  }
+
+  function buildFixedBoardRow(name) {
+    const li = document.createElement('li');
+    li.className = 'board-row';
+    const info = div('board-row-info');
+    const nameRow = div('board-row-name');
+    nameRow.append(span('board-row-title', name), span('board-badge locked', '고정'));
+    info.append(nameRow, span('board-row-desc', FIXED_TAB_DESC[name] || ''));
+    const action = div('board-row-action');
+    action.append(span('role-self-note', '삭제 불가'));
+    li.append(info, action);
+    return li;
+  }
+
+  function buildBoardRow(board) {
+    const li = document.createElement('li');
+    li.className = 'board-row';
+    li.dataset.boardName = board.name;
+    const info = div('board-row-info');
+    const nameRow = div('board-row-name');
+    nameRow.append(
+      span('board-row-title', board.name),
+      span('board-badge ' + (board.writable ? 'write' : 'locked'), board.writable ? '글쓰기 허용' : '읽기 전용')
+    );
+    info.append(nameRow);
+    if (board.description) info.append(span('board-row-desc', board.description));
+    const count = state.posts.filter((p) => p.category === board.name).length;
+    info.append(span('board-row-meta', count ? `글 ${count}개` : '아직 글이 없어요'));
+
+    const action = div('board-row-action');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn-board-delete';
+    btn.textContent = '삭제';
+    btn.dataset.boardAction = 'delete';
+    btn.dataset.boardName = board.name;
+    btn.disabled = Boolean(state.boardFallback) || Boolean(state.boardLoading);
+    btn.setAttribute('aria-label', `${board.name} 게시판 삭제`);
+    action.append(btn);
+    li.append(info, action);
+    return li;
+  }
+
+  function renderBoardList() {
+    const fixedList = $('boardFixedList');
+    const list = $('boardList');
+    if (!fixedList || !list) return;
+    updateBoardRefreshState();
+    fixedList.textContent = '';
+    FIXED_TABS.forEach((name) => fixedList.append(buildFixedBoardRow(name)));
+
+    const notice = $('boardNotice');
+    if (notice) {
+      if (state.boardFallback) {
+        notice.textContent = '게시판 저장소(DB)가 아직 준비되지 않아 기본 게시판으로 보여 주고 있어요. Supabase SQL Editor에서 boss-talk-boards-migration.sql을 실행하면 추가·삭제가 켜져요.';
+        notice.hidden = false;
+      } else if (state.boardError) {
+        notice.textContent = state.boardError;
+        notice.hidden = false;
+      } else {
+        notice.textContent = '';
+        notice.hidden = true;
+      }
+    }
+
+    list.textContent = '';
+    if (!state.boards.length) {
+      const li = document.createElement('li');
+      li.className = 'board-empty';
+      li.textContent = '게시판이 없어요. 아래에서 새 게시판을 추가해 보세요.';
+      list.append(li);
+    } else {
+      state.boards.forEach((board) => list.append(buildBoardRow(board)));
+    }
+
+    const hint = $('boardCountHint');
+    if (hint) hint.textContent = state.boardFallback ? '기본 게시판' : `게시판 ${state.boards.length}개`;
+
+    const nameInput = $('boardNameInput');
+    const descInput = $('boardDescInput');
+    const writableInput = $('boardWritableInput');
+    const addBtn = $('boardAddBtn');
+    const disabled = Boolean(state.boardFallback);
+    if (nameInput) nameInput.disabled = disabled;
+    if (descInput) descInput.disabled = disabled;
+    if (writableInput) writableInput.disabled = disabled;
+    if (addBtn) addBtn.disabled = disabled;
+  }
+
+  function openBoardModal() {
+    if (!isAdminUser()) {
+      toast('관리자 권한이 있는 계정만 열 수 있어요', 'error');
+      return;
+    }
+    const err = $('boardAddError');
+    if (err) err.textContent = '';
+    const nameInput = $('boardNameInput');
+    if (nameInput) nameInput.classList.remove('invalid');
+    renderBoardList();
+    openOverlay($('boardOverlay'));
+    loadBoards({ spinner: true });
+  }
+
+  async function handleBoardAddSubmit(event) {
+    event.preventDefault();
+    const nameInput = $('boardNameInput');
+    const descInput = $('boardDescInput');
+    const writableInput = $('boardWritableInput');
+    const err = $('boardAddError');
+    const name = String(nameInput.value || '').trim();
+    const description = String(descInput.value || '').trim();
+    const writable = Boolean(writableInput.checked);
+    err.textContent = '';
+    nameInput.classList.remove('invalid');
+    const invalid = (msg) => {
+      err.textContent = msg;
+      nameInput.classList.add('invalid');
+      nameInput.focus();
+      return undefined;
+    };
+    if (!state.session) return undefined;
+    if (state.boardFallback) return invalid(boardFailureMessage('db_setup'));
+    if (!name) return invalid('게시판 이름을 입력해 주세요.');
+    if (charLength(name) > 12) return invalid('게시판 이름은 12자까지 입력할 수 있어요.');
+    if (LOCKED_BOARD_NAMES.includes(name)) return invalid('고정 탭 이름은 게시판으로 쓸 수 없어요.');
+    if (state.boards.some((b) => b.name === name)) return invalid('이미 있는 게시판 이름이에요.');
+    if (charLength(description) > 80) return invalid('설명은 80자까지 입력할 수 있어요.');
+
+    const btn = $('boardAddBtn');
+    const prev = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '추가 중…'; }
+    try {
+      let res;
+      if (PREVIEW_MODE) {
+        res = await api.addBoardAsAdmin(state.session, name, description, writable);
+      } else {
+        if (!state.session.token) return invalid(boardFailureMessage('forbidden'));
+        res = await api.addBoardAsAdmin(state.session.token, name, description, writable);
+      }
+      if (!res || !res.ok) {
+        return invalid(boardFailureMessage((res && res.reason) || 'unknown'));
+      }
+      const raw = res.board || {};
+      const board = {
+        name: String(raw.name || name),
+        description: String(raw.description || ''),
+        sort_order: Number(raw.sort_order) || 100,
+        writable: raw.writable !== false,
+        created_at: raw.created_at || new Date().toISOString()
+      };
+      state.boards = sortBoards(state.boards.concat(board));
+      nameInput.value = '';
+      descInput.value = '';
+      writableInput.checked = true;
+      refreshBoardViews();
+      toast(`'${board.name}' 게시판을 추가했어요`);
+      return undefined;
+    } catch (ex) {
+      console.warn('[사장님 톡] 게시판을 추가하지 못했어요', ex);
+      return invalid(boardFailureMessage(isSchemaMissingError(ex) ? 'db_setup' : 'network'));
+    } finally {
+      if (btn) { btn.disabled = Boolean(state.boardFallback); btn.textContent = prev; }
+    }
+  }
+
+  function requestDeleteBoard(name) {
+    if (!isAdminUser()) {
+      toast('관리자 권한이 있는 계정만 게시판을 삭제할 수 있어요', 'error');
+      return;
+    }
+    if (!name || FIXED_TABS.includes(name)) return;
+    const board = boardByName(name);
+    if (!board) return;
+    const count = state.posts.filter((p) => p.category === name).length;
+    openConfirm({
+      title: `'${name}' 게시판을 삭제할까요?`,
+      desc: count
+        ? `이 게시판에 있는 글 ${count}개와 댓글·첨부파일도 함께 삭제되며 되돌릴 수 없어요.`
+        : '빈 게시판이에요. 삭제하면 상단 탭에서 사라지고 되돌릴 수 없어요.',
+      okText: '게시판 삭제',
+      onOk: () => deleteBoardAction(name)
+    });
+  }
+
+  async function deleteBoardAction(name) {
+    const s = state.session;
+    if (!s) return false;
+    let res;
+    try {
+      res = PREVIEW_MODE
+        ? await api.deleteBoardAsAdmin(s, name)
+        : await api.deleteBoardAsAdmin(s.token, name);
+    } catch (ex) {
+      console.warn('[사장님 톡] 게시판을 삭제하지 못했어요', ex);
+      toast(boardFailureMessage(isSchemaMissingError(ex) ? 'db_setup' : 'network'), 'error');
+      return false;
+    }
+    if (!res || !res.ok) {
+      toast(boardFailureMessage((res && res.reason) || 'unknown'), 'error');
+      return false;
+    }
+    state.boards = state.boards.filter((b) => b.name !== name);
+    state.posts = state.posts.filter((p) => p.category !== name);
+    if (state.category === name) state.category = '전체';
+    if (state.composeCategory === name) state.composeCategory = defaultWriteCategory();
+    if (state.resourceCategory === name) state.resourceCategory = defaultWriteCategory();
+    refreshBoardViews();
+    renderFeed();
+    const deleted = Number(res.deleted_posts_count) || 0;
+    toast(deleted ? `'${name}' 게시판과 글 ${deleted}개를 삭제했어요` : `'${name}' 게시판을 삭제했어요`);
+    refreshPosts({ silent: true });
+    return true;
+  }
+
   function logout() {
     setSession(null);
     closeOverlay($('accountOverlay'));
     toast('로그아웃했어요');
     if (!$('composeOverlay').hidden) closeCompose();
     if (!$('resourceOverlay').hidden) closeResource();
+    if (!$('boardOverlay').hidden) closeOverlay($('boardOverlay'));
   }
 
   /* 저장된 세션 토큰이 만료·무효(미리보기 시절 토큰 포함)일 때:
@@ -1911,7 +2356,7 @@
     if (!state.session) return;
     dashRequestSeq++;
     setSession(null);
-    ['accountOverlay', 'roleOverlay'].forEach((id) => {
+    ['accountOverlay', 'roleOverlay', 'boardOverlay'].forEach((id) => {
       const overlay = $(id);
       if (overlay && !overlay.hidden) closeOverlay(overlay);
     });
@@ -1942,7 +2387,8 @@
     const timer = setTimeout(() => {
       overlay.hidden = true;
       if ($('composeOverlay').hidden && $('resourceOverlay').hidden && $('authOverlay').hidden &&
-          $('accountOverlay').hidden && $('confirmOverlay').hidden && $('roleOverlay').hidden) {
+          $('accountOverlay').hidden && $('confirmOverlay').hidden && $('roleOverlay').hidden &&
+          $('boardOverlay').hidden) {
         document.body.classList.remove('modal-open');
       }
     }, 260);
@@ -2166,7 +2612,7 @@
 
   function updateWriteLabels() {
     const isResource = state.category === '자료실';
-    const blocked = WRITE_BLOCKED_CATEGORIES.includes(state.category);
+    const blocked = isWriteBlocked(state.category);
     $('headerWriteLabel').textContent = isResource ? '자료 올리기' : '글쓰기';
     $('fabWriteLabel').textContent = isResource ? '자료 올리기' : '글쓰기';
     $('headerWriteBtn').setAttribute('aria-label', isResource ? '자료실에 자료 올리기' : '새 글 쓰기');
@@ -2238,9 +2684,11 @@
 
     if (!list.length) {
       empty.hidden = false;
-      if (WRITE_BLOCKED_CATEGORIES.includes(state.category)) {
+      if (isWriteBlocked(state.category)) {
         $('emptyTitle').textContent = '이 게시판은 읽기 전용이에요';
-        $('emptyDesc').textContent = '배민·쿠팡·매출·정산 게시판에는 글을 쓸 수 없어요. 사장님 간 이야기는 자유·질문 게시판에 남겨 주세요.';
+        $('emptyDesc').textContent = FIXED_READONLY_TABS.includes(state.category)
+          ? '배민·쿠팡 게시판에는 글을 쓸 수 없어요. 사장님 간 이야기는 자유·질문 게시판에 남겨 주세요.'
+          : '관리자가 읽기 전용으로 설정한 게시판이라 글을 쓸 수 없어요. 글쓰기가 허용된 게시판에 남겨 주세요.';
         if (emptyWriteBtn) emptyWriteBtn.hidden = true;
         return;
       }
@@ -2430,7 +2878,7 @@
   function renderChips() {
     const box = $('categoryChips');
     box.textContent = '';
-    CATEGORIES.forEach((cat) => {
+    allCategories().forEach((cat) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'chip' + (state.category === cat ? ' active' : '');
@@ -3164,7 +3612,7 @@
   function renderCategoryPicker(boxId, selected, onSelect) {
     const box = $(boxId);
     box.textContent = '';
-    WRITE_CATEGORIES.forEach((cat) => {
+    writeCategories().forEach((cat) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'cat-option';
@@ -3221,12 +3669,12 @@
     $('composeFileInput').value = '';
     state.composeFile = null;
     renderSelectedFile('compose');
-    if (d && WRITE_CATEGORIES.includes(d.category)) {
+    if (d && writeCategories().includes(d.category)) {
       state.composeCategory = d.category;
-    } else if (state.category !== '전체' && state.category !== '자료실' && WRITE_CATEGORIES.includes(state.category)) {
+    } else if (state.category !== '전체' && state.category !== '자료실' && writeCategories().includes(state.category)) {
       state.composeCategory = state.category;
     } else {
-      state.composeCategory = '자유';
+      state.composeCategory = defaultWriteCategory();
     }
     renderComposeCategories();
     updateCounters();
@@ -3264,9 +3712,9 @@
       }
     };
 
-    if (!WRITE_CATEGORIES.includes(category)) {
-      fail(null, 'postCategoryError', WRITE_BLOCKED_CATEGORIES.includes(category)
-        ? '배민·쿠팡·매출·정산 게시판은 읽기 전용이에요. 자유·질문 게시판에 남겨 주세요.'
+    if (!writeCategories().includes(category)) {
+      fail(null, 'postCategoryError', isWriteBlocked(category)
+        ? '이 게시판은 읽기 전용이에요. 글쓰기가 허용된 게시판을 선택해 주세요.'
         : '카테고리를 선택해 주세요.');
     }
     if (title.length < 2) fail('postTitle', 'postTitleError', '제목은 2자 이상 입력해 주세요.');
@@ -3355,7 +3803,7 @@
     $('resourceFileInput').value = '';
     state.resourceFile = null;
     renderSelectedFile('resource');
-    state.resourceCategory = WRITE_CATEGORIES.includes(state.category) ? state.category : '자유';
+    state.resourceCategory = writeCategories().includes(state.category) ? state.category : defaultWriteCategory();
     renderResourceCategories();
     updateResourceCounters();
     $('resourceWriter').textContent = `${state.session.nickname}(${state.session.userId}) 님으로 올라가요.`;
@@ -3394,7 +3842,7 @@
     else if (title.length > 80) fail('resourceTitleInput', 'resourceTitleError', '제목은 80자까지 입력할 수 있어요.');
     if (desc.length < 2) fail('resourceDesc', 'resourceDescError', '설명을 2자 이상 입력해 주세요.');
     else if (desc.length > 500) fail('resourceDesc', 'resourceDescError', '설명은 500자까지 입력할 수 있어요.');
-    if (!WRITE_CATEGORIES.includes(category)) fail(null, 'resourceCategoryError', '카테고리를 선택해 주세요.');
+    if (!writeCategories().includes(category)) fail(null, 'resourceCategoryError', '카테고리를 선택해 주세요.');
 
     if (firstInvalid) {
       firstInvalid.focus();
@@ -3453,8 +3901,8 @@
   }
 
   function primaryWriteAction() {
-    if (WRITE_BLOCKED_CATEGORIES.includes(state.category)) {
-      toast('이 게시판은 읽기 전용이에요. 자유·질문 게시판에 글을 써 주세요.', 'error');
+    if (isWriteBlocked(state.category)) {
+      toast('이 게시판은 읽기 전용이에요. 글쓰기가 허용된 게시판에 글을 써 주세요.', 'error');
       return;
     }
     if (state.category === '자료실') openResourceCompose();
@@ -3832,6 +4280,27 @@
     $('baeminLockLogin').addEventListener('click', () => openAuth('login'));
     $('coupangLockLogin').addEventListener('click', () => openAuth('login'));
 
+    /* 게시판 관리 (관리자) */
+    const boardManageBtn = $('boardManageBtn');
+    if (boardManageBtn) boardManageBtn.addEventListener('click', openBoardModal);
+    const adminBarBoardBtn = $('adminBarBoardBtn');
+    if (adminBarBoardBtn) adminBarBoardBtn.addEventListener('click', openBoardModal);
+    $('boardClose').addEventListener('click', () => closeOverlay($('boardOverlay')));
+    $('boardRefreshBtn').addEventListener('click', () => loadBoards({ spinner: true }));
+    $('boardAddForm').addEventListener('submit', handleBoardAddSubmit);
+    $('boardNameInput').addEventListener('input', () => {
+      $('boardAddError').textContent = '';
+      $('boardNameInput').classList.remove('invalid');
+    });
+    $('boardDescInput').addEventListener('input', () => {
+      $('boardAddError').textContent = '';
+    });
+    $('boardList').addEventListener('click', (event) => {
+      const btn = event.target.closest('button[data-board-action="delete"]');
+      if (!btn || btn.disabled) return;
+      requestDeleteBoard(btn.dataset.boardName);
+    });
+
     /* 검색 */
     let searchTimer = null;
     $('searchInput').addEventListener('input', (event) => {
@@ -3905,6 +4374,7 @@
       ['authOverlay', closeAuth],
       ['accountOverlay', () => closeOverlay($('accountOverlay'))],
       ['roleOverlay', () => closeOverlay($('roleOverlay'))],
+      ['boardOverlay', () => closeOverlay($('boardOverlay'))],
       ['confirmOverlay', closeConfirm]
     ].forEach(([id, fn]) => {
       $(id).addEventListener('click', (event) => {
@@ -3928,6 +4398,7 @@
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape') return;
       if (!$('confirmOverlay').hidden) closeConfirm();
+      else if (!$('boardOverlay').hidden) closeOverlay($('boardOverlay'));
       else if (!$('roleOverlay').hidden) closeOverlay($('roleOverlay'));
       else if (!$('accountOverlay').hidden) closeOverlay($('accountOverlay'));
       else if (!$('authOverlay').hidden) closeAuth();
@@ -3944,6 +4415,7 @@
       state.query = '';
       $('searchInput').value = '';
       $('searchClear').hidden = true;
+      loadBoards();
       renderChips();
       refreshPosts().then(() => toast('예시 데이터를 초기화했어요'));
     });
@@ -3970,6 +4442,7 @@
       refreshSessionRoleFromServer();
     }
 
+    await loadBoards();
     await refreshPosts();
 
     const initialId = parsePostHash();
@@ -3984,10 +4457,13 @@
     sha256Fallback,
     makePasswordHash,
     getSession: () => state.session,
+    boards: () => state.boards.map((b) => Object.assign({}, b)),
+    boardFallback: () => state.boardFallback,
+    loadBoards: () => loadBoards({ spinner: true }),
     dashboardStatus: () => state.dashboardStatus,
     hasDashboardData: () => Boolean(state.dashboardData),
     reloadDashboard: () => loadDashboardData(true),
-    version: '2.2.0'
+    version: '2.3.0'
   };
 
   init().catch((err) => {

@@ -52,9 +52,10 @@
 - 왼쪽 메뉴 **SQL Editor → New query**
 - 이 저장소의 `schema.sql` **전체 내용을 복사해서 붙여넣고 [Run]**
 - `Success`가 뜨면 아래가 한 번에 만들어집니다.
-  - 테이블: `posts`, `comments`, `post_likes`, `files`, `accounts`, `dashboard_snapshots`
+  - 테이블: `posts`, `comments`, `post_likes`, `files`, `boards`, `accounts`, `dashboard_snapshots`
   - 권한·RLS·삭제 RPC(`delete_post_as`, `delete_comment_as`), 가입/로그인 RPC(`register_account`, `login_account`, `get_account_salt`)
   - 관리자 대시보드·권한 RPC(`get_dashboard_snapshot`, `list_accounts_as_admin`, `set_account_role_as_admin`)
+  - 관리자 게시판 관리 RPC(`add_board_as_admin`, `delete_board_as_admin`) + 기본 게시판 시드(자유·식자재·리뷰·CS·질문·매출·정산)
   - 관리자 계정 시드(`dldydtjq159`, 해시만 저장)
   - Storage 버킷 `boss-talk-files` 생성 시도 + 정책
   - 예시 글 정리 (`author_id = 'seed'` 예시 글이 남아 있으면 삭제 — 빈 게시판으로 시작)
@@ -91,7 +92,12 @@ window.BOSS_TALK_CONFIG = {
 ## 4. 기능 요약
 
 - **대문**: `김경영 요리연구소` (블랙 + 크림슨/골드 명함 스타일, 라이트/다크 전환)
-- **카테고리**: 전체 / **원가율 계산** / **배민** / **쿠팡** / **자료실** / 자유 / 매출·정산 / 식자재 / 리뷰·CS / 질문
+- **카테고리**: 고정 탭 전체 / **원가율 계산** / **배민** / **쿠팡** / **자료실** + 일반 게시판 자유 / 식자재 / 리뷰·CS / 질문 / 매출·정산(읽기 전용)
+- **게시판 관리(관리자)**: 헤더의 `게시판 관리` 버튼(모바일은 상단 `게시판 관리` 바 버튼) → 모달에서
+  - 고정 탭(`전체`·`원가율 계산`·`배민`·`쿠팡`·`자료실`)은 `고정` 배지로 표시되고 삭제 불가
+  - 일반 게시판: 이름(1~12자) · 한 줄 설명(선택) · `글쓰기 허용` 체크 → `추가`, 각 행의 `삭제` 버튼(확인 후 글까지 함께 삭제)
+  - 추가·삭제 즉시 상단 카테고리 칩과 글쓰기 카테고리 선택이 새로고침 없이 갱신
+  - DB(Supabase) 또는 미리보기 모드(localStorage) 모두 지원, `boards` 테이블이 없으면 기본 게시판으로 안전 폴백
 - **배민 · 쿠팡 전용 게시판**: 각 탭 상단에 플랫폼 배지·안내 헤더 표시
   - 배민: 민트/청록 포인트 — `배달의민족 매장 운영·노하우·공지 게시판`
   - 쿠팡: 블루/스카이 포인트 — `쿠팡이츠 매장 운영·노하우·공지 게시판`
@@ -162,7 +168,7 @@ window.BOSS_TALK_CONFIG = {
 
 - **예시 글**: 기본은 빈 게시판입니다(`app.js`의 `SEED_POSTS`는 빈 배열 `[]`, `schema.sql` 8번은 예시 글 삭제만 수행). 예시 글을 다시 넣으려면 두 곳에 데이터를 추가하면 됩니다.
   - 구버전 미리보기 저장값(`bossTalk.preview.v2`)은 첫 실행 때 예시 글(`author_id = 'seed'`)만 걷어내고 `bossTalk.preview.v3`로 옮겨집니다.
-- **카테고리 추가**: `app.js`의 `CATEGORIES` / `WRITE_CATEGORIES` / `CATEGORY_CLASS`, `schema.sql`의 `category` check 제약, `style.css`의 `.cat-...` 색상을 맞춰 주세요.
+- **카테고리 추가**: 일반 게시판은 관리자 `게시판 관리` 모달에서 추가·삭제합니다(`public.boards` 테이블, 이름 1~12자). `schema.sql`의 `posts.category` 체크 제약도 1~12자면 모두 허용합니다. 새 색상 배지가 필요하면 `app.js`의 `CATEGORY_CLASS`와 `style.css`의 `.cat-...`에 추가하세요.
 - **이전 카테고리 호환**: 예전 통합 `배민·쿠팡` 카테고리 글은 `app.js`의 `normalizeCategory()`가 `배민`으로 읽어들이고, `schema.sql`을 다시 실행하면 `update`로 `배민`으로 옮겨 보존합니다(지우지 않음, 빈 게시판이면 변경 없음).
 - **디자인 색상**: `style.css` 최상단 `:root` 변수(`--bg`, `--surface`, `--line`, `--brand`, `--gold` 등)만 바꾸면 전체 테마가 바뀝니다.
 - **데이터 초기화**: 미리보기 모드에서만 페이지 하단 `예시 데이터 초기화` 버튼이 보입니다. (글·댓글·파일만 초기화, 가입 계정·로그인은 유지)
@@ -185,5 +191,6 @@ window.BOSS_TALK_CONFIG = {
 - [x] Supabase 실서버 연결(`config.js`에 Project URL + publishable key)
 - [x] 매출·정산 대시보드 데이터 공개 저장소 제거 → 관리자 토큰 RPC(`get_dashboard_snapshot`)로만 로드·메모리 렌더
 - [x] 관리자 권한 관리 Supabase DB 실시간 반영(`list_accounts_as_admin` / `set_account_role_as_admin`)
+- [x] 관리자 게시판 추가·삭제(`boards` + `add_board_as_admin` / `delete_board_as_admin`, 고정 탭 삭제 불가, 추가·삭제 즉시 칩·글쓰기 카테고리 반영)
 - [x] 사용자 입력은 전부 `textContent`로만 출력 (XSS 방지)
 - [x] 콘솔 오류 0건
