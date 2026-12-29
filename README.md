@@ -19,6 +19,8 @@
 | `style.css` | 다크 블랙 기본 테마, 라이트 모드, 카드·칩·시트·댓글·첨부·애니메이션·토스트 |
 | `config.js` | Supabase 연결 설정 + 관리자 계정(랜덤 솔트 + SHA-256 해시) + 업로드 설정 |
 | `dashboard.js` | 배민·쿠팡 탭 인라인 대시보드 렌더러 — 관리자 토큰으로 Supabase RPC에서 받은 데이터만 메모리에서 렌더(매출 데이터는 저장소에 없음) |
+| `store-control.js` | 관리자 전용 `매장 ON·OFF` 탭 — 매장별 영업 ON/OFF · 전체 24시간 임시중지 · 휴무 메모 · 요청 문구 복사 (Supabase `store_controls` RPC, 없으면 localStorage 폴백) |
+| `store-control.css` | `매장 ON·OFF` 패널 전용 스타일 |
 | `app.js` | 화면 동작 전체 — 인증, 관리자 권한(role), 게시글, 댓글, 좋아요, 파일 첨부, 자료실, Supabase 연동 |
 | `schema.sql` | Supabase SQL Editor에 붙여넣는 테이블·권한·RLS·RPC·Storage 정책·시드 (대시보드 스냅샷 테이블·관리자 RPC 포함) |
 | `.nojekyll` | GitHub Pages가 파일을 그대로 서빙하도록 하는 빈 파일 |
@@ -52,10 +54,11 @@
 - 왼쪽 메뉴 **SQL Editor → New query**
 - 이 저장소의 `schema.sql` **전체 내용을 복사해서 붙여넣고 [Run]**
 - `Success`가 뜨면 아래가 한 번에 만들어집니다.
-  - 테이블: `posts`, `comments`, `post_likes`, `files`, `boards`, `accounts`, `dashboard_snapshots`
+  - 테이블: `posts`, `comments`, `post_likes`, `files`, `boards`, `accounts`, `dashboard_snapshots`, `store_controls`
   - 권한·RLS·삭제 RPC(`delete_post_as`, `delete_comment_as`), 가입/로그인 RPC(`register_account`, `login_account`, `get_account_salt`)
   - 관리자 대시보드·권한 RPC(`get_dashboard_snapshot`, `list_accounts_as_admin`, `set_account_role_as_admin`)
   - 관리자 게시판 관리 RPC(`add_board_as_admin`, `delete_board_as_admin`) + 기본 게시판 시드(자유·식자재·리뷰·CS·질문·매출·정산)
+  - 관리자 매장 ON·OFF RPC(`get_store_controls_as_admin`, `save_store_controls_as_admin`)
   - 관리자 계정 시드(`dldydtjq159`, 해시만 저장)
   - Storage 버킷 `boss-talk-files` 생성 시도 + 정책
   - 예시 글 정리 (`author_id = 'seed'` 예시 글이 남아 있으면 삭제 — 빈 게시판으로 시작)
@@ -92,7 +95,12 @@ window.BOSS_TALK_CONFIG = {
 ## 4. 기능 요약
 
 - **대문**: `김경영 요리연구소` (블랙 + 크림슨/골드 명함 스타일, 라이트/다크 전환)
-- **카테고리**: 고정 탭 전체 / **원가율 계산** / **배민** / **쿠팡** / **자료실** + 일반 게시판 자유 / 식자재 / 리뷰·CS / 질문 / 매출·정산(읽기 전용)
+- **카테고리**: 고정 탭 전체 / **원가율 계산** / **매장 ON·OFF** / **배민** / **쿠팡** / **자료실** + 일반 게시판 자유 / 식자재 / 리뷰·CS / 질문 / 매출·정산(읽기 전용)
+- **매장 ON·OFF(관리자 전용)**: `매장 ON·OFF` 탭에서 배민 4곳 · 쿠팡이츠 5곳 · 땡겨요 1곳을 한 화면에서 관리
+  - 전체 24시간 임시중지 토글 + 원클릭 `전체 오픈` / `전체 마감`
+  - 매장별 영업 ON/OFF 스위치 + 휴무 날짜·시간 메모
+  - `저장 및 반영 요청` → 변경 매장 `적용 대기` 배지 + 피클에게 보낼 요청 문구 원클릭 복사
+  - 배민·쿠팡은 공개 API가 없어 DB(`store_controls`)에 저장한 뒤 피클에게 요청 문구를 보내면 실제 매장에 적용됩니다. 비로그인·일반 회원에게는 잠금 카드 표시
 - **게시판 관리(관리자)**: 헤더의 `게시판 관리` 버튼(모바일은 상단 `게시판 관리` 바 버튼) → 모달에서
   - 고정 탭(`전체`·`원가율 계산`·`배민`·`쿠팡`·`자료실`)은 `고정` 배지로 표시되고 삭제 불가
   - 일반 게시판: 이름(1~12자) · 한 줄 설명(선택) · `글쓰기 허용` 체크 → `추가`, 각 행의 `삭제` 버튼(확인 후 글까지 함께 삭제)
@@ -192,5 +200,6 @@ window.BOSS_TALK_CONFIG = {
 - [x] 매출·정산 대시보드 데이터 공개 저장소 제거 → 관리자 토큰 RPC(`get_dashboard_snapshot`)로만 로드·메모리 렌더
 - [x] 관리자 권한 관리 Supabase DB 실시간 반영(`list_accounts_as_admin` / `set_account_role_as_admin`)
 - [x] 관리자 게시판 추가·삭제(`boards` + `add_board_as_admin` / `delete_board_as_admin`, 고정 탭 삭제 불가, 추가·삭제 즉시 칩·글쓰기 카테고리 반영)
+- [x] `매장 ON·OFF` 탭(관리자 전용) — 매장별 ON/OFF · 전체 24시간 임시중지 · 전체 오픈/마감 · 휴무 메모 · 적용 대기 배지 · 요청 문구 복사(`store_controls` + `get_store_controls_as_admin` / `save_store_controls_as_admin`, 없으면 localStorage 폴백)
 - [x] 사용자 입력은 전부 `textContent`로만 출력 (XSS 방지)
 - [x] 콘솔 오류 0건

@@ -42,22 +42,23 @@
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
 
   /* ===================== 게시판(카테고리) =====================
-     · 고정 시스템 탭: 전체 / 원가율 계산 / 배민 / 쿠팡 / 자료실 (삭제 불가)
+     · 고정 시스템 탭: 전체 / 원가율 계산 / 매장 ON·OFF / 배민 / 쿠팡 / 자료실 (삭제 불가)
      · 일반 게시판: public.boards (미리보기 모드에서는 localStorage)에서 읽고
        관리자 '게시판 관리' 모달에서 추가·삭제합니다.
      · boards 테이블이 아직 없으면(PGRST205) 기본 게시판으로 안전 폴백 */
-  const FIXED_TABS = ['전체', '원가율 계산', '배민', '쿠팡', '자료실'];
+  const FIXED_TABS = ['전체', '원가율 계산', '매장 ON·OFF', '배민', '쿠팡', '자료실'];
   const FIXED_TAB_DESC = {
     '전체': '모든 게시판 글 모아보기',
     '원가율 계산': '원가율 계산기 · 계산 결과 글',
+    '매장 ON·OFF': '매장 영업 ON/OFF · 24시간 임시중지 (관리자)',
     '배민': '배민 정산·매출·리뷰 전용 탭',
     '쿠팡': '쿠팡이츠 정산·매출·리뷰 전용 탭',
     '자료실': '파일 자료 모음'
   };
   // boards 에 넣을 수 없는 이름 (고정 탭 + 예전 통합 카테고리)
   const LOCKED_BOARD_NAMES = FIXED_TABS.concat(['배민·쿠팡']);
-  // 배민·쿠팡은 전용 대시보드 탭이라 글쓰기를 막습니다
-  const FIXED_READONLY_TABS = ['배민', '쿠팡'];
+  // 배민·쿠팡은 전용 대시보드 탭, 매장 ON·OFF 는 관리 전용 탭이라 글쓰기를 막습니다
+  const FIXED_READONLY_TABS = ['배민', '쿠팡', '매장 ON·OFF'];
   const DEFAULT_BOARDS = [
     { name: '자유', description: '일상·운영 이야기', sort_order: 10, writable: true },
     { name: '식자재', description: '재료·시세·구매처', sort_order: 20, writable: true },
@@ -1457,6 +1458,7 @@
     }
     if (!admin && $('roleOverlay') && !$('roleOverlay').hidden) closeOverlay($('roleOverlay'));
     if (!admin && $('boardOverlay') && !$('boardOverlay').hidden) closeOverlay($('boardOverlay'));
+    if (window.BOSS_STORE_CONTROL) window.BOSS_STORE_CONTROL.refreshAuth();
     updateDashAccess();
     loadDashboardData();
     if (!$('detailView').hidden && state.detail) {
@@ -2633,6 +2635,11 @@
     if (baeminBanner) baeminBanner.hidden = state.category !== '배민';
     const coupangBanner = $('coupangBanner');
     if (coupangBanner) coupangBanner.hidden = state.category !== '쿠팡';
+    // 매장 ON·OFF (관리자 전용) 패널 — store-control.js 가 내용을 채웁니다
+    const storePanel = $('storeControlPanel');
+    const storeOnly = state.category === '매장 ON·OFF';
+    if (storePanel) storePanel.hidden = !storeOnly;
+    if (window.BOSS_STORE_CONTROL) window.BOSS_STORE_CONTROL.setTabActive(storeOnly);
     updateDashAccess();
 
     const listBox = $('feedList');
@@ -2643,10 +2650,15 @@
     listBox.textContent = '';
     if (emptyWriteBtn) emptyWriteBtn.hidden = false;
 
-    // 배민·쿠팡 탭은 전용 대시보드·리뷰 영역만 보여 주고 일반 피드/빈 박스는 숨깁니다.
+    // 배민·쿠팡 탭은 전용 대시보드·리뷰 영역만, 매장 ON·OFF 탭은 관리 패널만 보여 주고
+    // 일반 피드/빈 박스는 숨깁니다.
     const platformOnly = state.category === '배민' || state.category === '쿠팡';
-    if (feedToolbar) feedToolbar.hidden = platformOnly;
-    listBox.hidden = platformOnly;
+    if (feedToolbar) feedToolbar.hidden = platformOnly || storeOnly;
+    listBox.hidden = platformOnly || storeOnly;
+    if (storeOnly) {
+      empty.hidden = true;
+      return;
+    }
     if (platformOnly) {
       empty.hidden = true;
       return;
@@ -2686,7 +2698,9 @@
       empty.hidden = false;
       if (isWriteBlocked(state.category)) {
         $('emptyTitle').textContent = '이 게시판은 읽기 전용이에요';
-        $('emptyDesc').textContent = FIXED_READONLY_TABS.includes(state.category)
+        $('emptyDesc').textContent = state.category === '매장 ON·OFF'
+          ? '매장 ON·OFF 탭은 관리자 전용 관리 화면이에요.'
+          : FIXED_READONLY_TABS.includes(state.category)
           ? '배민·쿠팡 게시판에는 글을 쓸 수 없어요. 사장님 간 이야기는 자유·질문 게시판에 남겨 주세요.'
           : '관리자가 읽기 전용으로 설정한 게시판이라 글을 쓸 수 없어요. 글쓰기가 허용된 게시판에 남겨 주세요.';
         if (emptyWriteBtn) emptyWriteBtn.hidden = true;
@@ -4424,6 +4438,16 @@
   /* ===================== 초기화 ===================== */
   async function init() {
     state.session = loadStoredSession();
+    if (window.BOSS_STORE_CONTROL) {
+      window.BOSS_STORE_CONTROL.mount({
+        getSession: () => state.session,
+        isAdmin: () => isAdminUser(),
+        isPreview: () => PREVIEW_MODE,
+        supabaseUrl: SUPABASE_URL,
+        supabaseKey: SUPABASE_KEY,
+        toast: toast
+      });
+    }
     applyStoredTheme();
     updateAuthUI();
     setupModeUI();
@@ -4463,7 +4487,7 @@
     dashboardStatus: () => state.dashboardStatus,
     hasDashboardData: () => Boolean(state.dashboardData),
     reloadDashboard: () => loadDashboardData(true),
-    version: '2.3.0'
+    version: '2.4.0'
   };
 
   init().catch((err) => {

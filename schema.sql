@@ -5,11 +5,11 @@
 --         이 파일 전체를 붙여넣고 [Run] 한 번 누르면 끝!
 --
 -- 구성
---   1) 테이블: posts / comments / post_likes / files / boards / accounts / dashboard_snapshots
+--   1) 테이블: posts / comments / post_likes / files / boards / accounts / dashboard_snapshots / store_controls
 --   2) 인덱스
 --   3) 권한 (비밀번호 해시·토큰 컬럼은 익명에게 노출하지 않음)
 --   4) RLS 정책 (읽기·작성 허용, 삭제는 토큰 확인 RPC로만)
---   5) RPC: 회원가입/로그인/삭제 + 관리자 대시보드·권한 관리·게시판 관리 (SECURITY DEFINER)
+--   5) RPC: 회원가입/로그인/삭제 + 관리자 대시보드·권한 관리·게시판 관리·매장 ON·OFF 관리 (SECURITY DEFINER)
 --   6) 관리자 계정 시드 (랜덤 솔트 + SHA-256 해시만 저장, 평문 없음)
 --   7) Storage 버킷 'boss-talk-files' 안내 + 정책
 --   8) 예시 글 정리 (author_id = 'seed' 예시 글 삭제)
@@ -127,6 +127,20 @@ create table if not exists public.dashboard_snapshots (
 );
 revoke all on public.dashboard_snapshots from anon, authenticated;
 alter table public.dashboard_snapshots enable row level security;
+
+-- 관리자 전용 매장 ON·OFF 설정 (boss-talk '매장 ON·OFF' 탭 · store-control.js)
+-- · 한 줄(id = 'latest')에 payload(jsonb) 저장
+--     { pause:{active,startedAt,untilIso}, appliedPause, stores:{매장키:{open,memo}}, applied:{매장키:bool}, savedAt, savedBy }
+-- · 직접 SELECT/INSERT/UPDATE/DELETE 정책 없음 (RLS 켜고 정책 0개)
+-- · 오직 SECURITY DEFINER RPC get_store_controls_as_admin / save_store_controls_as_admin 로만 접근
+create table if not exists public.store_controls (
+  id text primary key check (id = 'latest'),
+  payload jsonb not null,
+  updated_by text,
+  updated_at timestamptz not null default now()
+);
+revoke all on public.store_controls from anon, authenticated;
+alter table public.store_controls enable row level security;
 
 -- ---------------------------------------------------------
 -- 2) 인덱스
@@ -567,7 +581,7 @@ begin
   end if;
 
   -- 고정 시스템 탭 이름(및 예전 통합 카테고리)은 게시판으로 추가할 수 없음
-  if v_name in ('전체', '원가율 계산', '배민', '쿠팡', '자료실', '배민·쿠팡') then
+  if v_name in ('전체', '원가율 계산', '매장 ON·OFF', '배민', '쿠팡', '자료실', '배민·쿠팡') then
     return jsonb_build_object('ok', false, 'reason', 'locked');
   end if;
 
@@ -624,7 +638,7 @@ begin
     return jsonb_build_object('ok', false, 'reason', 'forbidden');
   end if;
 
-  if v_name in ('전체', '원가율 계산', '배민', '쿠팡', '자료실') then
+  if v_name in ('전체', '원가율 계산', '매장 ON·OFF', '배민', '쿠팡', '자료실') then
     return jsonb_build_object('ok', false, 'reason', 'locked');
   end if;
 
@@ -646,6 +660,86 @@ begin
 end;
 $$;
 
+-- 5-11) 매장 ON·OFF 설정 읽기: 관리자 토큰일 때만 반환 (테이블은 anon 직접 접근 불가)
+create or replace function public.get_store_controls_as_admin(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_role text;
+  v_payload jsonb;
+  v_updated_at timestamptz;
+  v_updated_by text;
+begin
+  select role into v_role
+  from public.accounts
+  where token = coalesce(p_token, '')
+  limit 1;
+
+  if v_role is null or v_role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  select payload, updated_at, updated_by
+  into v_payload, v_updated_at, v_updated_by
+  from public.store_controls
+  where id = 'latest'
+  limit 1;
+
+  return jsonb_build_object(
+    'ok', true,
+    'payload', v_payload,
+    'updated_at', v_updated_at,
+    'updated_by', v_updated_by
+  );
+end;
+$$;
+
+-- 5-12) 매장 ON·OFF 설정 저장(upsert): 관리자 토큰일 때만, payload는 jsonb 객체 · 50KB 이하
+create or replace function public.save_store_controls_as_admin(
+  p_token text,
+  p_payload jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_updated_at timestamptz;
+begin
+  select * into v_acc
+  from public.accounts
+  where token = coalesce(p_token, '')
+  limit 1;
+
+  if not found or v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  if p_payload is null or jsonb_typeof(p_payload) <> 'object' then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_payload');
+  end if;
+
+  if octet_length(p_payload::text) > 50000 then
+    return jsonb_build_object('ok', false, 'reason', 'too_large');
+  end if;
+
+  insert into public.store_controls (id, payload, updated_by, updated_at)
+  values ('latest', p_payload, v_acc.user_id, now())
+  on conflict (id) do update
+    set payload = excluded.payload,
+        updated_by = excluded.updated_by,
+        updated_at = now()
+  returning updated_at into v_updated_at;
+
+  return jsonb_build_object('ok', true, 'updated_at', v_updated_at);
+end;
+$$;
+
 revoke all on function public.register_account(text, text, text, text) from public;
 revoke all on function public.get_account_salt(text) from public;
 revoke all on function public.login_account(text, text) from public;
@@ -656,6 +750,8 @@ revoke all on function public.list_accounts_as_admin(text) from public;
 revoke all on function public.set_account_role_as_admin(text, text, text) from public;
 revoke all on function public.add_board_as_admin(text, text, text, boolean) from public;
 revoke all on function public.delete_board_as_admin(text, text) from public;
+revoke all on function public.get_store_controls_as_admin(text) from public;
+revoke all on function public.save_store_controls_as_admin(text, jsonb) from public;
 
 grant execute on function public.register_account(text, text, text, text) to anon, authenticated;
 grant execute on function public.get_account_salt(text) to anon, authenticated;
@@ -667,6 +763,8 @@ grant execute on function public.list_accounts_as_admin(text) to anon, authentic
 grant execute on function public.set_account_role_as_admin(text, text, text) to anon, authenticated;
 grant execute on function public.add_board_as_admin(text, text, text, boolean) to anon, authenticated;
 grant execute on function public.delete_board_as_admin(text, text) to anon, authenticated;
+grant execute on function public.get_store_controls_as_admin(text) to anon, authenticated;
+grant execute on function public.save_store_controls_as_admin(text, jsonb) to anon, authenticated;
 
 -- ---------------------------------------------------------
 -- 6) 관리자 계정 시드 (dldydtjq159 / role=admin)
