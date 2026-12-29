@@ -2543,7 +2543,7 @@ a { color: inherit; }
 }
 .role-manage-btn:hover { filter: brightness(1.08); }
 .role-manage-btn:active { transform: scale(0.96); }
-@media (max-width: 620px) {
+@media (max-width: 700px) {
   .role-manage-text { display: none; }
   .role-manage-btn { width: 38px; padding: 0; justify-content: center; }
 }
