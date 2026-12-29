@@ -679,7 +679,7 @@
       badge.textContent = p.label;
       var name = document.createElement('strong');
       name.className = 'sc-group-name';
-      name.textContent = p.label;
+      name.textContent = '매장 ' + storesOf(p.id).length + '곳';
       var count = document.createElement('span');
       count.className = 'sc-group-count';
       count.textContent = '0/' + storesOf(p.id).length + ' 운영';
