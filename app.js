@@ -4853,8 +4853,15 @@
         nextBtn.hidden = true;
         return;
       }
-      prevBtn.hidden = scroller.scrollLeft <= 1;
-      nextBtn.hidden = scroller.scrollLeft >= max - 1;
+      // 두 버튼 자리를 항상 같은 크기로 유지해(비활성만 흐리게) 한 번 클릭으로 끝까지 이동하게 함
+      const atStart = scroller.scrollLeft <= 1;
+      const atEnd = scroller.scrollLeft >= max - 1;
+      prevBtn.hidden = false;
+      nextBtn.hidden = false;
+      prevBtn.disabled = atStart;
+      nextBtn.disabled = atEnd;
+      prevBtn.setAttribute('aria-disabled', String(atStart));
+      nextBtn.setAttribute('aria-disabled', String(atEnd));
     };
 
     const scrollStep = (dir) => {
