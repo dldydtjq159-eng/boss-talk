@@ -99,7 +99,11 @@
       </button>
     </div>
 
-    <div class="chips" id="categoryChips" role="tablist" aria-label="카테고리"></div>
+    <div class="chips-wrap" id="chipsWrap">
+      <button class="chips-nav chips-nav--prev" id="chipsPrevBtn" type="button" aria-label="탭 왼쪽으로 이동" title="왼쪽 탭 보기" hidden>‹</button>
+      <div class="chips" id="categoryChips" role="tablist" aria-label="카테고리"></div>
+      <button class="chips-nav chips-nav--next" id="chipsNextBtn" type="button" aria-label="탭 오른쪽으로 이동" title="오른쪽 탭 보기" hidden>›</button>
+    </div>
 
     <!-- ================= 원가율 계산기 (원가율 계산 탭에서만 표시) ================= -->
     <section class="calc-panel" id="calcPanel" hidden aria-label="원가율 계산기">
@@ -310,6 +314,20 @@
       <button class="dash-lock-btn" id="coupangLockLogin" type="button">로그인</button>
     </section>
 
+    <!-- ================= 매출·정산 통합 대시보드 (관리자 + 매출·정산 탭에서만 표시 · dashboard.js가 내용을 채움) ================= -->
+    <section class="dash-card dash-card--combined" id="combinedDashCard" hidden aria-label="배민·쿠팡 통합 매출·정산 대시보드"></section>
+
+    <!-- ================= 매출·정산 통합 대시보드 잠금 카드 (비로그인·일반 회원 + 매출·정산 탭에서만 표시) ================= -->
+    <section class="dash-lock dash-lock--combined" id="combinedDashLock" hidden aria-label="매출·정산 관리자 전용 대시보드 잠금">
+      <span class="dash-lock-ic" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10.5" width="16" height="11" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.5" r="1.4"/><path d="M12 16.9v2.2"/></svg>
+      </span>
+      <h2 class="dash-lock-title">🔒 관리자 전용 대시보드</h2>
+      <p class="dash-lock-desc">배민·쿠팡 통합 정산 예정 금액과 최근 7일 판매금액은 관리자 권한이 있는 계정만 확인할 수 있습니다.</p>
+      <p class="dash-lock-member" id="combinedLockMember" hidden>현재 계정은 일반 회원입니다. 최고 관리자에게 권한을 요청하세요.</p>
+      <button class="dash-lock-btn" id="combinedLockLogin" type="button">로그인</button>
+    </section>
+
     <div class="resource-banner" id="resourceBanner" hidden>
       <span class="resource-banner-ic" aria-hidden="true">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M12 11v5M9.5 13.5 12 11l2.5 2.5"/></svg>
@@ -383,24 +401,29 @@
       <button class="auth-tab" id="authTabSignup" type="button" role="tab" aria-selected="false">회원가입</button>
     </div>
 
-    <form id="loginForm" class="form" novalidate>
+    <form id="loginForm" class="form" method="post" novalidate>
       <div class="field">
         <label class="label" for="loginId">아이디</label>
-        <input id="loginId" class="input" type="text" maxlength="20" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="아이디를 입력하세요">
+        <input id="loginId" name="username" class="input" type="text" maxlength="20" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="아이디를 입력하세요">
       </div>
       <div class="field">
         <label class="label" for="loginPassword">비밀번호</label>
-        <input id="loginPassword" class="input" type="password" maxlength="64" autocomplete="current-password" placeholder="비밀번호를 입력하세요">
+        <input id="loginPassword" name="password" class="input" type="password" maxlength="64" autocomplete="current-password" placeholder="비밀번호를 입력하세요">
       </div>
+      <label class="auth-auto-login" for="loginAutoLogin">
+        <input type="checkbox" id="loginAutoLogin" name="autoLogin" checked>
+        <span class="auth-auto-login-text">자동 로그인</span>
+        <small class="auth-auto-login-hint">다음에도 로그인 없이 유지</small>
+      </label>
       <p class="field-error form-error" id="loginError" role="alert"></p>
       <button class="btn btn-primary btn-block" id="loginSubmit" type="submit">로그인</button>
       <p class="auth-hint">아직 계정이 없나요? <button type="button" class="link-btn" id="goSignup">회원가입</button></p>
     </form>
 
-    <form id="signupForm" class="form" hidden novalidate>
+    <form id="signupForm" class="form" method="post" hidden novalidate>
       <div class="field">
         <label class="label" for="signupId">아이디</label>
-        <input id="signupId" class="input" type="text" maxlength="20" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="영문 소문자·숫자·밑줄 4~20자">
+        <input id="signupId" name="username" class="input" type="text" maxlength="20" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="영문 소문자·숫자·밑줄 4~20자">
         <span class="field-error" id="signupIdError" role="alert"></span>
       </div>
       <div class="field">
@@ -416,11 +439,11 @@
       <div class="field-row">
         <div class="field">
           <label class="label" for="signupPassword">비밀번호</label>
-          <input id="signupPassword" class="input" type="password" maxlength="64" autocomplete="new-password" placeholder="6자 이상">
+          <input id="signupPassword" name="new-password" class="input" type="password" maxlength="64" autocomplete="new-password" placeholder="6자 이상">
         </div>
         <div class="field">
           <label class="label" for="signupPasswordConfirm">비밀번호 확인</label>
-          <input id="signupPasswordConfirm" class="input" type="password" maxlength="64" autocomplete="new-password" placeholder="한 번 더 입력">
+          <input id="signupPasswordConfirm" name="new-password-confirm" class="input" type="password" maxlength="64" autocomplete="new-password" placeholder="한 번 더 입력">
         </div>
       </div>
       <span class="field-error" id="signupPasswordError" role="alert"></span>
@@ -601,7 +624,7 @@
     <div class="role-head">
       <div>
         <h2 id="boardTitle">게시판 관리</h2>
-        <p class="dialog-desc role-desc">상단 탭에 보이는 게시판을 직접 추가·삭제하고 ↑↓로 순서를 바꿀 수 있어요. 바꾸면 바로 반영되고, 삭제한 게시판의 글도 함께 삭제돼요.</p>
+        <p class="dialog-desc role-desc">상단 탭에 보이는 고정 탭·게시판의 이름을 바꾸고, 게시판을 추가·삭제하거나 ↑↓로 순서를 바꿀 수 있어요. 이름을 바꿔도 기존 글·기능은 그대로 유지되고, 삭제한 게시판의 글은 함께 삭제돼요.</p>
       </div>
       <div class="role-head-actions">
         <button class="icon-btn role-refresh-btn" id="boardRefreshBtn" type="button" aria-label="게시판 목록 새로고침" title="게시판 목록 새로고침">↻</button>
@@ -613,7 +636,7 @@
 
     <p class="board-notice" id="boardNotice" role="status" hidden></p>
 
-    <div class="board-section-label">고정 탭 <span>삭제할 수 없어요</span></div>
+    <div class="board-section-label">고정 탭 <span>삭제는 안 되고 이름은 바꿀 수 있어요</span></div>
     <ul class="board-list board-list--fixed" id="boardFixedList"></ul>
 
     <div class="board-section-label">게시판 <span id="boardCountHint"></span></div>

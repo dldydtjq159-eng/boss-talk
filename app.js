@@ -67,6 +67,8 @@
   const LOCKED_BOARD_NAMES = FIXED_TABS.concat(['배민·쿠팡']);
   // 배민·쿠팡은 전용 대시보드 탭, 매장 ON·OFF 는 관리 전용 탭이라 글쓰기를 막습니다
   const FIXED_READONLY_TABS = ['배민', '쿠팡', '매장 ON·OFF'];
+  // 일반 게시판이지만 관리자에게는 배민+쿠팡 통합 매출·정산 대시보드 탭으로 보이는 게시판(내부 키 고정)
+  const COMBINED_TAB = '매출·정산';
   const DEFAULT_BOARDS = [
     { name: '자유', description: '일상·운영 이야기', sort_order: 10, writable: true },
     { name: '식자재', description: '재료·시세·구매처', sort_order: 20, writable: true },
@@ -148,6 +150,29 @@
     if (!allCategories().includes(state.category)) state.category = '전체';
   }
 
+  /* ===================== 탭·게시판 표시 이름(라벨) =====================
+     · 내부 키(고정 탭 이름 / boards.name)는 그대로 두고, 화면에 보이는 이름만 바꿉니다.
+     · 저장: Supabase public.site_tab_labels (공개 SELECT) · 쓰기는 관리자 RPC rename_board_as_admin
+     · 미리보기 모드: localStorage 'bossTalk.tabLabels.v1' */
+  function normalizeTabLabels(obj) {
+    const out = {};
+    if (!obj || typeof obj !== 'object') return out;
+    Object.keys(obj).forEach((k) => {
+      const key = String(k || '').trim();
+      const val = String(obj[k] || '').trim();
+      if (!key || !val) return;
+      if (charLength(key) > 40 || charLength(val) > 16) return;
+      if (val === key) return;
+      out[key] = val;
+    });
+    return out;
+  }
+
+  function labelOf(key) {
+    const k = String(key || '');
+    return (state && state.tabLabels && state.tabLabels[k]) || k;
+  }
+
   const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp']);
   const SHEET_EXTS = new Set(['xls', 'xlsx', 'csv']);
   const DOC_EXTS = new Set(['pdf', 'doc', 'docx', 'hwp', 'hwpx', 'txt', 'ppt', 'pptx']);
@@ -161,7 +186,9 @@
     session: 'bossTalk.session.v1',
     clientId: 'bossTalk.clientId',
     theme: 'bossTalk.theme',
-    adminGrants: 'bossTalk.adminGrants.v1'
+    adminGrants: 'bossTalk.adminGrants.v1',
+    autoLogin: 'bossTalk.autoLogin',
+    tabLabels: 'bossTalk.tabLabels.v1'
   };
 
   /* ===================== DOM 헬퍼 ===================== */
@@ -407,7 +434,7 @@
   function catBadge(category) {
     const node = document.createElement('span');
     node.className = `cat-badge ${CATEGORY_CLASS[category] || 'cat-free'}`;
-    node.textContent = category;
+    node.textContent = labelOf(category);
     return node;
   }
 
@@ -927,6 +954,46 @@
       return { ok: true };
     },
 
+    /* ----- 탭 표시 이름 (미리보기 모드: localStorage) ----- */
+    async listTabLabels() {
+      try {
+        const raw = localStorage.getItem(LS.tabLabels);
+        return normalizeTabLabels(raw ? JSON.parse(raw) : {});
+      } catch (e) {
+        return {};
+      }
+    },
+
+    async renameBoardAsAdmin(session, targetKey, newLabel) {
+      if (!session || session.role !== 'admin') return { ok: false, reason: 'forbidden' };
+      const key = String(targetKey || '').trim();
+      const label = String(newLabel || '').trim();
+      const db = previewDb.read();
+      const boards = Array.isArray(db.boards) ? db.boards : cloneDefaultBoards();
+      if (!FIXED_TABS.includes(key) && !boards.some((b) => b.name === key)) {
+        return { ok: false, reason: 'not_found' };
+      }
+      if (charLength(label) < 1 || charLength(label) > 16) return { ok: false, reason: 'invalid_name' };
+      let labels = {};
+      try {
+        const raw = localStorage.getItem(LS.tabLabels);
+        labels = normalizeTabLabels(raw ? JSON.parse(raw) : {});
+      } catch (e) { labels = {}; }
+      if (label === key) {
+        delete labels[key];
+        try { localStorage.setItem(LS.tabLabels, JSON.stringify(labels)); } catch (e) { /* 무시 */ }
+        return { ok: true, target_key: key, label: key, reset: true };
+      }
+      const allKeys = FIXED_TABS.concat(boards.map((b) => b.name)).filter((k) => k !== key);
+      for (let i = 0; i < allKeys.length; i++) {
+        const other = allKeys[i];
+        if ((labels[other] || other) === label) return { ok: false, reason: 'duplicate' };
+      }
+      labels[key] = label;
+      try { localStorage.setItem(LS.tabLabels, JSON.stringify(labels)); } catch (e) { /* 무시 */ }
+      return { ok: true, target_key: key, label, reset: false };
+    },
+
     /* ----- 계정 ----- */
     async getAccountSalt(userId) {
       if (userId === ADMIN_ID) return ADMIN_SALT || null;
@@ -1417,6 +1484,29 @@
         body: { p_token: token, p_names: Array.isArray(names) ? names : [] }
       });
       return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
+    },
+
+    /* ----- 탭·게시판 표시 이름 (공개 SELECT + 관리자 토큰 RPC) ----- */
+    async listTabLabels() {
+      const rows = await sbRequest(
+        '/rest/v1/site_tab_labels?select=target_key,label&order=target_key.asc&limit=200'
+      );
+      const out = {};
+      (Array.isArray(rows) ? rows : []).forEach((r) => {
+        if (!r || !r.target_key || !r.label) return;
+        out[r.target_key] = r.label;
+      });
+      return out;
+    },
+
+    async renameBoardAsAdmin(token, targetKey, newLabel) {
+      if (!token) return { ok: false, reason: 'forbidden' };
+      const data = await sbRequest('/rest/v1/rpc/rename_board_as_admin', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: { p_token: token, p_target_key: targetKey, p_new_label: newLabel }
+      });
+      return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
     }
   };
 
@@ -1444,6 +1534,11 @@
     boardLoading: false,
     boardReordering: false,
     boardError: '',
+    tabLabels: {},
+    tabLabelsFallback: false,
+    renamingKey: null,
+    renamingBusy: false,
+    sessionRemember: true,
     feedScrollY: 0,
     currentPostId: null,
     detail: null,
@@ -1460,10 +1555,37 @@
     authMode: 'login'
   };
 
-  /* ===================== 세션 ===================== */
+  /* ===================== 세션 =====================
+     · '자동 로그인' 체크 ON  → 세션 토큰을 localStorage 에 저장 (앱/브라우저를 껐다 켜도 유지)
+     · '자동 로그인' 체크 OFF → 세션 토큰을 sessionStorage 에만 저장 (탭을 닫으면 자동 로그아웃)
+     · 비밀번호·비밀번호 해시는 어느 저장소에도 저장하지 않습니다 — 세션 토큰만 저장합니다.
+     · 초기 로드 시 localStorage → sessionStorage 순서로 복원합니다. */
+  function readAutoLoginPref() {
+    try {
+      const v = localStorage.getItem(LS.autoLogin);
+      return v === '0' ? false : true; // 저장된 값이 없으면 기본값 ON
+    } catch (e) { return true; }
+  }
+
+  function writeAutoLoginPref(checked) {
+    try { localStorage.setItem(LS.autoLogin, checked ? '1' : '0'); } catch (e) { /* 무시 */ }
+  }
+
+  function applyAutoLoginPref() {
+    const box = $('loginAutoLogin');
+    if (box) box.checked = readAutoLoginPref();
+  }
+
   function loadStoredSession() {
     try {
-      const raw = localStorage.getItem(LS.session);
+      let raw = null;
+      let remember = true;
+      try { raw = localStorage.getItem(LS.session); } catch (e) { raw = null; }
+      if (!raw) {
+        try { raw = sessionStorage.getItem(LS.session); } catch (e) { raw = null; }
+        if (raw) remember = false;
+      }
+      state.sessionRemember = remember;
       if (!raw) return null;
       const s = JSON.parse(raw);
       if (!s || !s.userId) return null;
@@ -1492,12 +1614,25 @@
 
   function persistSession(session) {
     try {
-      if (session) localStorage.setItem(LS.session, JSON.stringify(session));
-      else localStorage.removeItem(LS.session);
+      if (session) {
+        const raw = JSON.stringify(session);
+        if (state.sessionRemember) {
+          localStorage.setItem(LS.session, raw);
+          sessionStorage.removeItem(LS.session);
+        } else {
+          sessionStorage.setItem(LS.session, raw);
+          localStorage.removeItem(LS.session);
+        }
+      } else {
+        // 로그아웃 · 만료 · 추방 시 두 저장소 모두 즉시 삭제
+        localStorage.removeItem(LS.session);
+        sessionStorage.removeItem(LS.session);
+      }
     } catch (e) { /* 무시 */ }
   }
 
-  function setSession(session) {
+  function setSession(session, remember) {
+    if (session && typeof remember === 'boolean') state.sessionRemember = remember;
     state.session = session;
     persistSession(session);
     updateAuthUI();
@@ -1587,6 +1722,7 @@
     state.authMode = mode === 'signup' ? 'signup' : 'login';
     $('loginForm').reset();
     $('signupForm').reset();
+    applyAutoLoginPref();
     $('loginError').textContent = '';
     const expiredNotice = $('authExpiredNotice');
     if (expiredNotice) expiredNotice.hidden = true;
@@ -1623,10 +1759,10 @@
     state.pendingAction = null;
   }
 
-  function completeAuth(session, message) {
+  function completeAuth(session, message, remember) {
     const expiredNotice = $('authExpiredNotice');
     if (expiredNotice) expiredNotice.hidden = true;
-    setSession(session);
+    setSession(session, typeof remember === 'boolean' ? remember : true);
     closeOverlay($('authOverlay'));
     toast(message);
     const pending = state.pendingAction;
@@ -1680,7 +1816,10 @@
         return;
       }
       $('loginPassword').value = '';
-      completeAuth(res.session, `${res.session.nickname}님, 환영해요!`);
+      const autoBox = $('loginAutoLogin');
+      const autoLogin = autoBox ? Boolean(autoBox.checked) : true;
+      writeAutoLoginPref(autoLogin);
+      completeAuth(res.session, `${res.session.nickname}님, 환영해요!`, autoLogin);
     } catch (err) {
       console.error('[사장님 톡] 로그인 실패', err);
       $('loginError').textContent = '로그인 처리 중 문제가 생겼어요. 잠시 후 다시 시도해 주세요.';
@@ -1770,7 +1909,8 @@
         return;
       }
       $('signupForm').reset();
-      completeAuth(session, '회원가입 완료! 환영해요');
+      applyAutoLoginPref();
+      completeAuth(session, '회원가입 완료! 환영해요', true);
     } catch (err) {
       console.error('[사장님 톡] 회원가입 실패', err);
       $('signupError').textContent = '회원가입 처리 중 문제가 생겼어요. 잠시 후 다시 시도해 주세요.';
@@ -2243,12 +2383,52 @@
     return '게시판을 바꾸지 못했어요. 잠시 후 다시 시도해 주세요.';
   }
 
+  async function loadTabLabels() {
+    if (PREVIEW_MODE) {
+      try { state.tabLabels = normalizeTabLabels(await api.listTabLabels()); }
+      catch (e) { state.tabLabels = {}; }
+      state.tabLabelsFallback = false;
+      syncCombinedDashLabel();
+      return;
+    }
+    try {
+      state.tabLabels = normalizeTabLabels(await api.listTabLabels());
+      state.tabLabelsFallback = false;
+    } catch (err) {
+      if (isSchemaMissingError(err)) {
+        // site_tab_labels 테이블 미생성(PGRST205) → 기본 이름으로 안전 폴백
+        state.tabLabels = {};
+        state.tabLabelsFallback = true;
+        console.warn('[사장님 톡] site_tab_labels 테이블이 아직 없어 기본 탭 이름으로 동작해요', err);
+      } else {
+        console.warn('[사장님 톡] 탭 표시 이름을 불러오지 못했어요', err);
+      }
+    }
+    syncCombinedDashLabel();
+  }
+
+  function syncCombinedDashLabel() {
+    if (window.BOSS_DASHBOARD && typeof window.BOSS_DASHBOARD.setCombinedLabel === 'function') {
+      window.BOSS_DASHBOARD.setCombinedLabel(labelOf(COMBINED_TAB));
+    }
+  }
+
   function refreshBoardViews() {
     ensureValidCategory();
     renderChips();
     renderComposeCategories();
     renderResourceCategories();
     renderBoardList();
+    syncCombinedDashLabel();
+  }
+
+  function tabRenameFailureMessage(reason) {
+    if (reason === 'forbidden') return '관리자 권한이 있는 계정만 이름을 바꿀 수 있어요.';
+    if (reason === 'invalid_name') return '이름은 1~16자로 입력해 주세요.';
+    if (reason === 'duplicate') return '다른 탭이 이미 쓰는 이름이에요.';
+    if (reason === 'not_found') return '게시판을 찾을 수 없어요. 새로고침 후 다시 시도해 주세요.';
+    if (reason === 'db_setup') return '서버 DB에 이름 저장소가 아직 없어요. Supabase SQL Editor에서 boss-talk-tab-labels-migration.sql을 실행해 주세요.';
+    return '이름을 바꾸지 못했어요. 잠시 후 다시 시도해 주세요.';
   }
 
   async function loadBoards(options) {
@@ -2299,29 +2479,103 @@
     btn.setAttribute('aria-busy', String(Boolean(state.boardLoading)));
   }
 
+  function makeBoardRenameBtn(key, label, extraBusy) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn-board-rename';
+    btn.textContent = '이름 수정';
+    btn.dataset.boardAction = 'rename';
+    btn.dataset.boardName = key;
+    btn.disabled = Boolean(extraBusy) || Boolean(state.boardLoading) || Boolean(state.boardReordering) ||
+      Boolean(state.renamingBusy) || Boolean(state.tabLabelsFallback);
+    btn.setAttribute('aria-label', `${label} 탭 이름 수정`);
+    btn.title = `${label} 이름 수정`;
+    return btn;
+  }
+
+  function buildBoardRenameRow(key, currentLabel) {
+    const li = document.createElement('li');
+    li.className = 'board-row board-row--editing';
+    li.dataset.boardName = key;
+
+    const form = document.createElement('form');
+    form.className = 'board-rename-form';
+    form.dataset.boardRenameForm = key;
+    form.noValidate = true;
+
+    const label = document.createElement('label');
+    label.className = 'label board-rename-label';
+    label.htmlFor = 'boardRenameInput';
+    label.textContent = `‘${currentLabel}’ 이름 수정`;
+
+    const row = div('board-rename-row');
+    const input = document.createElement('input');
+    input.id = 'boardRenameInput';
+    input.className = 'input board-rename-input';
+    input.type = 'text';
+    input.maxLength = 16;
+    input.autocomplete = 'off';
+    input.setAttribute('autocapitalize', 'none');
+    input.setAttribute('spellcheck', 'false');
+    input.value = currentLabel;
+    input.placeholder = `새 이름 (1~16자, 비우면 기본 ‘${key}’)`;
+    input.setAttribute('aria-label', `${currentLabel} 새 이름 (1~16자)`);
+
+    const save = document.createElement('button');
+    save.type = 'submit';
+    save.className = 'btn btn-primary btn-sm board-rename-save';
+    save.textContent = '저장';
+
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'btn btn-quiet btn-sm board-rename-cancel';
+    cancel.dataset.boardRenameCancel = key;
+    cancel.textContent = '취소';
+
+    row.append(input, save, cancel);
+
+    const hint = document.createElement('p');
+    hint.className = 'board-rename-hint';
+    hint.textContent = `비워 두고 저장하면 기본 이름 ‘${key}’(으)로 돌아가요. 화면에 보이는 이름만 바뀌고 기존 글·권한·기능은 그대로예요.`;
+
+    const err = document.createElement('p');
+    err.className = 'field-error';
+    err.dataset.boardRenameError = '1';
+    err.setAttribute('role', 'alert');
+
+    form.append(label, row, hint, err);
+    li.append(form);
+    return li;
+  }
+
   function buildFixedBoardRow(name) {
+    if (state.renamingKey === name) return buildBoardRenameRow(name, labelOf(name));
     const li = document.createElement('li');
     li.className = 'board-row';
+    li.dataset.boardName = name;
+    const label = labelOf(name);
     const info = div('board-row-info');
     const nameRow = div('board-row-name');
-    nameRow.append(span('board-row-title', name), span('board-badge locked', '고정'));
+    nameRow.append(span('board-row-title', label), span('board-badge locked', '고정'));
+    if (state.tabLabels[name]) nameRow.append(span('board-row-default', `기본 ${name}`));
     info.append(nameRow, span('board-row-desc', FIXED_TAB_DESC[name] || ''));
-    const action = div('board-row-action');
-    action.append(span('role-self-note', '삭제 불가'));
+    const action = div('board-row-actions');
+    action.append(makeBoardRenameBtn(name, label, false), span('role-self-note', '삭제 불가'));
     li.append(info, action);
     return li;
   }
 
   function buildBoardRow(board, index, total) {
+    if (state.renamingKey === board.name) return buildBoardRenameRow(board.name, labelOf(board.name));
     const li = document.createElement('li');
     li.className = 'board-row';
     li.dataset.boardName = board.name;
+    const label = labelOf(board.name);
     const info = div('board-row-info');
     const nameRow = div('board-row-name');
-    nameRow.append(
-      span('board-row-title', board.name),
-      span('board-badge ' + (board.writable ? 'write' : 'locked'), board.writable ? '글쓰기 허용' : '읽기 전용')
-    );
+    nameRow.append(span('board-row-title', label));
+    if (state.tabLabels[board.name]) nameRow.append(span('board-row-default', `기본 ${board.name}`));
+    nameRow.append(span('board-badge ' + (board.writable ? 'write' : 'locked'), board.writable ? '글쓰기 허용' : '읽기 전용'));
     info.append(nameRow);
     if (board.description) info.append(span('board-row-desc', board.description));
     const count = state.posts.filter((p) => p.category === board.name).length;
@@ -2341,9 +2595,10 @@
       moveBtn.title = label;
       return moveBtn;
     };
+    actions.append(makeBoardRenameBtn(board.name, label, busy));
     actions.append(
-      makeMoveBtn('up', '↑', `${board.name} 게시판 위로 이동`, index <= 0),
-      makeMoveBtn('down', '↓', `${board.name} 게시판 아래로 이동`, index >= total - 1)
+      makeMoveBtn('up', '↑', `${label} 게시판 위로 이동`, index <= 0),
+      makeMoveBtn('down', '↓', `${label} 게시판 아래로 이동`, index >= total - 1)
     );
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -2352,7 +2607,7 @@
     btn.dataset.boardAction = 'delete';
     btn.dataset.boardName = board.name;
     btn.disabled = busy;
-    btn.setAttribute('aria-label', `${board.name} 게시판 삭제`);
+    btn.setAttribute('aria-label', `${label} 게시판 삭제`);
     actions.append(btn);
     li.append(info, actions);
     return li;
@@ -2368,11 +2623,16 @@
 
     const notice = $('boardNotice');
     if (notice) {
+      const notices = [];
       if (state.boardFallback) {
-        notice.textContent = '게시판 저장소(DB)가 아직 준비되지 않아 기본 게시판으로 보여 주고 있어요. Supabase SQL Editor에서 boss-talk-boards-migration.sql을 실행하면 추가·삭제가 켜져요.';
-        notice.hidden = false;
-      } else if (state.boardError) {
-        notice.textContent = state.boardError;
+        notices.push('게시판 저장소(DB)가 아직 준비되지 않아 기본 게시판으로 보여 주고 있어요. Supabase SQL Editor에서 boss-talk-boards-migration.sql을 실행하면 추가·삭제가 켜져요.');
+      }
+      if (state.tabLabelsFallback) {
+        notices.push('탭 이름 저장소(DB)가 아직 준비되지 않아 기본 이름으로 보여 주고 있어요. Supabase SQL Editor에서 boss-talk-tab-labels-migration.sql을 실행하면 이름 수정이 켜져요.');
+      }
+      if (state.boardError) notices.push(state.boardError);
+      if (notices.length) {
+        notice.textContent = notices.join(' ');
         notice.hidden = false;
       } else {
         notice.textContent = '';
@@ -2413,6 +2673,7 @@
     if (err) err.textContent = '';
     const nameInput = $('boardNameInput');
     if (nameInput) nameInput.classList.remove('invalid');
+    state.renamingKey = null;
     renderBoardList();
     openOverlay($('boardOverlay'));
     loadBoards({ spinner: true });
@@ -2580,6 +2841,108 @@
       renderBoardList();
       focusBoardMoveButton(name, direction === 'up' ? 'up' : 'down');
     }
+  }
+
+  /* ----- 탭·게시판 이름 수정 (인라인 폼) ----- */
+  function startBoardRename(key) {
+    if (!isAdminUser()) {
+      toast('관리자 권한이 있는 계정만 이름을 바꿀 수 있어요.', 'error');
+      return;
+    }
+    if (state.tabLabelsFallback) {
+      toast(tabRenameFailureMessage('db_setup'), 'error');
+      return;
+    }
+    state.renamingKey = key;
+    renderBoardList();
+    setTimeout(() => {
+      const input = $('boardRenameInput');
+      if (input && !$('boardOverlay').hidden) {
+        input.focus({ preventScroll: true });
+        input.select();
+      }
+    }, 30);
+  }
+
+  function cancelBoardRename() {
+    const key = state.renamingKey;
+    state.renamingKey = null;
+    renderBoardList();
+    if (!key) return;
+    const btn = Array.from($('boardOverlay').querySelectorAll('button[data-board-action="rename"]'))
+      .find((b) => b.dataset.boardName === key);
+    if (btn && !btn.disabled) btn.focus({ preventScroll: true });
+  }
+
+  async function handleBoardRenameSubmit(event) {
+    const form = event.target;
+    if (!form || !form.dataset || !form.dataset.boardRenameForm) return;
+    event.preventDefault();
+    const key = form.dataset.boardRenameForm;
+    const errEl = form.querySelector('[data-board-rename-error]');
+    const input = form.querySelector('.board-rename-input');
+    const saveBtn = form.querySelector('.board-rename-save');
+    const raw = String((input && input.value) || '').trim();
+    if (errEl) errEl.textContent = '';
+    if (input) input.classList.remove('invalid');
+    const fail = (msg) => {
+      if (errEl) errEl.textContent = msg;
+      if (input) { input.classList.add('invalid'); input.focus(); }
+    };
+    if (state.renamingBusy) return;
+    if (state.tabLabelsFallback) return fail(tabRenameFailureMessage('db_setup'));
+    if (!state.session) return fail(tabRenameFailureMessage('forbidden'));
+    if (charLength(raw) > 16) return fail(tabRenameFailureMessage('invalid_name'));
+
+    const currentLabel = labelOf(key);
+    // 빈칸으로 저장하면 기본 이름(key)으로 복원
+    const newLabel = raw ? raw : key;
+    if (newLabel === currentLabel) {
+      state.renamingKey = null;
+      renderBoardList();
+      return;
+    }
+    state.renamingBusy = true;
+    if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '저장 중…'; }
+    try {
+      const s = state.session;
+      const res = PREVIEW_MODE
+        ? await api.renameBoardAsAdmin(s, key, newLabel)
+        : await api.renameBoardAsAdmin(s.token, key, newLabel);
+      if (!res || !res.ok) {
+        fail(tabRenameFailureMessage((res && res.reason) || 'unknown'));
+        return;
+      }
+      const saved = String(res.label || newLabel);
+      if (saved === key) delete state.tabLabels[key];
+      else state.tabLabels[key] = saved;
+      state.renamingKey = null;
+      refreshBoardViews();
+      renderFeed({ animate: false });
+      if (res.reset) toast(`‘${key}’ 기본 이름으로 되돌렸어요`);
+      else toast(`탭 이름을 ‘${saved}’(으)로 바꿨어요`);
+    } catch (ex) {
+      console.warn('[사장님 톡] 탭 이름을 바꾸지 못했어요', ex);
+      fail(tabRenameFailureMessage(isSchemaMissingError(ex) ? 'db_setup' : 'network'));
+    } finally {
+      state.renamingBusy = false;
+      const btn = form.querySelector('.board-rename-save');
+      if (btn) { btn.disabled = false; btn.textContent = '저장'; }
+    }
+  }
+
+  function handleBoardListClick(event) {
+    const cancelBtn = event.target.closest('button[data-board-rename-cancel]');
+    if (cancelBtn) {
+      cancelBoardRename();
+      return;
+    }
+    const btn = event.target.closest('button[data-board-action]');
+    if (!btn || btn.disabled) return;
+    const action = btn.dataset.boardAction;
+    if (action === 'delete') requestDeleteBoard(btn.dataset.boardName);
+    else if (action === 'up' || action === 'down') moveBoard(btn.dataset.boardName, action);
+    else if (action === 'rename') startBoardRename(btn.dataset.boardName);
   }
 
   function logout() {
@@ -2889,9 +3252,10 @@
     listBox.textContent = '';
     if (emptyWriteBtn) emptyWriteBtn.hidden = false;
 
-    // 배민·쿠팡 탭은 전용 대시보드·리뷰 영역만, 매장 ON·OFF 탭은 관리 패널만 보여 주고
+    // 배민·쿠팡·매출·정산 탭은 전용 대시보드·리뷰 영역만, 매장 ON·OFF 탭은 관리 패널만 보여 주고
     // 일반 피드/빈 박스는 숨깁니다.
-    const platformOnly = state.category === '배민' || state.category === '쿠팡';
+    const combinedOnly = state.category === COMBINED_TAB;
+    const platformOnly = state.category === '배민' || state.category === '쿠팡' || combinedOnly;
     if (feedToolbar) feedToolbar.hidden = platformOnly || storeOnly;
     listBox.hidden = platformOnly || storeOnly;
     if (storeOnly) {
@@ -2930,8 +3294,8 @@
     const list = filteredPosts();
 
     if (q) countEl.textContent = `‘${q}’ 검색 결과 ${list.length}개`;
-    else if (state.category === '전체') countEl.textContent = `전체 글 ${list.length}개`;
-    else countEl.textContent = `${state.category} · ${list.length}개`;
+    else if (state.category === '전체') countEl.textContent = `${labelOf('전체')} 글 ${list.length}개`;
+    else countEl.textContent = `${labelOf(state.category)} · ${list.length}개`;
 
     if (!list.length) {
       empty.hidden = false;
@@ -2964,9 +3328,9 @@
           : '쿠팡이츠 매장 운영 팁·노하우·공지를 첫 글로 남겨보세요.';
         $('emptyWriteBtn').textContent = `${state.category} 글 쓰기`;
       } else if (state.category !== '전체') {
-        $('emptyTitle').textContent = `‘${state.category}’ 글이 아직 없어요`;
+        $('emptyTitle').textContent = `‘${labelOf(state.category)}’ 글이 아직 없어요`;
         $('emptyDesc').textContent = '이 주제로 첫 이야기를 꺼내보세요.';
-        $('emptyWriteBtn').textContent = `${state.category} 글 쓰기`;
+        $('emptyWriteBtn').textContent = `${labelOf(state.category)} 글 쓰기`;
       } else {
         $('emptyTitle').textContent = '아직 등록된 글이 없어요';
         $('emptyDesc').textContent = '첫 글을 남겨 보세요!';
@@ -2988,22 +3352,28 @@
     const loggedIn = Boolean(state.session);
     const onBaemin = state.category === '배민';
     const onCoupang = state.category === '쿠팡';
+    const onCombined = state.category === COMBINED_TAB;
 
     const baeminDash = $('baeminDashCard');
     if (baeminDash) baeminDash.hidden = !(onBaemin && admin);
     const coupangDash = $('coupangDashCard');
     if (coupangDash) coupangDash.hidden = !(onCoupang && admin);
+    const combinedDash = $('combinedDashCard');
+    if (combinedDash) combinedDash.hidden = !(onCombined && admin);
     const baeminLock = $('baeminDashLock');
     if (baeminLock) baeminLock.hidden = !(onBaemin && !admin);
     const coupangLock = $('coupangDashLock');
     if (coupangLock) coupangLock.hidden = !(onCoupang && !admin);
+    const combinedLock = $('combinedDashLock');
+    if (combinedLock) combinedLock.hidden = !(onCombined && !admin);
 
-    ['baemin', 'coupang'].forEach((key) => {
+    ['baemin', 'coupang', 'combined'].forEach((key) => {
       const loginBtn = $(`${key}LockLogin`);
       const memberMsg = $(`${key}LockMember`);
       if (loginBtn) loginBtn.hidden = loggedIn;
       if (memberMsg) memberMsg.hidden = !loggedIn;
     });
+    syncCombinedDashLabel();
   }
 
   /* ===================== 관리자 대시보드 데이터 (Supabase RPC) =====================
@@ -3134,10 +3504,13 @@
     allCategories().forEach((cat) => {
       const btn = document.createElement('button');
       btn.type = 'button';
+      const label = labelOf(cat);
       btn.className = 'chip' + (state.category === cat ? ' active' : '');
       btn.setAttribute('role', 'tab');
       btn.setAttribute('aria-selected', String(state.category === cat));
-      btn.textContent = cat;
+      btn.dataset.tabKey = cat;
+      btn.textContent = label;
+      if (label !== cat) btn.title = `기본 이름: ${cat}`;
       btn.addEventListener('click', () => {
         if (state.category === cat) return;
         state.category = cat;
@@ -3871,7 +4244,8 @@
       btn.className = 'cat-option';
       btn.setAttribute('role', 'radio');
       btn.setAttribute('aria-checked', String(selected === cat));
-      btn.textContent = cat;
+      btn.dataset.tabKey = cat;
+      btn.textContent = labelOf(cat);
       btn.addEventListener('click', () => onSelect(cat));
       box.append(btn);
     });
@@ -4462,10 +4836,113 @@
     recalcCalc();
   }
 
+  /* ===================== 상단 탭 스크롤러 보조 (PC/웹) =====================
+     · 좌우 이동 버튼(넘칠 때만 표시) · 세로 휠→가로 스크롤 · 마우스 드래그 스크롤
+     · 모바일 터치는 기존 네이티브 가로 스와이프를 그대로 사용합니다. */
+  function setupChipScroller() {
+    const scroller = $('categoryChips');
+    const prevBtn = $('chipsPrevBtn');
+    const nextBtn = $('chipsNextBtn');
+    if (!scroller || !prevBtn || !nextBtn) return;
+
+    const updateChipNav = () => {
+      const max = scroller.scrollWidth - scroller.clientWidth;
+      if (max <= 2) {
+        prevBtn.hidden = true;
+        nextBtn.hidden = true;
+        return;
+      }
+      prevBtn.hidden = scroller.scrollLeft <= 1;
+      nextBtn.hidden = scroller.scrollLeft >= max - 1;
+    };
+
+    const scrollStep = (dir) => {
+      const step = Math.max(140, Math.round(scroller.clientWidth * 0.6));
+      if (typeof scroller.scrollBy === 'function') {
+        try { scroller.scrollBy({ left: dir * step, behavior: 'smooth' }); return; } catch (e) { /* 무시 */ }
+      }
+      scroller.scrollLeft += dir * step;
+    };
+    prevBtn.addEventListener('click', () => scrollStep(-1));
+    nextBtn.addEventListener('click', () => scrollStep(1));
+    scroller.addEventListener('scroll', updateChipNav, { passive: true });
+    window.addEventListener('resize', updateChipNav);
+    window.addEventListener('orientationchange', () => setTimeout(updateChipNav, 120));
+
+    /* 세로 휠 → 가로 스크롤 (스크롤 가능할 때만 가로채기) */
+    scroller.addEventListener('wheel', (event) => {
+      if (event.ctrlKey) return;
+      const max = scroller.scrollWidth - scroller.clientWidth;
+      if (max <= 2) return;
+      const delta = Math.abs(event.deltaY) > Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
+      if (!delta) return;
+      const before = scroller.scrollLeft;
+      scroller.scrollLeft = Math.max(0, Math.min(max, before + delta));
+      if (scroller.scrollLeft !== before) event.preventDefault();
+    }, { passive: false });
+
+    /* 마우스 포인터 드래그 스크롤 (드래그 뒤 클릭은 오클릭 방지로 무시) */
+    let drag = null;
+    let suppressClick = false;
+    scroller.addEventListener('pointerdown', (event) => {
+      if (event.pointerType === 'touch') return; // 터치는 네이티브 스와이프 사용
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      const max = scroller.scrollWidth - scroller.clientWidth;
+      if (max <= 2) return;
+      drag = { pointerId: event.pointerId, startX: event.clientX, startLeft: scroller.scrollLeft, moved: false };
+    });
+    scroller.addEventListener('pointermove', (event) => {
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      const dx = event.clientX - drag.startX;
+      if (!drag.moved && Math.abs(dx) < 6) return;
+      if (!drag.moved) {
+        drag.moved = true;
+        scroller.classList.add('is-dragging');
+        try { scroller.setPointerCapture(event.pointerId); } catch (e) { /* 무시 */ }
+      }
+      scroller.scrollLeft = drag.startLeft - dx;
+      event.preventDefault();
+    });
+    const endDrag = (event) => {
+      if (!drag) return;
+      if (event && drag.pointerId != null && event.pointerId !== drag.pointerId) return;
+      const moved = drag.moved;
+      try { scroller.releasePointerCapture(drag.pointerId); } catch (e) { /* 무시 */ }
+      drag = null;
+      scroller.classList.remove('is-dragging');
+      if (moved) {
+        suppressClick = true;
+        setTimeout(() => { suppressClick = false; }, 0);
+      }
+    };
+    scroller.addEventListener('pointerup', endDrag);
+    scroller.addEventListener('pointercancel', endDrag);
+    scroller.addEventListener('pointerleave', (event) => { if (drag && !drag.moved) endDrag(event); });
+    scroller.addEventListener('click', (event) => {
+      if (!suppressClick) return;
+      event.preventDefault();
+      event.stopPropagation();
+    }, true);
+
+    /* 칩 목록이 다시 그려질 때마다 화살표 표시 상태 갱신 */
+    if (typeof MutationObserver === 'function') {
+      const mo = new MutationObserver(() => {
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(updateChipNav);
+        else setTimeout(updateChipNav, 30);
+      });
+      mo.observe(scroller, { childList: true });
+    }
+    updateChipNav();
+    setTimeout(updateChipNav, 140);
+  }
+
   /* ===================== 이벤트 연결 ===================== */
   function wireEvents() {
     /* 테마 */
     $('themeToggle').addEventListener('click', toggleTheme);
+
+    /* 상단 탭 가로 스크롤 보조 */
+    setupChipScroller();
 
     /* 인증 */
     $('authBtn').addEventListener('click', () => openAuth('login'));
@@ -4479,6 +4956,10 @@
     $('signupForm').addEventListener('submit', handleSignupSubmit);
     $('loginId').addEventListener('input', () => { $('loginError').textContent = ''; $('loginId').classList.remove('invalid'); });
     $('loginPassword').addEventListener('input', () => { $('loginError').textContent = ''; $('loginPassword').classList.remove('invalid'); });
+    const autoLoginBox = $('loginAutoLogin');
+    if (autoLoginBox) {
+      autoLoginBox.addEventListener('change', () => writeAutoLoginPref(Boolean(autoLoginBox.checked)));
+    }
     ['signupId', 'signupNickname', 'signupPassword', 'signupPasswordConfirm'].forEach((id) => {
       $(id).addEventListener('input', () => { $(id).classList.remove('invalid'); });
     });
@@ -4539,6 +5020,8 @@
     });
     $('baeminLockLogin').addEventListener('click', () => openAuth('login'));
     $('coupangLockLogin').addEventListener('click', () => openAuth('login'));
+    const combinedLockLogin = $('combinedLockLogin');
+    if (combinedLockLogin) combinedLockLogin.addEventListener('click', () => openAuth('login'));
 
     /* 게시판 관리 (관리자) */
     const boardManageBtn = $('boardManageBtn');
@@ -4555,13 +5038,21 @@
     $('boardDescInput').addEventListener('input', () => {
       $('boardAddError').textContent = '';
     });
-    $('boardList').addEventListener('click', (event) => {
-      const btn = event.target.closest('button[data-board-action]');
-      if (!btn || btn.disabled) return;
-      const action = btn.dataset.boardAction;
-      if (action === 'delete') requestDeleteBoard(btn.dataset.boardName);
-      else if (action === 'up' || action === 'down') moveBoard(btn.dataset.boardName, action);
-    });
+    $('boardList').addEventListener('click', handleBoardListClick);
+    const boardFixedList = $('boardFixedList');
+    if (boardFixedList) boardFixedList.addEventListener('click', handleBoardListClick);
+    const boardOverlayEl = $('boardOverlay');
+    if (boardOverlayEl) {
+      boardOverlayEl.addEventListener('submit', handleBoardRenameSubmit);
+      boardOverlayEl.addEventListener('input', (event) => {
+        const t = event.target;
+        if (!t || !t.classList || !t.classList.contains('board-rename-input')) return;
+        t.classList.remove('invalid');
+        const form = t.closest('.board-rename-form');
+        const err = form && form.querySelector('[data-board-rename-error]');
+        if (err) err.textContent = '';
+      });
+    }
 
     /* 검색 */
     let searchTimer = null;
@@ -4686,6 +5177,7 @@
   /* ===================== 초기화 ===================== */
   async function init() {
     state.session = loadStoredSession();
+    await loadTabLabels();
     if (window.BOSS_STORE_CONTROL) {
       window.BOSS_STORE_CONTROL.mount({
         getSession: () => state.session,
@@ -4729,13 +5221,17 @@
     sha256Fallback,
     makePasswordHash,
     getSession: () => state.session,
+    sessionRemember: () => state.sessionRemember,
     boards: () => state.boards.map((b) => Object.assign({}, b)),
     boardFallback: () => state.boardFallback,
     loadBoards: () => loadBoards({ spinner: true }),
+    tabLabels: () => Object.assign({}, state.tabLabels),
+    labelOf: (key) => labelOf(key),
+    tabLabelsFallback: () => state.tabLabelsFallback,
     dashboardStatus: () => state.dashboardStatus,
     hasDashboardData: () => Boolean(state.dashboardData),
     reloadDashboard: () => loadDashboardData(true),
-    version: '2.4.0'
+    version: '2.5.0'
   };
 
   init().catch((err) => {

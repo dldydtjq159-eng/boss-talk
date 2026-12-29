@@ -600,6 +600,315 @@
     }
   }
 
+
+  /* ===================== 6. 통합 대시보드 (배민 + 쿠팡, 매출·정산 탭) ===================== */
+  const COMBINED_ROOT_ID = 'combinedDashCard';
+  let COMBINED_LABEL = '매출·정산';
+
+  function mdRange(q) {
+    return `${md(q.from)}~${md(q.to)}`;
+  }
+
+  function pctOf(part, total) {
+    if (!total) return 0;
+    return Math.round((part / total) * 1000) / 10;
+  }
+
+  function fmtPct(v) {
+    return `${Number(v || 0).toFixed(1).replace(/\.0$/, '')}%`;
+  }
+
+  function combineDailyDays(bq, cq) {
+    const map = new Map();
+    (Array.isArray(bq.days) ? bq.days : []).forEach((d) => {
+      if (!d || !d.date) return;
+      map.set(d.date, { date: d.date, baeminDay: d, coupangDay: null });
+    });
+    (Array.isArray(cq.days) ? cq.days : []).forEach((d) => {
+      if (!d || !d.date) return;
+      if (!map.has(d.date)) map.set(d.date, { date: d.date, baeminDay: null, coupangDay: null });
+      map.get(d.date).coupangDay = d;
+    });
+    return Array.from(map.values())
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .map((row) => {
+        const bd = row.baeminDay;
+        const cd = row.coupangDay;
+        const bAmt = Number(bd && bd.amount) || 0;
+        const cAmt = Number(cd && cd.amount) || 0;
+        const bCnt = Number(bd && bd.count) || 0;
+        const cCnt = Number(cd && cd.count) || 0;
+        return {
+          date: row.date,
+          baemin: { amount: bAmt, count: bCnt, byStore: (bd && bd.byStore) || {} },
+          coupang: { amount: cAmt, count: cCnt, byStore: (cd && cd.byStore) || {} },
+          total: bAmt + cAmt,
+          count: bCnt + cCnt,
+          holiday: Boolean((bd && bd.holiday) || (cd && cd.holiday))
+        };
+      });
+  }
+
+  function storeTagList(byStore, storeOrder, storeShort) {
+    const box = el('div', 'dash-day-stores');
+    let any = false;
+    storeOrder.forEach((id) => {
+      const amt = Number((byStore || {})[id] || 0);
+      if (amt <= 0) return;
+      any = true;
+      const tag = el('span', 'dash-store-tag');
+      tag.append(el('i', null, storeShort.get(id) || id), el('b', null, fmtNum(amt)));
+      box.append(tag);
+    });
+    if (!any) box.append(el('span', 'dash-cd-nostore', '주문 없음'));
+    return box;
+  }
+
+  function buildCombinedSummary(b, c) {
+    const bq = b.daily7;
+    const cq = c.daily7;
+    const bSched = Number((b.scheduled && b.scheduled.total) || 0);
+    const cSched = Number((c.scheduled && c.scheduled.total) || 0);
+    const schedTotal = bSched + cSched;
+
+    const b7 = Number(bq.total) || 0;
+    const c7 = Number(cq.total) || 0;
+    const total7 = b7 + c7;
+    const count7 = (Number(bq.count) || 0) + (Number(cq.count) || 0);
+
+    const bPaid = Number((b.recentPaid && b.recentPaid.total) || 0);
+    const cPaid = Number((c.recentPaid && c.recentPaid.total) || 0);
+    const paid14 = bPaid + cPaid;
+    const paidRange = (b.recentPaid && c.recentPaid && b.recentPaid.from === c.recentPaid.from && b.recentPaid.to === c.recentPaid.to)
+      ? mdRange(b.recentPaid)
+      : '플랫폼별 기간 참고';
+
+    const block = el('section', 'dash-block dash-block--combined-summary');
+    block.append(blockHead('통합 요약', '배민 + 쿠팡이츠'));
+
+    const grid = el('div', 'dash-cd-grid');
+
+    const card = (label, value, sub, mod) => {
+      const box = el('div', 'dash-cd-card' + (mod ? ` ${mod}` : ''));
+      box.append(el('span', 'dash-cd-label', label), el('strong', 'dash-cd-value', value));
+      if (sub) box.append(el('span', 'dash-cd-sub', sub));
+      return box;
+    };
+
+    grid.append(card(
+      '통합 입금 예정',
+      fmtWon(schedTotal),
+      `배민 ${fmtWon(bSched)} · 쿠팡 ${fmtWon(cSched)}`,
+      'is-scheduled'
+    ));
+    grid.append(card(
+      '통합 최근 7일 판매금액',
+      fmtWon(total7),
+      `${fmtNum(count7)}건 · ${mdRange(bq)} · 오픈~마감 영업일 기준`,
+      'is-week'
+    ));
+    grid.append(card(
+      '통합 최근 14일 입금 완료',
+      fmtWon(paid14),
+      `${paidRange} · 입금일 기준`,
+      'is-paid'
+    ));
+
+    /* 배민 vs 쿠팡 비중 */
+    const share = el('div', 'dash-cd-card dash-cd-card--share');
+    share.append(el('span', 'dash-cd-label', '최근 7일 판매금액 비중'));
+    const bPct = pctOf(b7, total7);
+    const cPct = total7 > 0 ? Math.round((100 - bPct) * 10) / 10 : 0;
+    const bar = el('div', 'dash-cd-share-bar');
+    bar.setAttribute('role', 'img');
+    bar.setAttribute('aria-label', `배민 ${fmtPct(bPct)}, 쿠팡이츠 ${fmtPct(cPct)}`);
+    if (total7 > 0) {
+      const segB = el('span', 'dash-cd-share-seg is-baemin');
+      segB.style.width = `${bPct}%`;
+      const segC = el('span', 'dash-cd-share-seg is-coupang');
+      segC.style.width = `${cPct}%`;
+      bar.append(segB, segC);
+    } else {
+      bar.append(el('span', 'dash-cd-share-empty', '판매금액 없음'));
+    }
+    share.append(bar);
+    const legend = el('div', 'dash-cd-share-legend');
+    const legItem = (cls, name, pct, amt) => {
+      const item = el('span', 'dash-cd-share-item');
+      item.append(el('i', `dash-cd-dot is-${cls}`), el('b', null, name), el('em', null, fmtPct(pct)), el('span', null, fmtWon(amt)));
+      return item;
+    };
+    legend.append(legItem('baemin', '배민', bPct, b7), legItem('coupang', '쿠팡이츠', cPct, c7));
+    share.append(legend);
+    share.classList.add('dash-cd-card--wide');
+    grid.append(share);
+
+    block.append(grid);
+    return block;
+  }
+
+  function buildCombinedChart(days, bq, cq) {
+    const block = el('section', 'dash-block dash-block--combined-chart');
+    block.append(blockHead('통합 최근 7일 일별 판매금액', `${mdRange(bq)} · 배민 + 쿠팡 합계`));
+    const total7 = days.reduce((sum, d) => sum + d.total, 0);
+    const count7 = days.reduce((sum, d) => sum + d.count, 0);
+
+    const totalLine = el('div', 'dash-total-line');
+    totalLine.append(
+      el('strong', 'dash-total-value', fmtWon(total7)),
+      el('span', 'dash-total-sub', `${fmtNum(count7)}건 · 영업일 기준`)
+    );
+    block.append(totalLine);
+
+    const maxAmount = days.reduce((m, day) => Math.max(m, day.total), 0);
+    const chart = el('div', 'dash-chart dash-cd-chart');
+    chart.setAttribute('role', 'img');
+    chart.setAttribute('aria-label', `최근 7일 통합 판매금액 막대 그래프. ${days.map((d) => `${md(d.date)} ${fmtWon(d.total)}`).join(', ')}`);
+
+    days.forEach((day) => {
+      const col = el('div', 'dash-col');
+      if (maxAmount > 0 && day.total === maxAmount) col.classList.add('is-max');
+      if (!day.total) col.classList.add('is-zero');
+      col.append(el('span', 'dash-col-val', fmtShort(day.total)));
+
+      const track = el('div', 'dash-col-track dash-cd-track');
+      const stack = el('div', 'dash-cd-stack');
+      if (day.total > 0 && maxAmount > 0) {
+        const totalPct = Math.max(4, Math.round((day.total / maxAmount) * 1000) / 10);
+        const bShare = day.total > 0 ? (day.baemin.amount / day.total) : 0;
+        const bPct = Math.round(totalPct * bShare * 10) / 10;
+        const cPct = Math.round((totalPct - bPct) * 10) / 10;
+        if (day.baemin.amount > 0) {
+          const segB = el('span', 'dash-cd-seg is-baemin');
+          segB.style.flexBasis = `${Math.max(2, bPct)}%`;
+          stack.append(segB);
+        }
+        if (day.coupang.amount > 0) {
+          const segC = el('span', 'dash-cd-seg is-coupang');
+          segC.style.flexBasis = `${Math.max(2, cPct)}%`;
+          stack.append(segC);
+        }
+        if (!stack.childNodes.length) {
+          stack.append(el('span', 'dash-cd-seg is-baemin'));
+        }
+      } else {
+        stack.append(el('span', 'dash-cd-zero'));
+      }
+      track.append(stack);
+      col.append(track);
+      const dayLabel = el('span', 'dash-col-day', md(day.date));
+      if (day.holiday) dayLabel.classList.add('is-holiday');
+      col.append(dayLabel);
+      chart.append(col);
+    });
+    block.append(chart);
+
+    const legend = el('div', 'dash-cd-legend');
+    legend.append(el('span', 'dash-cd-legend-item', '아래 민트 = 배민 · 위 파랑 = 쿠팡이츠'));
+    block.append(legend);
+    return block;
+  }
+
+  function buildCombinedDays(b, c, days) {
+    const bq = b.daily7;
+    const cq = c.daily7;
+    const block = el('section', 'dash-block dash-block--combined-days');
+    block.append(blockHead('날짜별 상세 내역', '최신순 · 눌러서 매장별 내역 보기'));
+
+    const bStores = Array.isArray(bq.stores) ? bq.stores : [];
+    const cStores = Array.isArray(cq.stores) ? cq.stores : [];
+    const bOrder = bStores.map((st) => String(st.id));
+    const cOrder = cStores.map((st) => String(st.id));
+    const bShort = new Map(bStores.map((st) => [String(st.id), st.short || st.name || st.id]));
+    const cShort = new Map(cStores.map((st) => [String(st.id), st.short || st.name || st.id]));
+
+    const list = el('div', 'dash-cd-days');
+    days.slice().reverse().forEach((day) => {
+      const det = el('details', 'dash-cd-day');
+      if (day.holiday) det.classList.add('is-holiday');
+      const sum = el('summary', 'dash-cd-day-sum');
+
+      const top = el('div', 'dash-cd-sum-top');
+      const dateBox = el('span', 'dash-day-date');
+      dateBox.append(document.createTextNode(mdd(day.date)));
+      if (day.holiday) dateBox.append(el('span', 'dash-holiday-tag', '휴무'));
+      const totalFig = el('span', 'dash-cd-sum-fig');
+      totalFig.append(el('strong', 'dash-day-amt', fmtWon(day.total)), el('em', 'dash-day-count', `${fmtNum(day.count)}건`));
+      top.append(dateBox, totalFig);
+      sum.append(top);
+
+      const split = el('div', 'dash-cd-sum-split');
+      const pill = (cls, name, amount) => {
+        const p = el('span', `dash-cd-pill is-${cls}`);
+        p.append(el('i', null, name), el('b', null, fmtWon(amount)));
+        return p;
+      };
+      split.append(pill('baemin', '배민', day.baemin.amount), pill('coupang', '쿠팡이츠', day.coupang.amount));
+      sum.append(split);
+      det.append(sum);
+
+      const detail = el('div', 'dash-cd-day-detail');
+      const platBox = (cls, title, storeOrder, storeShort, dayPart) => {
+        const box = el('div', `dash-cd-plat is-${cls}`);
+        const head = el('div', 'dash-cd-plat-head');
+        head.append(
+          el('i', `dash-cd-dot is-${cls}`),
+          el('b', null, title),
+          el('span', 'dash-cd-plat-amt', fmtWon(dayPart.amount)),
+          el('em', null, `${fmtNum(dayPart.count)}건`)
+        );
+        box.append(head);
+        box.append(storeTagList(dayPart.byStore, storeOrder, storeShort));
+        return box;
+      };
+      detail.append(
+        platBox('baemin', '배민', bOrder, bShort, day.baemin),
+        platBox('coupang', '쿠팡이츠', cOrder, cShort, day.coupang)
+      );
+      det.append(detail);
+      list.append(det);
+    });
+    block.append(list);
+
+    block.append(el('p', 'dash-mini-note', '매장별 내역은 그날 그 매장의 판매금액이에요. 건수는 플랫폼별 일별 합계만 제공돼요.'));
+    return block;
+  }
+
+  function renderCombined() {
+    const root = document.getElementById(COMBINED_ROOT_ID);
+    if (!root) return;
+    root.textContent = '';
+    if (!DATA) return;
+    const b = DATA.baemin;
+    const c = DATA.coupang;
+    if (!b || !c || !b.daily7 || !c.daily7) {
+      renderNotice(root, NO_DATA_NOTICE);
+      return;
+    }
+
+    const head = el('div', 'dash-head');
+    const title = el('h2', 'dash-title');
+    title.append(el('span', 'dash-emoji', '📊'), document.createTextNode(` ${COMBINED_LABEL} 통합 대시보드`));
+    head.append(title, el('span', 'dash-tag', '통합'));
+    const sub = el('p', 'dash-sub', '배민 + 쿠팡이츠의 최근 7일 판매금액과 정산 예정 금액을 한 번에 확인하세요.');
+    const updated = el('p', 'dash-updated');
+    updated.append(el('span', 'dash-live-dot'), document.createTextNode(`업데이트 ${DATA.updatedAt} 기준`));
+    root.append(head, sub, updated);
+
+    const days = combineDailyDays(b.daily7, c.daily7);
+    root.append(buildCombinedSummary(b, c));
+    root.append(buildCombinedChart(days, b.daily7, c.daily7));
+    root.append(buildCombinedDays(b, c, days));
+
+    const foot = el('div', 'dash-foot');
+    [
+      '배민은 즉시할인을 뺀 고객 결제금액, 쿠팡이츠는 할인 전 매출액(주문취소 제외) 기준이라 두 금액을 합산한 값은 참고용이에요.',
+      '쿠팡이츠 미승인 매장 2곳은 매출 관리에 표시되지 않아 최근 7일 판매금액·정산에 빠져 있어요.',
+      '최근 7일 판매금액은 오픈~마감 영업일 기준이고, 휴무일은 0원으로 표시돼요. 자세한 정산·리뷰는 배민·쿠팡 탭에서 볼 수 있어요.'
+    ].forEach((text) => foot.append(el('p', null, text)));
+    root.append(foot);
+  }
+
   /* ===================== 안내 문구 (데이터 없음 / 초기화 전) ===================== */
   function renderNotice(root, message) {
     root.textContent = '';
@@ -615,6 +924,8 @@
       const root = document.getElementById(rootId);
       if (root) renderNotice(root, text);
     });
+    const combinedRoot = document.getElementById(COMBINED_ROOT_ID);
+    if (combinedRoot) renderNotice(combinedRoot, text);
   }
 
   function showSetupNotice() { showNotice(SETUP_NOTICE); }
@@ -632,11 +943,19 @@
     }
     DATA = data;
     PLATFORMS.forEach(({ key }) => render(key));
+    renderCombined();
     return true;
   }
 
+  function setCombinedLabel(label) {
+    const next = String(label || '').trim() || '매출·정산';
+    if (next === COMBINED_LABEL) return;
+    COMBINED_LABEL = next;
+    if (DATA) renderCombined();
+  }
+
   window.BOSS_DASHBOARD = {
-    version: '2.2.0',
+    version: '2.3.0',
     setupNotice: SETUP_NOTICE,
     loadingNotice: LOADING_NOTICE,
     expiredNotice: EXPIRED_NOTICE,
@@ -647,9 +966,10 @@
     showNotice,
     showSetupNotice,
     showExpiredNotice,
+    setCombinedLabel,
     hasData: () => Boolean(DATA)
   };
-  window.__BOSS_TALK_DASH__ = { version: '2.2.0', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE) };
+  window.__BOSS_TALK_DASH__ = { version: '2.3.0', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE) };
 
   /* 시작 상태: 데이터 로드 전 — 로딩 안내 문구 */
   clearData();

@@ -5,11 +5,11 @@
 --         이 파일 전체를 붙여넣고 [Run] 한 번 누르면 끝!
 --
 -- 구성
---   1) 테이블: posts / comments / post_likes / files / boards / accounts / dashboard_snapshots / store_controls / signup_config
+--   1) 테이블: posts / comments / post_likes / files / boards / site_tab_labels / accounts / dashboard_snapshots / store_controls / signup_config
 --   2) 인덱스
 --   3) 권한 (비밀번호 해시·토큰 컬럼은 익명에게 노출하지 않음)
 --   4) RLS 정책 (읽기·작성 허용, 삭제는 토큰 확인 RPC로만)
---   5) RPC: 회원가입/로그인/삭제 + 관리자 대시보드·권한 관리·게시판 관리·매장 ON·OFF 관리 (SECURITY DEFINER)
+--   5) RPC: 회원가입/로그인/삭제 + 관리자 대시보드·권한 관리·게시판 관리(이름 수정 포함)·매장 ON·OFF 관리 (SECURITY DEFINER)
 --   6) 관리자 계정 시드 (랜덤 솔트 + SHA-256 해시만 저장, 평문 없음)
 --   7) Storage 버킷 'boss-talk-files' 안내 + 정책
 --   8) 예시 글 정리 (author_id = 'seed' 예시 글 삭제)
@@ -96,6 +96,18 @@ create table if not exists public.boards (
   created_at timestamptz not null default now()
 );
 
+-- 탭·게시판 표시 이름(사용자 지정 라벨)
+-- · 내부 키(고정 탭 이름 / boards.name)는 그대로 두고 화면에 보이는 이름만 바꿉니다.
+--   target_key = 고정 탭('전체','원가율 계산','매장 ON·OFF','배민','쿠팡','자료실') 또는 boards.name
+-- · 읽기는 누구나(공개 SELECT 정책만), 직접 INSERT/UPDATE/DELETE 권한·정책 없음
+-- · 쓰기는 관리자 토큰을 검증하는 SECURITY DEFINER RPC rename_board_as_admin 로만
+-- · 행이 없으면 기본 이름(target_key)을 그대로 표시합니다.
+create table if not exists public.site_tab_labels (
+  target_key text primary key check (char_length(btrim(target_key)) between 1 and 40),
+  label text not null check (char_length(btrim(label)) between 1 and 16),
+  updated_at timestamptz not null default now()
+);
+
 -- 회원 계정 (랜덤 솔트 + SHA-256 해시, 세션 토큰)
 -- ※ 비밀번호 평문은 어디에도 저장하지 않습니다.
 -- [관리자 권한 role] member(기본값) | admin
@@ -180,6 +192,7 @@ revoke all on public.comments from anon, authenticated;
 revoke all on public.post_likes from anon, authenticated;
 revoke all on public.files from anon, authenticated;
 revoke all on public.boards from anon, authenticated;
+revoke all on public.site_tab_labels from anon, authenticated;
 revoke all on public.accounts from anon, authenticated;
 
 grant select (id, category, title, body, nickname, author_id, created_at) on public.posts to anon, authenticated;
@@ -197,6 +210,9 @@ grant insert (post_id, file_name, mime_type, size_bytes, storage_path) on public
 
 -- 게시판 목록은 읽기만 허용 (추가·삭제는 관리자 RPC 로만)
 grant select (name, description, sort_order, writable, created_at) on public.boards to anon, authenticated;
+
+-- 탭·게시판 표시 이름도 읽기만 허용 (이름 수정은 관리자 RPC 로만)
+grant select (target_key, label, updated_at) on public.site_tab_labels to anon, authenticated;
 
 -- identity 시퀀스 사용 권한
 do $$
@@ -225,6 +241,7 @@ alter table public.comments enable row level security;
 alter table public.post_likes enable row level security;
 alter table public.files enable row level security;
 alter table public.boards enable row level security;
+alter table public.site_tab_labels enable row level security;
 alter table public.accounts enable row level security;
 
 drop policy if exists "posts_select_anon" on public.posts;
@@ -291,6 +308,13 @@ create policy "files_insert_anon"
 drop policy if exists "boards_select_anon" on public.boards;
 create policy "boards_select_anon"
   on public.boards for select
+  to anon, authenticated
+  using (true);
+
+-- 4-2) site_tab_labels RLS 정책: 누구나 읽기만 (INSERT/UPDATE/DELETE 정책 없음)
+drop policy if exists "site_tab_labels_select_anon" on public.site_tab_labels;
+create policy "site_tab_labels_select_anon"
+  on public.site_tab_labels for select
   to anon, authenticated
   using (true);
 
@@ -733,6 +757,8 @@ begin
   delete from public.boards where name = v_name;
   get diagnostics v_deleted_boards = row_count;
 
+  delete from public.site_tab_labels where target_key = v_name;
+
   return jsonb_build_object(
     'ok', true,
     'name', v_name,
@@ -768,6 +794,74 @@ begin
   end loop;
 
   return jsonb_build_object('ok', true);
+end;
+$$;
+
+-- 5-10-3) 탭·게시판 표시 이름 수정: 관리자 토큰일 때만.
+--          · 내부 키(p_target_key)는 그대로, 화면에 보이는 이름(label)만 1~16자로 변경
+--          · 없는 탭/게시판 → 'not_found' · 빈 문자열/16자 초과 → 'invalid_name'
+--          · 다른 탭이 이미 쓰는 이름 → 'duplicate'
+--          · p_new_label 이 기본 이름(p_target_key)과 같으면 사용자 지정 이름을 지워
+--            기본 이름으로 되돌립니다(reset=true)
+create or replace function public.rename_board_as_admin(
+  p_token text,
+  p_target_key text,
+  p_new_label text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_role text;
+  v_key text := btrim(coalesce(p_target_key, ''));
+  v_label text := btrim(coalesce(p_new_label, ''));
+  v_fixed text[] := array['전체', '원가율 계산', '매장 ON·OFF', '배민', '쿠팡', '자료실'];
+  v_other text;
+begin
+  select role into v_role
+  from public.accounts
+  where token = coalesce(p_token, '')
+  limit 1;
+
+  if v_role is null or v_role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  if not (v_key = any(v_fixed)) and not exists (select 1 from public.boards where name = v_key) then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  if char_length(v_label) < 1 or char_length(v_label) > 16 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_name');
+  end if;
+
+  if v_label = v_key then
+    delete from public.site_tab_labels where target_key = v_key;
+    return jsonb_build_object('ok', true, 'target_key', v_key, 'label', v_key, 'reset', true);
+  end if;
+
+  for v_other in
+    select k from (
+      select unnest(v_fixed) as k
+      union all
+      select name as k from public.boards
+    ) keys
+    where k <> v_key
+  loop
+    if coalesce((select label from public.site_tab_labels where target_key = v_other), v_other) = v_label then
+      return jsonb_build_object('ok', false, 'reason', 'duplicate');
+    end if;
+  end loop;
+
+  insert into public.site_tab_labels (target_key, label, updated_at)
+  values (v_key, v_label, now())
+  on conflict (target_key) do update
+    set label = excluded.label,
+        updated_at = now();
+
+  return jsonb_build_object('ok', true, 'target_key', v_key, 'label', v_label, 'reset', false);
 end;
 $$;
 
@@ -863,6 +957,7 @@ revoke all on function public.delete_account_as_admin(text, text) from public;
 revoke all on function public.add_board_as_admin(text, text, text, boolean) from public;
 revoke all on function public.delete_board_as_admin(text, text) from public;
 revoke all on function public.reorder_boards_as_admin(text, text[]) from public;
+revoke all on function public.rename_board_as_admin(text, text, text) from public;
 revoke all on function public.get_store_controls_as_admin(text) from public;
 revoke all on function public.save_store_controls_as_admin(text, jsonb) from public;
 
@@ -878,6 +973,7 @@ grant execute on function public.delete_account_as_admin(text, text) to anon, au
 grant execute on function public.add_board_as_admin(text, text, text, boolean) to anon, authenticated;
 grant execute on function public.delete_board_as_admin(text, text) to anon, authenticated;
 grant execute on function public.reorder_boards_as_admin(text, text[]) to anon, authenticated;
+grant execute on function public.rename_board_as_admin(text, text, text) to anon, authenticated;
 grant execute on function public.get_store_controls_as_admin(text) to anon, authenticated;
 grant execute on function public.save_store_controls_as_admin(text, jsonb) to anon, authenticated;
 
