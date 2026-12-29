@@ -2,13 +2,27 @@
    boss-talk · 매장 ON·OFF 관리 패널 (store-control.js)
    ---------------------------------------------------------
    · 관리자 전용 탭 '매장 ON·OFF' 의 화면과 저장 로직을 담당하는 독립 모듈.
+   · 상단 서브탭: [영업 ON·OFF] | [메뉴 · 옵션 품절]
+       - 영업 ON·OFF: 전체 일괄 적용 바(시작~종료·상태·프리셋),
+                     매장별 시작/종료 시간(startAt/endAt)·메모·ON/OFF,
+                     24시간 전체 임시중지.
+       - 메뉴 · 옵션 품절: 배민 4개 매장의 공개 메뉴·옵션 카탈로그(menu-catalog.js)로
+                           메뉴/옵션별 판매중·품절 토글.
    · app.js 가 mount(options) 로 세션·관리자 여부·Supabase 설정을 넘겨줍니다.
    · 저장소: Supabase public.store_controls 테이블
        - 읽기: RPC get_store_controls_as_admin(p_token)
        - 쓰기: RPC save_store_controls_as_admin(p_token, p_payload)
      테이블/함수가 아직 없으면(PGRST202·PGRST205) 이 브라우저 localStorage 로
      안전하게 폴백합니다.
-   · 공개 저장소에는 실제 매장 운영 설정 데이터가 들어가지 않습니다.
+   · payload 확장 필드 (기존 필드는 그대로 유지)
+       stores[key].startAt / endAt : 'YYYY-MM-DDTHH:mm' (현지 벽시계, KST)
+       appliedTimes[key]           : 마지막 반영된 { startAt, endAt }
+       soldOutMenus[shopId]        : [품절 메뉴명, ...]
+       soldOutOptions[shopId][gid] : [품절 옵션명, ...]
+       appliedSoldOutMenus/Options : 마지막 반영된 품절 상태 ('적용 대기' 계산용)
+     RPC 가 저장 시 public.store_controls.updated_at 을 갱신하므로 5분 자동 감지
+     스케줄(check.sh → get_store_controls_updated_at)이 함께 감지합니다.
+   · 공개 저장소에는 실제 매출·정산·리뷰·비밀번호 데이터가 들어가지 않습니다.
    ========================================================= */
 (function () {
   'use strict';
@@ -72,6 +86,10 @@
     draft: null,       // 화면에서 편집 중인 설정
     tabActive: false,
     saving: false,
+    subtab: 'store',   // 'store' | 'soldout'
+    soUi: { store: 'all', mode: 'menus', query: '', expanded: {} },
+    soRowRefs: null,
+    soStoreRefs: null,
     refs: null
   };
 
@@ -98,6 +116,33 @@
     return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
   }
 
+  function toLocalInput(date) {
+    return date.getFullYear() + '-' + pad2(date.getMonth() + 1) + '-' + pad2(date.getDate()) + 'T' + pad2(date.getHours()) + ':' + pad2(date.getMinutes());
+  }
+
+  /* 'YYYY-MM-DDTHH:mm' 문자열로 정규화 (날짜 없으면 ''). 시간대가 붙은 ISO는 현지 시각으로 변환. */
+  function normDt(v) {
+    if (!v || typeof v !== 'string') return '';
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(v)) return v;
+    var d = new Date(v);
+    if (isNaN(d.getTime())) return '';
+    return toLocalInput(d);
+  }
+
+  /* 'YYYY-MM-DDTHH:mm' → 'M/D HH:mm' */
+  function fmtLocalInput(v) {
+    var n = normDt(v);
+    if (!n) return '';
+    var d = new Date(n);
+    if (isNaN(d.getTime())) return '';
+    return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+
+  function formatWon(n) {
+    var v = Number(n) || 0;
+    try { return v.toLocaleString('ko-KR') + '원'; } catch (e) { return v + '원'; }
+  }
+
   function statusText(open) {
     return open ? '영업 ON' : '마감 OFF';
   }
@@ -111,36 +156,216 @@
     return STORES.filter(function (s) { return s.platform === platformId; });
   }
 
-  function platformLabel(id) {
-    for (var i = 0; i < PLATFORMS.length; i++) if (PLATFORMS[i].id === id) return PLATFORMS[i].label;
-    return id;
-  }
-
   function notify(message, variant) {
     try {
       if (state.ctx && typeof state.ctx.toast === 'function') state.ctx.toast(message, variant);
     } catch (e) { /* 무시 */ }
   }
 
+  /* ===================== 메뉴·옵션 카탈로그 ===================== */
+  function getCatalog() {
+    var c = window.BOSS_MENU_CATALOG;
+    return (c && Array.isArray(c.stores) && c.stores.length) ? c : null;
+  }
+
+  function catalogStore(shopId) {
+    var c = getCatalog();
+    if (!c) return null;
+    var id = String(shopId);
+    for (var i = 0; i < c.stores.length; i++) {
+      if (String(c.stores[i].shopId) === id) return c.stores[i];
+    }
+    return null;
+  }
+
+  function catalogShopIds() {
+    var c = getCatalog();
+    if (!c) return [];
+    return c.stores.map(function (s) { return String(s.shopId); });
+  }
+
+  function catalogOptionGroup(shopId, gid) {
+    var st = catalogStore(shopId);
+    if (!st) return null;
+    var gs = st.optionGroups || [];
+    for (var i = 0; i < gs.length; i++) if (gs[i].id === gid) return gs[i];
+    return null;
+  }
+
+  /* 카탈로그에 적힌 기본 품절 상태 (배민에서 추출한 공개 스냅샷 기준) */
+  function catalogDefaults() {
+    var menus = {}, options = {};
+    var c = getCatalog();
+    if (!c) return { menus: menus, options: options };
+    c.stores.forEach(function (st) {
+      var sid = String(st.shopId);
+      var sm = [];
+      (st.menus || []).forEach(function (m) { if (m.soldOut) sm.push(m.name); });
+      if (sm.length) menus[sid] = sm;
+      var og = {};
+      (st.optionGroups || []).forEach(function (g) {
+        var arr = [];
+        (g.options || []).forEach(function (o) { if (o.soldOut) arr.push(o.name); });
+        if (arr.length) og[g.id] = arr;
+      });
+      if (Object.keys(og).length) options[sid] = og;
+    });
+    return { menus: menus, options: options };
+  }
+
+  function cleanNames(arr, keepFn) {
+    var out = [], seen = {};
+    if (!Array.isArray(arr)) return out;
+    arr.forEach(function (n) {
+      if (typeof n !== 'string' || !n || seen[n]) return;
+      if (keepFn && !keepFn(n)) return;
+      seen[n] = true;
+      out.push(n);
+    });
+    return out;
+  }
+
+  function sanitizeSoldOutMenus(raw) {
+    var out = {};
+    if (!raw || typeof raw !== 'object') return out;
+    var cat = getCatalog();
+    Object.keys(raw).forEach(function (shopId) {
+      var keep = null;
+      if (cat) {
+        var st = catalogStore(shopId);
+        if (!st) return;
+        var set = {};
+        (st.menus || []).forEach(function (m) { set[m.name] = true; });
+        keep = function (n) { return !!set[n]; };
+      }
+      var arr = cleanNames(raw[shopId], keep);
+      if (arr.length) out[shopId] = arr;
+    });
+    return out;
+  }
+
+  function sanitizeSoldOutOptions(raw) {
+    var out = {};
+    if (!raw || typeof raw !== 'object') return out;
+    var cat = getCatalog();
+    Object.keys(raw).forEach(function (shopId) {
+      var gs = raw[shopId];
+      if (!gs || typeof gs !== 'object') return;
+      if (cat && !catalogStore(shopId)) return;
+      var og = {};
+      Object.keys(gs).forEach(function (gid) {
+        var keep = null;
+        if (cat) {
+          var g = catalogOptionGroup(shopId, gid);
+          if (!g) return;
+          var set = {};
+          (g.options || []).forEach(function (o) { set[o.name] = true; });
+          keep = function (n) { return !!set[n]; };
+        }
+        var arr = cleanNames(gs[gid], keep);
+        if (arr.length) og[gid] = arr;
+      });
+      if (Object.keys(og).length) out[shopId] = og;
+    });
+    return out;
+  }
+
+  /* 품절 상태 비교: desired(초안) vs base(반영된 상태) */
+  function toSetMap(arr) {
+    var o = {};
+    if (arr && arr.length) for (var i = 0; i < arr.length; i++) o[arr[i]] = true;
+    return o;
+  }
+
+  function diffNameList(desiredArr, baseArr) {
+    var d = toSetMap(desiredArr), b = toSetMap(baseArr);
+    var mark = [], release = [];
+    Object.keys(d).forEach(function (n) { if (!b[n]) mark.push(n); });
+    Object.keys(b).forEach(function (n) { if (!d[n]) release.push(n); });
+    return { mark: mark, release: release };
+  }
+
+  function orderedShopIds(maps) {
+    var out = [], seen = {};
+    catalogShopIds().forEach(function (id) {
+      if (!seen[id]) { seen[id] = true; out.push(id); }
+    });
+    maps.forEach(function (m) {
+      if (!m || typeof m !== 'object') return;
+      Object.keys(m).forEach(function (id) {
+        if (!seen[id]) { seen[id] = true; out.push(id); }
+      });
+    });
+    return out;
+  }
+
+  function orderedGroupIds(shopId, maps) {
+    var out = [], seen = {};
+    var st = catalogStore(shopId);
+    if (st) {
+      (st.optionGroups || []).forEach(function (g) {
+        if (!seen[g.id]) { seen[g.id] = true; out.push(g.id); }
+      });
+    }
+    maps.forEach(function (m) {
+      if (!m || typeof m !== 'object') return;
+      Object.keys(m).forEach(function (id) {
+        if (!seen[id]) { seen[id] = true; out.push(id); }
+      });
+    });
+    return out;
+  }
+
+  /* 반환: { menus: { shopId: {mark:[], release:[]} }, options: { shopId: { gid: {mark,release} } }, total } */
+  function diffSoldOut(dMenus, dOpts, bMenus, bOpts) {
+    var res = { menus: {}, options: {}, total: 0 };
+    dMenus = dMenus || {}; dOpts = dOpts || {}; bMenus = bMenus || {}; bOpts = bOpts || {};
+    orderedShopIds([dMenus, dOpts, bMenus, bOpts]).forEach(function (shopId) {
+      var md = diffNameList(dMenus[shopId], bMenus[shopId]);
+      if (md.mark.length || md.release.length) {
+        res.menus[shopId] = md;
+        res.total += md.mark.length + md.release.length;
+      }
+      var dgs = dOpts[shopId] || {}, bgs = bOpts[shopId] || {};
+      orderedGroupIds(shopId, [dgs, bgs]).forEach(function (gid) {
+        var od = diffNameList(dgs[gid], bgs[gid]);
+        if (od.mark.length || od.release.length) {
+          if (!res.options[shopId]) res.options[shopId] = {};
+          res.options[shopId][gid] = od;
+          res.total += od.mark.length + od.release.length;
+        }
+      });
+    });
+    return res;
+  }
+
   /* ===================== 데이터 모델 ===================== */
   function buildDefaultPayload() {
-    var stores = {};
-    var applied = {};
+    var stores = {}, applied = {}, appliedTimes = {};
     STORES.forEach(function (s) {
       var open = INITIAL_OPEN[s.key] !== false;
       stores[s.key] = {
         open: open,
+        startAt: '',
+        endAt: '',
         memo: s.platform === 'ddangyo' ? INITIAL_MEMO_DDANGYO : INITIAL_MEMO_CLOSED,
         updatedAt: null
       };
       applied[s.key] = open;
+      appliedTimes[s.key] = { startAt: '', endAt: '' };
     });
+    var defSo = catalogDefaults();
     return {
       version: 1,
       pause: { active: false, startedAt: null, untilIso: null },
       appliedPause: false,
       stores: stores,
       applied: applied,
+      appliedTimes: appliedTimes,
+      soldOutMenus: defSo.menus,
+      soldOutOptions: defSo.options,
+      appliedSoldOutMenus: clone(defSo.menus),
+      appliedSoldOutOptions: clone(defSo.options),
       savedAt: null,
       savedBy: null,
       isDefault: true
@@ -160,34 +385,79 @@
       appliedPause: Boolean(raw.appliedPause),
       stores: {},
       applied: {},
+      appliedTimes: {},
+      soldOutMenus: {},
+      soldOutOptions: {},
+      appliedSoldOutMenus: {},
+      appliedSoldOutOptions: {},
       savedAt: raw.savedAt || null,
       savedBy: raw.savedBy || null,
       isDefault: false
     };
+
     STORES.forEach(function (s) {
       var r = raw.stores && raw.stores[s.key];
       var d = def.stores[s.key];
+      var startAt = r && typeof r.startAt === 'string' ? normDt(r.startAt) : '';
+      var endAt = r && typeof r.endAt === 'string' ? normDt(r.endAt) : '';
       out.stores[s.key] = {
         open: r && typeof r.open === 'boolean' ? r.open : d.open,
+        startAt: startAt,
+        endAt: endAt,
         memo: r && typeof r.memo === 'string' ? String(r.memo).slice(0, MEMO_MAX) : d.memo,
         updatedAt: (r && r.updatedAt) || null
       };
       out.applied[s.key] = (raw.applied && typeof raw.applied[s.key] === 'boolean')
         ? raw.applied[s.key]
         : out.stores[s.key].open;
+      var rt = raw.appliedTimes && raw.appliedTimes[s.key];
+      out.appliedTimes[s.key] = rt
+        ? { startAt: normDt(rt.startAt), endAt: normDt(rt.endAt) }
+        : { startAt: out.stores[s.key].startAt, endAt: out.stores[s.key].endAt };
     });
+
+    var hasSoM = raw.soldOutMenus && typeof raw.soldOutMenus === 'object';
+    var hasSoO = raw.soldOutOptions && typeof raw.soldOutOptions === 'object';
+    out.soldOutMenus = hasSoM ? sanitizeSoldOutMenus(raw.soldOutMenus) : clone(def.soldOutMenus);
+    out.soldOutOptions = hasSoO ? sanitizeSoldOutOptions(raw.soldOutOptions) : clone(def.soldOutOptions);
+
+    var hasAppM = raw.appliedSoldOutMenus && typeof raw.appliedSoldOutMenus === 'object';
+    var hasAppO = raw.appliedSoldOutOptions && typeof raw.appliedSoldOutOptions === 'object';
+    out.appliedSoldOutMenus = hasAppM ? sanitizeSoldOutMenus(raw.appliedSoldOutMenus) : clone(out.soldOutMenus);
+    out.appliedSoldOutOptions = hasAppO ? sanitizeSoldOutOptions(raw.appliedSoldOutOptions) : clone(out.soldOutOptions);
+
     return out;
   }
 
-  function pendingInfo() {
-    var res = { keys: [], pause: false, total: 0 };
-    if (!state.draft || !state.saved) return res;
+  function storePending(key) {
+    if (!state.draft || !state.saved) return false;
+    var cur = state.draft.stores[key];
+    if (!cur) return false;
     var applied = state.saved.applied || {};
+    if (cur.open !== Boolean(applied[key])) return true;
+    var at = (state.saved.appliedTimes && state.saved.appliedTimes[key]) || { startAt: '', endAt: '' };
+    if ((cur.startAt || '') !== (at.startAt || '')) return true;
+    if ((cur.endAt || '') !== (at.endAt || '')) return true;
+    return false;
+  }
+
+  function pendingInfo() {
+    var res = {
+      keys: [], pause: false, total: 0,
+      storeTotal: 0, soldOut: 0, soldOutDetail: null
+    };
+    if (!state.draft || !state.saved) return res;
     STORES.forEach(function (s) {
-      if (state.draft.stores[s.key].open !== applied[s.key]) res.keys.push(s.key);
+      if (storePending(s.key)) res.keys.push(s.key);
     });
     res.pause = state.draft.pause.active !== Boolean(state.saved.appliedPause);
-    res.total = res.keys.length + (res.pause ? 1 : 0);
+    res.storeTotal = res.keys.length + (res.pause ? 1 : 0);
+    res.soldOutDetail = diffSoldOut(
+      state.draft.soldOutMenus, state.draft.soldOutOptions,
+      state.saved.appliedSoldOutMenus, state.saved.appliedSoldOutOptions
+    );
+    res.soldOut = res.soldOutDetail.total;
+    res.total = res.storeTotal + res.soldOut;
     return res;
   }
 
@@ -196,9 +466,17 @@
     if (state.draft.pause.active !== state.saved.pause.active) return true;
     for (var i = 0; i < STORES.length; i++) {
       var k = STORES[i].key;
-      if (state.draft.stores[k].open !== state.saved.stores[k].open) return true;
-      if ((state.draft.stores[k].memo || '') !== (state.saved.stores[k].memo || '')) return true;
+      var a = state.draft.stores[k], b = state.saved.stores[k];
+      if (!a || !b) continue;
+      if (a.open !== b.open) return true;
+      if ((a.startAt || '') !== (b.startAt || '')) return true;
+      if ((a.endAt || '') !== (b.endAt || '')) return true;
+      if ((a.memo || '') !== (b.memo || '')) return true;
     }
+    if (diffSoldOut(
+      state.draft.soldOutMenus, state.draft.soldOutOptions,
+      state.saved.soldOutMenus, state.saved.soldOutOptions
+    ).total > 0) return true;
     return false;
   }
 
@@ -210,6 +488,53 @@
       });
     }
     return { on: on, off: off };
+  }
+
+  /* ===================== 품절 상태 접근/변경 ===================== */
+  function isMenuSoldOut(shopId, name) {
+    var arr = state.draft && state.draft.soldOutMenus ? state.draft.soldOutMenus[shopId] : null;
+    return !!(arr && arr.indexOf(name) !== -1);
+  }
+
+  function isOptionSoldOut(shopId, gid, name) {
+    var shop = state.draft && state.draft.soldOutOptions ? state.draft.soldOutOptions[shopId] : null;
+    var arr = shop ? shop[gid] : null;
+    return !!(arr && arr.indexOf(name) !== -1);
+  }
+
+  function isMenuAppliedSoldOut(shopId, name) {
+    var m = state.saved ? state.saved.appliedSoldOutMenus : null;
+    var arr = m ? m[shopId] : null;
+    return !!(arr && arr.indexOf(name) !== -1);
+  }
+
+  function isOptionAppliedSoldOut(shopId, gid, name) {
+    var m = state.saved ? state.saved.appliedSoldOutOptions : null;
+    var shop = m ? m[shopId] : null;
+    var arr = shop ? shop[gid] : null;
+    return !!(arr && arr.indexOf(name) !== -1);
+  }
+
+  function setMenuSoldOut(shopId, name, flag) {
+    if (!state.draft) return;
+    var map = state.draft.soldOutMenus;
+    var arr = map[shopId] ? map[shopId].slice() : [];
+    var idx = arr.indexOf(name);
+    if (flag && idx === -1) arr.push(name);
+    if (!flag && idx !== -1) arr.splice(idx, 1);
+    if (arr.length) map[shopId] = arr; else delete map[shopId];
+  }
+
+  function setOptionSoldOut(shopId, gid, name, flag) {
+    if (!state.draft) return;
+    var map = state.draft.soldOutOptions;
+    var shop = map[shopId] ? clone(map[shopId]) : {};
+    var arr = shop[gid] ? shop[gid].slice() : [];
+    var idx = arr.indexOf(name);
+    if (flag && idx === -1) arr.push(name);
+    if (!flag && idx !== -1) arr.splice(idx, 1);
+    if (arr.length) shop[gid] = arr; else delete shop[gid];
+    if (Object.keys(shop).length) map[shopId] = shop; else delete map[shopId];
   }
 
   /* ===================== 저장소 (RPC / localStorage) ===================== */
@@ -366,9 +691,8 @@
   function buildRequestText() {
     var d = state.draft || buildDefaultPayload();
     var s = state.saved || d;
-    var applied = s.applied || {};
     var lines = [];
-    lines.push("피클, boss-talk '매장 ON·OFF' 설정 반영해 줘.");
+    lines.push("피클, boss-talk '매장 ON·OFF · 품절' 설정 반영해 줘.");
     lines.push('');
 
     if (d.pause.active) {
@@ -384,11 +708,12 @@
       PLATFORMS.forEach(function (p) {
         var n = 0;
         STORES.forEach(function (st) {
-          if (st.platform === p.id && d.stores[st.key].open !== applied[st.key]) n++;
+          if (st.platform === p.id && storePending(st.key)) n++;
         });
         if (n > 0) parts.push(p.label + ' ' + n + '곳');
       });
       if (pend.pause) parts.push('전체 임시중지 ' + (d.pause.active ? 'ON' : 'OFF(해제)'));
+      if (pend.soldOut > 0) parts.push('메뉴·옵션 품절 ' + pend.soldOut + '건');
       lines.push('· 변경(적용 대기): ' + parts.join(' · '));
     } else {
       lines.push('· 변경(적용 대기): 없음 — 현재 설정 그대로예요.');
@@ -400,14 +725,51 @@
       lines.push('[' + p.label + '] ' + list.length + '곳');
       list.forEach(function (st) {
         var cur = d.stores[st.key];
-        var changed = cur.open !== applied[st.key];
+        var changed = storePending(st.key);
         var memo = String(cur.memo || '').trim();
         var idPart = st.id ? ' (' + st.id + ')' : '';
-        lines.push('· ' + st.name + idPart + ' → ' + statusText(cur.open) +
+        var timeTxt = '';
+        if (cur.startAt || cur.endAt) {
+          timeTxt = ' (' + (cur.startAt ? fmtLocalInput(cur.startAt) : '?') + ' ~ ' + (cur.endAt ? fmtLocalInput(cur.endAt) : '?') + ')';
+        }
+        lines.push('· ' + st.name + idPart + ' → ' + statusText(cur.open) + timeTxt +
           (changed ? '  ※변경' : '') + (memo ? ' | 메모: ' + memo : ''));
       });
       lines.push('');
     });
+
+    lines.push('[메뉴 · 옵션 품절] 배민 4곳');
+    var detail = pend.soldOutDetail || diffSoldOut(
+      d.soldOutMenus, d.soldOutOptions,
+      s.appliedSoldOutMenus, s.appliedSoldOutOptions
+    );
+    var shopIds = orderedShopIds([detail.menus, detail.options]).filter(function (sid) {
+      return detail.menus[sid] || detail.options[sid];
+    });
+    if (!shopIds.length) {
+      lines.push('· 변경(적용 대기): 없음');
+    } else {
+      shopIds.forEach(function (sid) {
+        var cst = catalogStore(sid);
+        var shopName = cst ? cst.name : sid;
+        lines.push('· ' + shopName + ' (' + sid + ')');
+        var md = detail.menus[sid];
+        if (md) {
+          if (md.mark.length) lines.push('  - 메뉴 품절: ' + md.mark.join(', '));
+          if (md.release.length) lines.push('  - 메뉴 품절 해제: ' + md.release.join(', '));
+        }
+        var od = detail.options[sid];
+        if (od) {
+          Object.keys(od).forEach(function (gid) {
+            var g = catalogOptionGroup(sid, gid);
+            var gname = g ? g.name : gid;
+            if (od[gid].mark.length) lines.push('  - 옵션 품절: [' + gname + '] ' + od[gid].mark.join(', '));
+            if (od[gid].release.length) lines.push('  - 옵션 품절 해제: [' + gname + '] ' + od[gid].release.join(', '));
+          });
+        }
+      });
+    }
+    lines.push('');
 
     var when = s.savedAt ? fmtFullDateTime(s.savedAt) : '아직 저장 전(기본값)';
     lines.push('(boss-talk 저장 시각: ' + when + ')');
@@ -415,7 +777,7 @@
   }
 
   function updateRequestText() {
-    if (!state.refs) return;
+    if (!state.refs || !state.refs.request) return;
     state.refs.request.value = buildRequestText();
   }
 
@@ -465,6 +827,7 @@
     var p = state.draft.pause;
     if (!p.active) {
       var now = new Date();
+      now.setSeconds(0, 0);
       var until = new Date(now.getTime() + 24 * 60 * 60 * 1000);
       p.active = true;
       p.startedAt = now.toISOString();
@@ -489,12 +852,132 @@
     notify(open ? '전체 매장을 영업 ON으로 바꿨어요 — 아래 저장을 눌러 주세요.' : '전체 매장을 마감 OFF로 바꿨어요 — 아래 저장을 눌러 주세요.');
   }
 
+  function setBulkInputs(startAt, endAt, status) {
+    if (!state.refs) return;
+    state.refs.bulkStart.value = startAt || '';
+    state.refs.bulkEnd.value = endAt || '';
+    state.refs.bulkStatus.value = status || 'closed';
+  }
+
+  /* 전체 10곳에 일괄 적용 (opts.pause24 는 프리셋 '24시간 중지' 용) */
+  function applyBulk(open, startAt, endAt, opts) {
+    if (!state.draft || state.saving) return false;
+    startAt = normDt(startAt);
+    endAt = normDt(endAt);
+
+    if ((startAt && !endAt) || (!startAt && endAt)) {
+      notify('시작·종료 시간을 둘 다 정해 주세요.', 'error');
+      return false;
+    }
+    if (startAt && endAt) {
+      var s = new Date(startAt).getTime();
+      var e = new Date(endAt).getTime();
+      if (isNaN(s) || isNaN(e)) { notify('날짜·시간 형식을 확인해 주세요.', 'error'); return false; }
+      if (e <= s) { notify('종료 시간은 시작 시간보다 뒤여야 해요.', 'error'); return false; }
+    }
+    if (!open && (!startAt || !endAt)) {
+      notify('마감/임시중지 기간의 시작·종료 날짜와 시간을 둘 다 정해 주세요.', 'error');
+      return false;
+    }
+
+    STORES.forEach(function (st) {
+      var cur = state.draft.stores[st.key];
+      cur.open = open;
+      cur.startAt = startAt;
+      cur.endAt = endAt;
+    });
+
+    if (open && state.draft.pause.active) {
+      state.draft.pause.active = false;
+      state.draft.pause.startedAt = null;
+      state.draft.pause.untilIso = null;
+    }
+    if (opts && opts.pause24 && !open) {
+      state.draft.pause.active = true;
+      state.draft.pause.startedAt = opts.startedAtIso || null;
+      state.draft.pause.untilIso = opts.untilIso || null;
+    }
+    renderAll();
+    return true;
+  }
+
+  function onBulkApply() {
+    if (!state.refs || !state.draft || state.saving) return;
+    var open = state.refs.bulkStatus.value === 'open';
+    var start = state.refs.bulkStart.value;
+    var end = state.refs.bulkEnd.value;
+    if (!applyBulk(open, start, end)) return;
+    notify(open
+      ? '전체 10곳을 오픈으로 일괄 적용했어요 — 아래 저장을 눌러 주세요.'
+      : '전체 10곳에 마감·임시중지 일정을 일괄 적용했어요 — 아래 저장을 눌러 주세요.');
+  }
+
+  function applyPreset(kind) {
+    if (!state.draft || state.saving) return;
+    var now = new Date();
+    now.setSeconds(0, 0);
+
+    if (kind === 'today-to-10') {
+      var start = toLocalInput(now);
+      var endDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 10, 0);
+      var end = toLocalInput(endDate);
+      setBulkInputs(start, end, 'closed');
+      if (state.draft.pause.active) {
+        state.draft.pause.active = false;
+        state.draft.pause.startedAt = null;
+        state.draft.pause.untilIso = null;
+      }
+      if (applyBulk(false, start, end)) {
+        notify('오늘 마감 ~ 내일 10:00 일정을 전체 10곳에 넣었어요 — 아래 저장을 눌러 주세요.');
+      }
+      return;
+    }
+
+    if (kind === '24h') {
+      var until = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+      var s24 = toLocalInput(now);
+      var e24 = toLocalInput(until);
+      setBulkInputs(s24, e24, 'closed');
+      if (applyBulk(false, s24, e24, {
+        pause24: true,
+        startedAtIso: now.toISOString(),
+        untilIso: until.toISOString()
+      })) {
+        notify('10곳 모두 지금부터 24시간 중지로 넣었어요 — 아래 저장을 눌러 주세요.');
+      }
+      return;
+    }
+
+    if (kind === 'open-now') {
+      setBulkInputs('', '', 'open');
+      if (applyBulk(true, '', '')) {
+        notify('10곳 모두 지금 바로 오픈으로 바꿨어요 — 아래 저장을 눌러 주세요.');
+      }
+    }
+  }
+
   function revertDraft() {
     if (!state.saved || state.saving) return;
     if (!isDirty()) { notify('되돌릴 변경이 없어요.'); return; }
     state.draft = clone(state.saved);
     renderAll();
     notify('마지막으로 저장한 설정으로 되돌렸어요.');
+  }
+
+  function validateDraft() {
+    for (var i = 0; i < STORES.length; i++) {
+      var st = STORES[i];
+      var cur = state.draft.stores[st.key];
+      var hasS = !!cur.startAt, hasE = !!cur.endAt;
+      if (hasS !== hasE) return st.name + ' 매장의 시작·종료 시간을 둘 다 입력해 주세요.';
+      if (hasS && hasE) {
+        var s = new Date(cur.startAt).getTime();
+        var e = new Date(cur.endAt).getTime();
+        if (isNaN(s) || isNaN(e)) return st.name + ' 매장의 날짜·시간 형식을 확인해 주세요.';
+        if (e <= s) return st.name + ' 매장의 종료 시간은 시작 시간보다 뒤여야 해요.';
+      }
+    }
+    return '';
   }
 
   function failureMessage(reason) {
@@ -507,13 +990,30 @@
 
   function save() {
     if (!state.draft || !state.saved || state.saving) return Promise.resolve(false);
+    var invalid = validateDraft();
+    if (invalid) { notify(invalid, 'error'); return Promise.resolve(false); }
     state.saving = true;
     renderAll();
 
     var payload = clone(state.draft);
     payload.applied = clone(state.saved.applied);
     payload.appliedPause = Boolean(state.saved.appliedPause);
+    payload.appliedTimes = clone(state.saved.appliedTimes);
+    payload.appliedSoldOutMenus = clone(state.saved.appliedSoldOutMenus);
+    payload.appliedSoldOutOptions = clone(state.saved.appliedSoldOutOptions);
     payload.version = 1;
+
+    var nowIso = new Date().toISOString();
+    STORES.forEach(function (st) {
+      var cur = payload.stores[st.key];
+      var prev = state.saved.stores[st.key];
+      if (prev && (cur.open !== prev.open ||
+          (cur.startAt || '') !== (prev.startAt || '') ||
+          (cur.endAt || '') !== (prev.endAt || '') ||
+          (cur.memo || '') !== (prev.memo || ''))) {
+        cur.updatedAt = nowIso;
+      }
+    });
 
     return persist(payload).then(function (storedPayload) {
       state.saving = false;
@@ -564,10 +1064,19 @@
     state.saving = true;
     renderAll();
     var payload = clone(state.saved);
-    var applied = {};
-    STORES.forEach(function (s) { applied[s.key] = payload.stores[s.key].open; });
+    var applied = {}, appliedTimes = {};
+    STORES.forEach(function (s) {
+      applied[s.key] = payload.stores[s.key].open;
+      appliedTimes[s.key] = {
+        startAt: payload.stores[s.key].startAt || '',
+        endAt: payload.stores[s.key].endAt || ''
+      };
+    });
     payload.applied = applied;
     payload.appliedPause = Boolean(payload.pause.active);
+    payload.appliedTimes = appliedTimes;
+    payload.appliedSoldOutMenus = clone(payload.soldOutMenus);
+    payload.appliedSoldOutOptions = clone(payload.soldOutOptions);
 
     return persist(payload).then(function (storedPayload) {
       state.saving = false;
@@ -582,6 +1091,61 @@
     });
   }
 
+  /* ===================== 품절 동작 ===================== */
+  function revertSoldOut() {
+    if (!state.draft || !state.saved || state.saving) return;
+    var baseM = state.saved.appliedSoldOutMenus || {};
+    var baseO = state.saved.appliedSoldOutOptions || {};
+    var diff = diffSoldOut(state.draft.soldOutMenus, state.draft.soldOutOptions, baseM, baseO);
+    if (diff.total === 0) { notify('되돌릴 품절 변경이 없어요.'); return; }
+    state.draft.soldOutMenus = clone(baseM);
+    state.draft.soldOutOptions = clone(baseO);
+    renderSoldOutPanel();
+    renderStatusBits();
+    notify('품절 변경을 되돌렸어요.' + (isDirty() ? ' 저장을 눌러 반영해 주세요.' : ''));
+  }
+
+  function matchQuery(mode, item, groupName, query) {
+    if (!query) return true;
+    if (mode === 'menus') {
+      return (item.name + ' ' + (groupName || '')).toLowerCase().indexOf(query) !== -1;
+    }
+    return item.name.toLowerCase().indexOf(query) !== -1;
+  }
+
+  function soldOutAllOn() {
+    if (!state.draft || state.saving) return;
+    var cat = getCatalog();
+    if (!cat) return;
+    var mode = state.soUi.mode;
+    var query = String(state.soUi.query || '').trim().toLowerCase();
+    var shops = cat.stores.filter(function (st) {
+      return state.soUi.store === 'all' || String(st.shopId) === state.soUi.store;
+    });
+    var changed = 0;
+    shops.forEach(function (st) {
+      var sid = String(st.shopId);
+      if (mode === 'menus') {
+        (st.menus || []).forEach(function (m) {
+          if (query && (m.name + ' ' + (m.group || '')).toLowerCase().indexOf(query) === -1) return;
+          if (isMenuSoldOut(sid, m.name)) { setMenuSoldOut(sid, m.name, false); changed++; }
+        });
+      } else {
+        (st.optionGroups || []).forEach(function (g) {
+          var gHit = !!query && g.name.toLowerCase().indexOf(query) !== -1;
+          (g.options || []).forEach(function (o) {
+            if (query && !gHit && o.name.toLowerCase().indexOf(query) === -1) return;
+            if (isOptionSoldOut(sid, g.id, o.name)) { setOptionSoldOut(sid, g.id, o.name, false); changed++; }
+          });
+        });
+      }
+    });
+    if (!changed) { notify('보이는 항목이 이미 모두 판매중이에요.'); return; }
+    renderSoldOutPanel();
+    renderStatusBits();
+    notify('보이는 항목 ' + changed + '개를 판매중으로 바꿨어요 — 아래 저장을 눌러 주세요.');
+  }
+
   /* ===================== DOM 만들기 ===================== */
   function buildPanelDom(panel) {
     panel.innerHTML = [
@@ -590,7 +1154,7 @@
           '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10.5" width="16" height="11" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.5" r="1.4"/><path d="M12 16.9v2.2"/></svg>',
         '</span>',
         '<h2 class="dash-lock-title">🔒 관리자 전용 매장 ON·OFF</h2>',
-        '<p class="dash-lock-desc">매장 영업 ON/OFF와 24시간 전체 임시중지 설정은 관리자 권한이 있는 계정만 바꿀 수 있습니다.</p>',
+        '<p class="dash-lock-desc">매장 영업 ON/OFF와 24시간 전체 임시중지, 메뉴·옵션 품절 설정은 관리자 권한이 있는 계정만 바꿀 수 있습니다.</p>',
         '<p class="dash-lock-member" id="scLockMember" hidden>현재 계정은 일반 회원입니다. 최고 관리자에게 권한을 요청하세요.</p>',
         '<button class="dash-lock-btn" id="scLockLogin" type="button">로그인</button>',
       '</div>',
@@ -601,24 +1165,74 @@
             '<span class="sc-source" id="scSource">—</span>',
           '</div>',
           '<h2 class="sc-title">매장 ON·OFF</h2>',
-          '<p class="sc-desc">배민 4곳 · 쿠팡이츠 5곳 · 땡겨요 1곳 — 10개 매장을 한 화면에서 열고 닫아요. 바꾼 내용은 <b>저장 및 반영 요청</b>을 누른 뒤 요청 문구를 피클에게 보내면 실제 매장에 적용돼요.</p>',
+          '<p class="sc-desc">배민 4곳 · 쿠팡이츠 5곳 · 땡겨요 1곳 — 10개 매장의 영업 상태와 기간을 한 화면에서 관리하고, 배민 메뉴·옵션 품절도 함께 바꿔요. 바꾼 내용은 <b>저장 및 반영 요청</b>을 누른 뒤 요청 문구를 피클에게 보내면 실제 매장에 적용돼요.</p>',
         '</div>',
         '<div class="sc-notice" id="scNotice" hidden role="status"></div>',
         '<div id="scContent" hidden>',
-          '<div class="sc-pause" id="scPauseCard">',
-            '<div class="sc-pause-info">',
-              '<div class="sc-pause-title" id="scPauseTitle">전체 24시간 임시중지</div>',
-              '<div class="sc-pause-desc" id="scPauseDesc">OFF 상태 · 켜면 누른 시점부터 24시간 동안 중지 설정</div>',
+          '<div class="sc-subtabs" role="tablist" aria-label="매장 관리 구분">',
+            '<button type="button" class="sc-subtab is-active" id="scTabStore" role="tab" aria-selected="true" aria-controls="scPaneStore">영업 ON·OFF</button>',
+            '<button type="button" class="sc-subtab" id="scTabSoldOut" role="tab" aria-selected="false" aria-controls="scPaneSoldOut">메뉴 · 옵션 품절</button>',
+          '</div>',
+
+          '<div class="sc-pane" id="scPaneStore" role="tabpanel" aria-labelledby="scTabStore">',
+            '<section class="sc-bulk" id="scBulkBar" aria-label="전체 일괄 적용">',
+              '<div class="sc-bulk-head">',
+                '<h3 class="sc-bulk-title">전체 일괄 적용</h3>',
+                '<span class="sc-bulk-sub">시작~종료 날짜·시간과 상태를 정하면 전체 10곳에 한 번에 넣어요.</span>',
+              '</div>',
+              '<div class="sc-bulk-grid">',
+                '<label class="sc-field"><span class="sc-field-label">시작</span><input class="sc-dt" type="datetime-local" id="scBulkStart" aria-label="일괄 적용 시작 날짜·시간"></label>',
+                '<label class="sc-field"><span class="sc-field-label">종료</span><input class="sc-dt" type="datetime-local" id="scBulkEnd" aria-label="일괄 적용 종료 날짜·시간"></label>',
+              '</div>',
+              '<label class="sc-field"><span class="sc-field-label">상태</span><select class="sc-select" id="scBulkStatus" aria-label="일괄 적용 영업 상태"><option value="closed">마감 / 임시중지</option><option value="open">오픈</option></select></label>',
+              '<button type="button" class="sc-bulk-apply" id="scBulkApply">전체 10곳에 일괄 적용</button>',
+              '<div class="sc-presets">',
+                '<button type="button" class="sc-preset" id="scPresetToday">오늘 마감~내일 10시</button>',
+                '<button type="button" class="sc-preset" id="scPreset24h">24시간 중지</button>',
+                '<button type="button" class="sc-preset" id="scPresetNowOpen">지금 바로 오픈</button>',
+              '</div>',
+            '</section>',
+            '<div class="sc-pause" id="scPauseCard">',
+              '<div class="sc-pause-info">',
+                '<div class="sc-pause-title" id="scPauseTitle">전체 24시간 임시중지</div>',
+                '<div class="sc-pause-desc" id="scPauseDesc">OFF 상태 · 켜면 누른 시점부터 24시간 동안 중지 설정</div>',
+              '</div>',
+              '<button type="button" class="sc-switch sc-switch--pause" id="scPauseToggle" role="switch" aria-checked="false" aria-label="전체 24시간 임시중지 ON/OFF"><span class="sc-knob"></span></button>',
             '</div>',
-            '<button type="button" class="sc-switch sc-switch--pause" id="scPauseToggle" role="switch" aria-checked="false" aria-label="전체 24시간 임시중지 ON/OFF"><span class="sc-knob"></span></button>',
+            '<div class="sc-quick">',
+              '<button type="button" class="sc-quick-btn sc-quick-btn--open" id="scOpenAll">전체 오픈</button>',
+              '<button type="button" class="sc-quick-btn sc-quick-btn--close" id="scCloseAll">전체 마감</button>',
+            '</div>',
+            '<div class="sc-summary" id="scSummary"></div>',
+            '<div id="scGroups"></div>',
           '</div>',
-          '<div class="sc-quick">',
-            '<button type="button" class="sc-quick-btn sc-quick-btn--open" id="scOpenAll">전체 오픈</button>',
-            '<button type="button" class="sc-quick-btn sc-quick-btn--close" id="scCloseAll">전체 마감</button>',
+
+          '<div class="sc-pane" id="scPaneSoldOut" role="tabpanel" aria-labelledby="scTabSoldOut" hidden>',
+            '<div class="sc-so-tools">',
+              '<div class="sc-so-top">',
+                '<div class="sc-seg-wrap" role="tablist" aria-label="메뉴 또는 옵션">',
+                  '<button type="button" class="sc-seg is-active" id="scSoModeMenus" role="tab" aria-selected="true">메뉴</button>',
+                  '<button type="button" class="sc-seg" id="scSoModeOptions" role="tab" aria-selected="false">옵션</button>',
+                '</div>',
+                '<div class="sc-so-actions">',
+                  '<button type="button" class="sc-mini-btn sc-mini-btn--ok" id="scSoAllOn" title="지금 보이는 항목을 모두 판매중으로">전체 판매중</button>',
+                  '<button type="button" class="sc-mini-btn sc-mini-btn--warn" id="scSoRevert" title="품절 변경을 마지막 반영 상태로 되돌리기">변경 되돌리기</button>',
+                '</div>',
+              '</div>',
+              '<div class="sc-search-wrap">',
+                '<span class="sc-search-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span>',
+                '<input id="scSoSearch" class="sc-so-search" type="search" placeholder="메뉴·옵션 이름 검색" autocomplete="off" aria-label="메뉴·옵션 이름 검색" enterkeyhint="search">',
+                '<button id="scSoSearchClear" class="sc-search-clear" type="button" aria-label="검색어 지우기" hidden>×</button>',
+              '</div>',
+              '<div class="sc-chips" id="scSoChips" role="group" aria-label="매장 선택"></div>',
+              '<div class="sc-summary" id="scSoSummary"></div>',
+            '</div>',
+            '<div id="scSoList" class="sc-so-list"></div>',
+            '<div id="scSoEmpty" class="sc-so-empty" hidden></div>',
           '</div>',
-          '<div class="sc-summary" id="scSummary"></div>',
+
           '<div class="sc-guide">',
-            '<p class="sc-guide-text">배민·쿠팡은 공개 API가 없어 DB에 저장된 뒤 피클에게 <b>‘매장 ON·OFF 반영해 줘’</b>라고 보내면 실제 앱에 즉시 적용됩니다.</p>',
+            '<p class="sc-guide-text">배민·쿠팡은 공개 API가 없어 DB에 저장된 뒤 피클에게 <b>‘매장 ON·OFF·품절 반영해 줘’</b>라고 보내면 실제 앱에 적용돼요. 저장하면 5분 자동 감지 스케줄도 함께 확인합니다.</p>',
             '<textarea class="sc-request" id="scRequestText" rows="7" readonly aria-label="피클에게 보낼 요청 문구"></textarea>',
             '<div class="sc-guide-actions">',
               '<span class="sc-guide-state" id="scGuideState"></span>',
@@ -628,7 +1242,6 @@
               '</div>',
             '</div>',
           '</div>',
-          '<div id="scGroups"></div>',
           '<div class="sc-actions">',
             '<button type="button" class="btn btn-quiet" id="scRevertBtn">되돌리기</button>',
             '<button type="button" class="btn btn-primary" id="scSaveBtn">저장 및 반영 요청</button>',
@@ -647,6 +1260,17 @@
       source: q('scSource'),
       notice: q('scNotice'),
       content: q('scContent'),
+      tabStore: q('scTabStore'),
+      tabSoldOut: q('scTabSoldOut'),
+      paneStore: q('scPaneStore'),
+      paneSoldOut: q('scPaneSoldOut'),
+      bulkStart: q('scBulkStart'),
+      bulkEnd: q('scBulkEnd'),
+      bulkStatus: q('scBulkStatus'),
+      bulkApply: q('scBulkApply'),
+      presetToday: q('scPresetToday'),
+      preset24h: q('scPreset24h'),
+      presetNowOpen: q('scPresetNowOpen'),
       pauseCard: q('scPauseCard'),
       pauseTitle: q('scPauseTitle'),
       pauseDesc: q('scPauseDesc'),
@@ -659,6 +1283,16 @@
       copyBtn: q('scCopyBtn'),
       appliedBtn: q('scAppliedBtn'),
       groups: q('scGroups'),
+      soModeMenus: q('scSoModeMenus'),
+      soModeOptions: q('scSoModeOptions'),
+      soAllOn: q('scSoAllOn'),
+      soRevert: q('scSoRevert'),
+      soSearch: q('scSoSearch'),
+      soSearchClear: q('scSoSearchClear'),
+      soChips: q('scSoChips'),
+      soSummary: q('scSoSummary'),
+      soList: q('scSoList'),
+      soEmpty: q('scSoEmpty'),
       revertBtn: q('scRevertBtn'),
       saveBtn: q('scSaveBtn'),
       foot: q('scFoot'),
@@ -747,6 +1381,55 @@
         top.appendChild(info);
         top.appendChild(side);
 
+        // 매장별 시작~종료 시간
+        var timeRow = document.createElement('div');
+        timeRow.className = 'sc-time-row';
+
+        var startWrap = document.createElement('label');
+        startWrap.className = 'sc-time-field';
+        var startLab = document.createElement('span');
+        startLab.className = 'sc-time-label';
+        startLab.textContent = '시작';
+        var startInput = document.createElement('input');
+        startInput.type = 'datetime-local';
+        startInput.className = 'sc-dt sc-dt--store';
+        startInput.setAttribute('aria-label', st.name + ' 시작 날짜·시간');
+        startWrap.appendChild(startLab);
+        startWrap.appendChild(startInput);
+
+        var tilde = document.createElement('span');
+        tilde.className = 'sc-time-tilde';
+        tilde.setAttribute('aria-hidden', 'true');
+        tilde.textContent = '~';
+
+        var endWrap = document.createElement('label');
+        endWrap.className = 'sc-time-field';
+        var endLab = document.createElement('span');
+        endLab.className = 'sc-time-label';
+        endLab.textContent = '종료';
+        var endInput = document.createElement('input');
+        endInput.type = 'datetime-local';
+        endInput.className = 'sc-dt sc-dt--store';
+        endInput.setAttribute('aria-label', st.name + ' 종료 날짜·시간');
+        endWrap.appendChild(endLab);
+        endWrap.appendChild(endInput);
+
+        function onTimeEdit() {
+          if (!state.draft || state.saving) return;
+          state.draft.stores[st.key].startAt = startInput.value || '';
+          state.draft.stores[st.key].endAt = endInput.value || '';
+          renderCards();
+          renderStatusBits();
+        }
+        startInput.addEventListener('input', onTimeEdit);
+        startInput.addEventListener('change', onTimeEdit);
+        endInput.addEventListener('input', onTimeEdit);
+        endInput.addEventListener('change', onTimeEdit);
+
+        timeRow.appendChild(startWrap);
+        timeRow.appendChild(tilde);
+        timeRow.appendChild(endWrap);
+
         var memoWrap = document.createElement('label');
         memoWrap.className = 'sc-memo-wrap';
         var memoLabel = document.createElement('span');
@@ -769,6 +1452,7 @@
         memoWrap.appendChild(memoInput);
 
         card.appendChild(top);
+        card.appendChild(timeRow);
         card.appendChild(memoWrap);
         cards.appendChild(card);
 
@@ -777,6 +1461,8 @@
           stateBadge: stateBadge,
           pendingBadge: pendingBadge,
           sw: sw,
+          start: startInput,
+          end: endInput,
           memo: memoInput,
           count: count
         };
@@ -787,6 +1473,14 @@
     });
 
     // 이벤트 연결
+    refs.tabStore.addEventListener('click', function () { setSubtab('store'); });
+    refs.tabSoldOut.addEventListener('click', function () { setSubtab('soldout'); });
+
+    refs.bulkApply.addEventListener('click', onBulkApply);
+    refs.presetToday.addEventListener('click', function () { applyPreset('today-to-10'); });
+    refs.preset24h.addEventListener('click', function () { applyPreset('24h'); });
+    refs.presetNowOpen.addEventListener('click', function () { applyPreset('open-now'); });
+
     refs.pauseToggle.addEventListener('click', togglePause);
     refs.openAll.addEventListener('click', function () { setAllOpen(true); });
     refs.closeAll.addEventListener('click', function () { setAllOpen(false); });
@@ -800,6 +1494,26 @@
         notify('저장하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
       });
     });
+
+    refs.soModeMenus.addEventListener('click', function () { setSoMode('menus'); });
+    refs.soModeOptions.addEventListener('click', function () { setSoMode('options'); });
+    refs.soAllOn.addEventListener('click', soldOutAllOn);
+    refs.soRevert.addEventListener('click', revertSoldOut);
+    refs.soSearch.addEventListener('input', function () {
+      state.soUi.query = refs.soSearch.value || '';
+      refs.soSearchClear.hidden = !state.soUi.query;
+      renderSoldOutList();
+      renderSoldOutSummary();
+    });
+    refs.soSearchClear.addEventListener('click', function () {
+      refs.soSearch.value = '';
+      state.soUi.query = '';
+      refs.soSearchClear.hidden = true;
+      renderSoldOutList();
+      renderSoldOutSummary();
+      refs.soSearch.focus();
+    });
+
     refs.lockLogin.addEventListener('click', function () {
       var btn = document.getElementById('authBtn');
       if (btn) btn.click();
@@ -810,6 +1524,405 @@
     });
 
     return refs;
+  }
+
+  /* ===================== 서브탭 ===================== */
+  function setSubtab(name) {
+    state.subtab = (name === 'soldout') ? 'soldout' : 'store';
+    if (!state.refs) return;
+    renderSubtabs();
+    if (state.subtab === 'soldout') renderSoldOutPanel();
+    renderStatusBits();
+  }
+
+  function renderSubtabs() {
+    if (!state.refs) return;
+    var r = state.refs;
+    var isSo = state.subtab === 'soldout';
+    r.tabStore.classList.toggle('is-active', !isSo);
+    r.tabStore.setAttribute('aria-selected', !isSo ? 'true' : 'false');
+    r.tabSoldOut.classList.toggle('is-active', isSo);
+    r.tabSoldOut.setAttribute('aria-selected', isSo ? 'true' : 'false');
+    r.paneStore.hidden = isSo;
+    r.paneSoldOut.hidden = !isSo;
+  }
+
+  /* ===================== 품절 렌더링 ===================== */
+  function setSoMode(mode) {
+    if (state.soUi.mode === mode) return;
+    state.soUi.mode = mode === 'options' ? 'options' : 'menus';
+    renderSoldOutMode();
+    renderSoldOutList();
+    renderSoldOutSummary();
+  }
+
+  function renderSoldOutMode() {
+    if (!state.refs) return;
+    var r = state.refs;
+    var m = state.soUi.mode;
+    r.soModeMenus.classList.toggle('is-active', m === 'menus');
+    r.soModeMenus.setAttribute('aria-selected', m === 'menus' ? 'true' : 'false');
+    r.soModeOptions.classList.toggle('is-active', m === 'options');
+    r.soModeOptions.setAttribute('aria-selected', m === 'options' ? 'true' : 'false');
+  }
+
+  function renderSoldOutChips() {
+    if (!state.refs) return;
+    var r = state.refs;
+    r.soChips.innerHTML = '';
+    var cat = getCatalog();
+    if (!cat) return;
+    var chips = [{ id: 'all', name: '전체 ' + cat.stores.length + '곳' }];
+    cat.stores.forEach(function (s) { chips.push({ id: String(s.shopId), name: s.name }); });
+    chips.forEach(function (ch) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'sc-chip' + (state.soUi.store === ch.id ? ' is-active' : '');
+      btn.setAttribute('aria-pressed', state.soUi.store === ch.id ? 'true' : 'false');
+      btn.textContent = ch.name;
+      btn.addEventListener('click', function () {
+        if (state.soUi.store === ch.id) return;
+        state.soUi.store = ch.id;
+        renderSoldOutPanel();
+      });
+      r.soChips.appendChild(btn);
+    });
+  }
+
+  function renderSoldOutSummary() {
+    if (!state.refs || !state.refs.soSummary || !state.draft) return;
+    var r = state.refs;
+    r.soSummary.textContent = '';
+    var cat = getCatalog();
+    if (!cat) return;
+    var shopIds = [];
+    if (state.soUi.store === 'all') cat.stores.forEach(function (s) { shopIds.push(String(s.shopId)); });
+    else shopIds.push(state.soUi.store);
+
+    var mCount = 0, oCount = 0;
+    shopIds.forEach(function (sid) {
+      mCount += (state.draft.soldOutMenus[sid] || []).length;
+      var og = state.draft.soldOutOptions[sid] || {};
+      Object.keys(og).forEach(function (gid) { oCount += (og[gid] || []).length; });
+    });
+
+    var c1 = document.createElement('span');
+    c1.className = 'sc-sum';
+    c1.innerHTML = '품절 메뉴 <b>' + mCount + '</b>';
+    var c2 = document.createElement('span');
+    c2.className = 'sc-sum';
+    c2.innerHTML = '품절 옵션 <b>' + oCount + '</b>';
+    r.soSummary.appendChild(c1);
+    r.soSummary.appendChild(c2);
+
+    var pend = pendingInfo();
+    if (pend.soldOut > 0) {
+      var c3 = document.createElement('span');
+      c3.className = 'sc-sum is-pending';
+      c3.innerHTML = '적용 대기 <b>' + pend.soldOut + '</b>건';
+      r.soSummary.appendChild(c3);
+    }
+    if (isDirty()) {
+      var c4 = document.createElement('span');
+      c4.className = 'sc-sum is-dirty';
+      c4.textContent = '저장 안 됨';
+      r.soSummary.appendChild(c4);
+    }
+  }
+
+  function updateStoreHeadCount(shopId) {
+    if (!state.soStoreRefs) return;
+    var ref = state.soStoreRefs[shopId];
+    if (!ref) return;
+    var st = catalogStore(shopId);
+    if (!st) return;
+    var mode = state.soUi.mode;
+    var total = 0, sold = 0;
+    if (mode === 'menus') {
+      total = (st.menus || []).length;
+      (st.menus || []).forEach(function (m) { if (isMenuSoldOut(shopId, m.name)) sold++; });
+      ref.countEl.textContent = '메뉴 ' + total + ' · 품절 ' + sold;
+    } else {
+      (st.optionGroups || []).forEach(function (g) {
+        total += (g.options || []).length;
+        (g.options || []).forEach(function (o) { if (isOptionSoldOut(shopId, g.id, o.name)) sold++; });
+      });
+      ref.countEl.textContent = '옵션 ' + total + ' · 품절 ' + sold;
+    }
+  }
+
+  function makeStoreHead(shopId, name) {
+    var head = document.createElement('div');
+    head.className = 'sc-so-store-head';
+    var nm = document.createElement('span');
+    nm.className = 'sc-so-store-name';
+    nm.textContent = name;
+    var cnt = document.createElement('span');
+    cnt.className = 'sc-so-store-count';
+    head.appendChild(nm);
+    head.appendChild(cnt);
+    if (!state.soStoreRefs) state.soStoreRefs = {};
+    state.soStoreRefs[shopId] = { countEl: cnt };
+    updateStoreHeadCount(shopId);
+    return head;
+  }
+
+  function updateOptGroupCountEl(el, shopId, gid, options) {
+    if (!el) return;
+    var n = 0;
+    (options || []).forEach(function (o) { if (isOptionSoldOut(shopId, gid, o.name)) n++; });
+    el.textContent = n > 0 ? ('품절 ' + n) : '판매중';
+    el.classList.toggle('is-soldout', n > 0);
+  }
+
+  function buildSoldOutRow(opts) {
+    var row = document.createElement('div');
+    row.className = 'sc-so-row' + (opts.soldOut ? ' is-soldout' : '') + (opts.pending ? ' is-pending' : '');
+
+    var info = document.createElement('div');
+    info.className = 'sc-so-info';
+    var nameEl = document.createElement('div');
+    nameEl.className = 'sc-so-name';
+    nameEl.textContent = opts.name;
+    var metaWrap = document.createElement('div');
+    metaWrap.className = 'sc-so-meta';
+    var metaEl = document.createElement('span');
+    metaEl.textContent = opts.meta || '';
+    var pendingBadge = document.createElement('span');
+    pendingBadge.className = 'sc-badge sc-badge--pending sc-so-pending';
+    pendingBadge.textContent = '적용 대기';
+    pendingBadge.hidden = !opts.pending;
+    metaWrap.appendChild(metaEl);
+    metaWrap.appendChild(pendingBadge);
+    info.appendChild(nameEl);
+    info.appendChild(metaWrap);
+
+    var side = document.createElement('div');
+    side.className = 'sc-so-side';
+    var statusEl = document.createElement('span');
+    statusEl.className = 'sc-so-status ' + (opts.soldOut ? 'is-soldout' : 'is-on');
+    statusEl.textContent = opts.soldOut ? '품절' : '판매중';
+    var sw = document.createElement('button');
+    sw.type = 'button';
+    sw.className = 'sc-switch sc-switch--soldout';
+    sw.setAttribute('role', 'switch');
+    sw.setAttribute('aria-checked', opts.soldOut ? 'false' : 'true'); // true = 판매중
+    sw.setAttribute('aria-label', opts.name + ' 판매중/품절');
+    var knob = document.createElement('span');
+    knob.className = 'sc-knob';
+    sw.appendChild(knob);
+    sw.addEventListener('click', opts.onToggle);
+    side.appendChild(statusEl);
+    side.appendChild(sw);
+
+    row.appendChild(info);
+    row.appendChild(side);
+
+    var key = opts.kind + '|' + opts.shopId + (opts.kind === 'option' ? '|' + opts.gid : '') + '|' + opts.name;
+    if (!state.soRowRefs) state.soRowRefs = {};
+    state.soRowRefs[key] = { row: row, sw: sw, status: statusEl, pendingBadge: pendingBadge };
+    return row;
+  }
+
+  function refreshSoldOutRow(kind, shopId, gid, name) {
+    var key = kind + '|' + shopId + (kind === 'option' ? '|' + gid : '') + '|' + name;
+    var ref = state.soRowRefs && state.soRowRefs[key];
+    if (!ref) return;
+    var soldOut = kind === 'menu' ? isMenuSoldOut(shopId, name) : isOptionSoldOut(shopId, gid, name);
+    var applied = kind === 'menu' ? isMenuAppliedSoldOut(shopId, name) : isOptionAppliedSoldOut(shopId, gid, name);
+    var pending = soldOut !== applied;
+    ref.sw.setAttribute('aria-checked', soldOut ? 'false' : 'true');
+    ref.status.textContent = soldOut ? '품절' : '판매중';
+    ref.status.className = 'sc-so-status ' + (soldOut ? 'is-soldout' : 'is-on');
+    ref.pendingBadge.hidden = !pending;
+    ref.row.classList.toggle('is-soldout', soldOut);
+    ref.row.classList.toggle('is-pending', pending);
+    updateStoreHeadCount(shopId);
+  }
+
+  function buildOptionGroup(shopId, g, options) {
+    var key = shopId + ':' + g.id;
+    var expanded = !!state.soUi.expanded[key];
+
+    var wrap = document.createElement('div');
+    wrap.className = 'sc-optgroup' + (expanded ? ' is-open' : '');
+
+    var head = document.createElement('button');
+    head.type = 'button';
+    head.className = 'sc-optgroup-head';
+    head.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+
+    var chev = document.createElement('span');
+    chev.className = 'sc-chev';
+    chev.setAttribute('aria-hidden', 'true');
+    chev.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>';
+
+    var main = document.createElement('span');
+    main.className = 'sc-optgroup-main';
+    var nm = document.createElement('span');
+    nm.className = 'sc-optgroup-name';
+    nm.textContent = g.name;
+    var meta = document.createElement('span');
+    meta.className = 'sc-optgroup-meta';
+    var parts = ['옵션 ' + options.length + '개'];
+    parts.push(g.required ? '필수' : '선택');
+    if (typeof g.max === 'number' && g.max > 1) parts.push('최대 ' + g.max + '개');
+    if (g.usedBy) parts.push('사용 메뉴 ' + g.usedBy + '개');
+    meta.textContent = parts.join(' · ');
+    main.appendChild(nm);
+    main.appendChild(meta);
+
+    var cnt = document.createElement('span');
+    cnt.className = 'sc-optgroup-count';
+    updateOptGroupCountEl(cnt, shopId, g.id, options);
+
+    head.appendChild(chev);
+    head.appendChild(main);
+    head.appendChild(cnt);
+
+    var rows = document.createElement('div');
+    rows.className = 'sc-optgroup-rows';
+    rows.hidden = !expanded;
+
+    options.forEach(function (o) {
+      var soldOut = isOptionSoldOut(shopId, g.id, o.name);
+      var pending = soldOut !== isOptionAppliedSoldOut(shopId, g.id, o.name);
+      rows.appendChild(buildSoldOutRow({
+        kind: 'option',
+        shopId: shopId,
+        gid: g.id,
+        name: o.name,
+        meta: o.price > 0 ? '+' + formatWon(o.price) : '무료',
+        soldOut: soldOut,
+        pending: pending,
+        onToggle: function () {
+          if (!state.draft || state.saving) return;
+          setOptionSoldOut(shopId, g.id, o.name, !isOptionSoldOut(shopId, g.id, o.name));
+          refreshSoldOutRow('option', shopId, g.id, o.name);
+          updateOptGroupCountEl(cnt, shopId, g.id, options);
+          renderStatusBits();
+        }
+      }));
+    });
+
+    head.addEventListener('click', function () {
+      var nowOpen = !wrap.classList.contains('is-open');
+      wrap.classList.toggle('is-open', nowOpen);
+      rows.hidden = !nowOpen;
+      head.setAttribute('aria-expanded', nowOpen ? 'true' : 'false');
+      state.soUi.expanded[key] = nowOpen;
+    });
+
+    wrap.appendChild(head);
+    wrap.appendChild(rows);
+    return wrap;
+  }
+
+  function renderSoldOutList() {
+    if (!state.refs) return;
+    var r = state.refs;
+    var list = r.soList;
+    list.innerHTML = '';
+    state.soRowRefs = {};
+    state.soStoreRefs = {};
+
+    var cat = getCatalog();
+    if (!cat) {
+      r.soEmpty.hidden = false;
+      r.soEmpty.textContent = '메뉴 카탈로그를 불러오지 못했어요. (menu-catalog.js 없음)';
+      return;
+    }
+
+    var mode = state.soUi.mode;
+    var query = String(state.soUi.query || '').trim().toLowerCase();
+    var shops = cat.stores.filter(function (st) {
+      return state.soUi.store === 'all' || String(st.shopId) === state.soUi.store;
+    });
+    var shown = 0;
+
+    shops.forEach(function (st) {
+      var sid = String(st.shopId);
+
+      if (mode === 'menus') {
+        var groupOrder = [], groupMap = {};
+        (st.menus || []).forEach(function (m) {
+          if (query) {
+            var hay = ((m.name || '') + ' ' + (m.group || '')).toLowerCase();
+            if (hay.indexOf(query) === -1) return;
+          }
+          if (!groupMap[m.group]) { groupMap[m.group] = []; groupOrder.push(m.group); }
+          groupMap[m.group].push(m);
+        });
+        if (!groupOrder.length) return;
+
+        var sec = document.createElement('section');
+        sec.className = 'sc-so-store';
+        sec.appendChild(makeStoreHead(sid, st.name));
+        groupOrder.forEach(function (gname) {
+          var catEl = document.createElement('div');
+          catEl.className = 'sc-so-cat';
+          catEl.textContent = gname || '메뉴';
+          sec.appendChild(catEl);
+          groupMap[gname].forEach(function (m) {
+            var soldOut = isMenuSoldOut(sid, m.name);
+            var pending = soldOut !== isMenuAppliedSoldOut(sid, m.name);
+            sec.appendChild(buildSoldOutRow({
+              kind: 'menu',
+              shopId: sid,
+              gid: '',
+              name: m.name,
+              meta: formatWon(m.price),
+              soldOut: soldOut,
+              pending: pending,
+              onToggle: function () {
+                if (!state.draft || state.saving) return;
+                setMenuSoldOut(sid, m.name, !isMenuSoldOut(sid, m.name));
+                refreshSoldOutRow('menu', sid, '', m.name);
+                renderStatusBits();
+              }
+            }));
+            shown++;
+          });
+        });
+        list.appendChild(sec);
+      } else {
+        var groupsOut = [];
+        (st.optionGroups || []).forEach(function (g) {
+          var gHit = !!query && g.name.toLowerCase().indexOf(query) !== -1;
+          var opts = [];
+          (g.options || []).forEach(function (o) {
+            if (!query || gHit || o.name.toLowerCase().indexOf(query) !== -1) opts.push(o);
+          });
+          if (!opts.length) return;
+          groupsOut.push({ g: g, opts: opts });
+        });
+        if (!groupsOut.length) return;
+
+        var sec2 = document.createElement('section');
+        sec2.className = 'sc-so-store';
+        sec2.appendChild(makeStoreHead(sid, st.name));
+        groupsOut.forEach(function (item) {
+          sec2.appendChild(buildOptionGroup(sid, item.g, item.opts));
+          shown += item.opts.length;
+        });
+        list.appendChild(sec2);
+      }
+    });
+
+    r.soEmpty.hidden = shown > 0;
+    if (shown === 0) {
+      r.soEmpty.textContent = query
+        ? '‘' + state.soUi.query.trim() + '’ 검색 결과가 없어요.'
+        : '표시할 항목이 없어요.';
+    }
+  }
+
+  function renderSoldOutPanel() {
+    if (!state.refs || !state.draft || !state.saved) return;
+    renderSoldOutMode();
+    renderSoldOutChips();
+    renderSoldOutSummary();
+    renderSoldOutList();
   }
 
   /* ===================== 렌더링 ===================== */
@@ -825,7 +1938,7 @@
     r.copyBtn.disabled = state.saving;
     r.appliedBtn.hidden = pend.total === 0;
 
-    // 요약
+    // 요약 (영업 ON·OFF 탭)
     var counts = draftCounts();
     r.summary.textContent = '';
     var sumOn = document.createElement('span');
@@ -842,11 +1955,17 @@
       sumPause.textContent = '전체 임시중지 ON';
       r.summary.appendChild(sumPause);
     }
-    if (pend.total > 0) {
+    if (pend.storeTotal > 0) {
       var sumPend = document.createElement('span');
       sumPend.className = 'sc-sum is-pending';
-      sumPend.innerHTML = '적용 대기 <b>' + pend.total + '</b>건';
+      sumPend.innerHTML = '영업 적용 대기 <b>' + pend.storeTotal + '</b>건';
       r.summary.appendChild(sumPend);
+    }
+    if (pend.soldOut > 0) {
+      var sumSo = document.createElement('span');
+      sumSo.className = 'sc-sum is-pending';
+      sumSo.innerHTML = '품절 적용 대기 <b>' + pend.soldOut + '</b>건';
+      r.summary.appendChild(sumSo);
     }
     if (dirty) {
       var sumDirty = document.createElement('span');
@@ -871,19 +1990,19 @@
     }
 
     updateRequestText();
+
+    if (state.subtab === 'soldout') renderSoldOutSummary();
   }
 
   function renderCards() {
     if (!state.refs || !state.draft || !state.saved) return;
-    var applied = state.saved.applied || {};
-    var pauseOn = Boolean(state.draft.pause.active);
     var perGroup = {};
 
     STORES.forEach(function (st) {
       var ref = state.refs.cards[st.key];
       if (!ref) return;
       var cur = state.draft.stores[st.key];
-      var changed = cur.open !== applied[st.key];
+      var changed = storePending(st.key);
 
       ref.sw.setAttribute('aria-checked', cur.open ? 'true' : 'false');
       ref.stateBadge.textContent = cur.open ? '영업 ON' : '마감 OFF';
@@ -893,6 +2012,19 @@
       ref.card.classList.toggle('is-on', cur.open);
       ref.card.classList.toggle('is-off', !cur.open);
       if (document.activeElement !== ref.memo) ref.memo.value = cur.memo || '';
+      if (document.activeElement !== ref.start) ref.start.value = cur.startAt || '';
+      if (document.activeElement !== ref.end) ref.end.value = cur.endAt || '';
+
+      var invalid = false;
+      if (cur.startAt && cur.endAt) {
+        var ts = new Date(cur.startAt).getTime();
+        var te = new Date(cur.endAt).getTime();
+        invalid = !isNaN(ts) && !isNaN(te) && te <= ts;
+      }
+      ref.start.classList.toggle('is-invalid', invalid);
+      ref.end.classList.toggle('is-invalid', invalid);
+      ref.start.setAttribute('aria-invalid', invalid ? 'true' : 'false');
+      ref.end.setAttribute('aria-invalid', invalid ? 'true' : 'false');
 
       if (!perGroup[st.platform]) perGroup[st.platform] = { on: 0, total: 0 };
       perGroup[st.platform].total++;
@@ -992,8 +2124,10 @@
       r.pauseDesc.textContent = 'OFF 상태 · 켜면 누른 시점부터 24시간 동안 중지 설정';
     }
 
+    renderSubtabs();
     renderCards();
     renderStatusBits();
+    if (state.subtab === 'soldout') renderSoldOutPanel();
   }
 
   /* ===================== 공개 API ===================== */
@@ -1078,14 +2212,26 @@
     setTabActive: setTabActive,
     reload: function () { return load(true); },
     debug: function () {
+      var p = pendingInfo();
       return {
         admin: state.admin,
         storage: state.storage,
         dbMissing: state.dbMissing,
         loaded: state.loaded,
-        pending: pendingInfo().total,
-        dirty: isDirty()
+        pending: p.total,
+        storePending: p.storeTotal,
+        soldOutPending: p.soldOut,
+        dirty: isDirty(),
+        subtab: state.subtab,
+        catalog: getCatalog() ? getCatalog().stores.length : 0
       };
+    },
+    _test: {
+      /* 검증용 읽기 전용 핸들 (민감 정보 없음) */
+      getDraft: function () { return clone(state.draft); },
+      getSaved: function () { return clone(state.saved); },
+      pendingInfo: function () { return pendingInfo(); },
+      requestText: function () { return buildRequestText(); }
     }
   };
 })();
