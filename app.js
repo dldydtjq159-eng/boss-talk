@@ -5460,11 +5460,15 @@
   function registerServiceWorker() {
     if (!('serviceWorker' in navigator)) return;
     if (location.protocol !== 'https:' && location.hostname !== 'localhost') return;
-    window.addEventListener('load', () => {
+    const doRegister = () => {
       navigator.serviceWorker.register('./sw.js').catch((err) => {
         console.warn('[사장님 톡] 서비스 워커를 등록하지 못했어요', err);
       });
-    });
+    };
+    // init() 이 네트워크 응답을 기다리는 사이 load 이벤트가 이미 끝났을 수 있으므로
+    // readyState 를 확인해 바로 등록하거나 load 를 기다립니다.
+    if (document.readyState === 'complete') doRegister();
+    else window.addEventListener('load', doRegister);
   }
 
   /* ===================== 이벤트 연결 ===================== */
@@ -5783,7 +5787,7 @@
     dashboardStatus: () => state.dashboardStatus,
     hasDashboardData: () => Boolean(state.dashboardData),
     reloadDashboard: () => loadDashboardData(true),
-    version: '2.6.3'
+    version: '2.6.4'
   };
 
   init().catch((err) => {
