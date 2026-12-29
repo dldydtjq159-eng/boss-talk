@@ -41,17 +41,23 @@
 
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
 
-  const CATEGORIES = ['전체', '원가율 계산', '자료실', '자유', '매출·정산', '배민·쿠팡', '식자재', '리뷰·CS', '질문'];
-  const WRITE_CATEGORIES = ['자유', '매출·정산', '배민·쿠팡', '식자재', '리뷰·CS', '질문', '원가율 계산'];
+  const CATEGORIES = ['전체', '원가율 계산', '배민', '쿠팡', '자료실', '자유', '매출·정산', '식자재', '리뷰·CS', '질문'];
+  const WRITE_CATEGORIES = ['배민', '쿠팡', '자유', '매출·정산', '식자재', '리뷰·CS', '질문', '원가율 계산'];
   const CATEGORY_CLASS = {
+    '배민': 'cat-baemin',
+    '쿠팡': 'cat-coupang',
     '자유': 'cat-free',
     '매출·정산': 'cat-money',
-    '배민·쿠팡': 'cat-platform',
     '식자재': 'cat-ingredient',
     '리뷰·CS': 'cat-review',
     '질문': 'cat-question',
     '원가율 계산': 'cat-cost'
   };
+  // 예전 통합 카테고리('배민·쿠팡') 글은 지우지 않고 배민 게시판으로 이어서 보여줍니다.
+  const LEGACY_CATEGORY_MAP = { '배민·쿠팡': '배민' };
+  function normalizeCategory(category) {
+    return LEGACY_CATEGORY_MAP[category] || category;
+  }
 
   const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp']);
   const SHEET_EXTS = new Set(['xls', 'xlsx', 'csv']);
@@ -581,7 +587,7 @@
       return db.posts
         .map((p) => ({
           id: p.id,
-          category: p.category,
+          category: normalizeCategory(p.category),
           title: p.title,
           body: p.body,
           nickname: p.nickname,
@@ -615,7 +621,7 @@
       return {
         post: {
           id: p.id,
-          category: p.category,
+          category: normalizeCategory(p.category),
           title: p.title,
           body: p.body,
           nickname: p.nickname,
@@ -893,7 +899,7 @@
       const likedSet = new Set((mine || []).map((r) => r.post_id));
       return (posts || []).map((p) => ({
         id: p.id,
-        category: p.category,
+        category: normalizeCategory(p.category),
         title: p.title,
         body: p.body,
         nickname: p.nickname,
@@ -922,7 +928,7 @@
       return {
         post: {
           id: p.id,
-          category: p.category,
+          category: normalizeCategory(p.category),
           title: p.title,
           body: p.body,
           nickname: p.nickname,
@@ -1693,6 +1699,10 @@
     updateWriteLabels();
     const calcPanel = $('calcPanel');
     if (calcPanel) calcPanel.hidden = state.category !== '원가율 계산';
+    const baeminBanner = $('baeminBanner');
+    if (baeminBanner) baeminBanner.hidden = state.category !== '배민';
+    const coupangBanner = $('coupangBanner');
+    if (coupangBanner) coupangBanner.hidden = state.category !== '쿠팡';
 
     const listBox = $('feedList');
     const empty = $('feedEmpty');
@@ -1734,6 +1744,12 @@
         $('emptyTitle').textContent = '아직 원가율 계산 글이 없어요';
         $('emptyDesc').textContent = '위 계산기로 원가율을 계산해 첫 글로 올려보세요.';
         $('emptyWriteBtn').textContent = '원가율 계산 글 쓰기';
+      } else if (state.category === '배민' || state.category === '쿠팡') {
+        $('emptyTitle').textContent = `아직 ${state.category} 게시판 글이 없어요`;
+        $('emptyDesc').textContent = state.category === '배민'
+          ? '배민 매장 운영 팁·노하우·공지를 첫 글로 남겨보세요.'
+          : '쿠팡이츠 매장 운영 팁·노하우·공지를 첫 글로 남겨보세요.';
+        $('emptyWriteBtn').textContent = `${state.category} 글 쓰기`;
       } else if (state.category !== '전체') {
         $('emptyTitle').textContent = `‘${state.category}’ 글이 아직 없어요`;
         $('emptyDesc').textContent = '이 주제로 첫 이야기를 꺼내보세요.';
