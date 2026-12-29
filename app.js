@@ -2916,6 +2916,7 @@
       const saved = String(res.label || newLabel);
       if (saved === key) delete state.tabLabels[key];
       else state.tabLabels[key] = saved;
+      state.renamingBusy = false; // 다시 그리기 전에 해제해야 목록의 '이름 수정' 버튼이 활성 상태로 생성됨
       state.renamingKey = null;
       refreshBoardViews();
       renderFeed({ animate: false });

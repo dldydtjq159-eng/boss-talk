@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>boss-talk 뷰포트 점검</title>
+<style>
+  body { margin: 0; padding: 14px; background: #1b1c20; color: #eee; font-family: system-ui, sans-serif; }
+  h1 { font-size: 15px; margin: 0 0 10px; }
+  .grid { display: flex; flex-wrap: wrap; gap: 18px; align-items: flex-start; }
+  .cell { background: #101114; border: 1px solid #3a3d46; border-radius: 8px; padding: 6px; }
+  .cell h2 { font-size: 12px; margin: 0 0 5px; color: #f5c76a; }
+  iframe { border: 1px solid #555; display: block; background: #000; }
+  .meta { font-size: 10.5px; margin-top: 4px; white-space: pre-wrap; color: #9ad; max-width: 320px; }
+</style>
+</head>
+<body>
+<h1>boss-talk 뷰포트 점검 (임시 파일 — 검증 후 삭제)</h1>
+<div class="grid" id="grid"></div>
+<script>
+(function () {
+  var sizes = [
+    { name: '320x568 (iPhone SE)', w: 320, h: 568 },
+    { name: '360x800 (Galaxy)', w: 360, h: 800 },
+    { name: '390x844 (iPhone)', w: 390, h: 844 },
+    { name: '430x932 (Pro Max)', w: 430, h: 932 },
+    { name: '768x1024 (Tablet)', w: 768, h: 1024 },
+    { name: '1280x800 (Desktop)', w: 1280, h: 800 }
+  ];
+  var params = new URLSearchParams(location.search);
+  var target = params.get('u') || '/';
+  var only = params.get('only');
+  var grid = document.getElementById('grid');
+  sizes.forEach(function (s) {
+    if (only && only.split(',').indexOf(String(s.w)) < 0) return;
+    var cell = document.createElement('div');
+    cell.className = 'cell';
+    cell.dataset.width = s.w;
+    var h2 = document.createElement('h2');
+    h2.textContent = s.name;
+    var ifr = document.createElement('iframe');
+    ifr.id = 'vp' + s.w;
+    ifr.width = s.w;
+    ifr.height = s.h;
+    ifr.src = target;
+    var meta = document.createElement('div');
+    meta.className = 'meta';
+    meta.id = 'meta' + s.w;
+    cell.append(h2, ifr, meta);
+    grid.append(cell);
+  });
+
+  window.__vp = function (w) {
+    var ifr = document.getElementById('vp' + w);
+    if (!ifr) return null;
+    var win = ifr.contentWindow;
+    var doc = win.document;
+    var iw = win.innerWidth;
+    var de = doc.documentElement;
+    var b = doc.body;
+    var out = {
+      w: w,
+      innerWidth: iw,
+      innerHeight: win.innerHeight,
+      docScrollWidth: de.scrollWidth,
+      bodyScrollWidth: b ? b.scrollWidth : null,
+      overflowX: Math.max(de.scrollWidth, b ? b.scrollWidth : 0) - iw,
+      docScrollHeight: de.scrollHeight,
+      errors: (win.__BOSS_TALK__ && win.__BOSS_TALK__.errors) || null,
+      version: win.__BOSS_TALK__ && win.__BOSS_TALK__.version,
+      activeChip: null,
+      overflowEls: [],
+      visibleDash: null,
+      lockVisible: null
+    };
+    var chips = doc.getElementById('categoryChips');
+    if (chips) {
+      var act = chips.querySelector('.chip.active');
+      out.activeChip = act ? act.textContent : null;
+      out.chips = { scrollWidth: chips.scrollWidth, clientWidth: chips.clientWidth, scrollLeft: Math.round(chips.scrollLeft), wrap: !!doc.querySelector('.chips') };
+      var last = chips.lastElementChild;
+      if (last) {
+        var lr = last.getBoundingClientRect();
+        out.lastChip = { text: last.textContent, right: Math.round(lr.right), visibleInScroller: lr.right <= chips.getBoundingClientRect().right + 1 };
+      }
+    }
+    var dash = doc.getElementById('combinedDashCard');
+    var lock = doc.getElementById('combinedDashLock');
+    out.visibleDash = !!(dash && !dash.hidden);
+    out.lockVisible = !!(lock && !lock.hidden);
+
+    // 화면 밖으로 넘치는 요소 찾기 (숨김·스크롤 컨테이너 내부 제외)
+    var all = doc.querySelectorAll('body *');
+    var hits = [];
+    for (var i = 0; i < all.length; i++) {
+      var el = all[i];
+      if (el.offsetParent === null && getComputedStyle(el).position !== 'fixed') continue;
+      var r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) continue;
+      if (r.right > iw + 1 || r.left < -1) {
+        // 스크롤 가능한 컨테이너(#categoryChips 등) 안의 칩은 의도된 가로 스크롤이므로 제외
+        if (el.closest && el.closest('#categoryChips')) continue;
+        var cs = getComputedStyle(el);
+        if (cs.position === 'fixed') continue;
+        hits.push({ tag: el.tagName.toLowerCase(), cls: (el.className && String(el.className).slice(0, 48)) || '', left: Math.round(r.left), right: Math.round(r.right), text: (el.textContent || '').trim().slice(0, 24) });
+      }
+    }
+    out.overflowEls = hits.slice(0, 8);
+    return out;
+  };
+})();
+</script>
+</body>
+</html>
