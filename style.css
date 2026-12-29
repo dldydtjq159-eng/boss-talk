@@ -305,7 +305,7 @@ a { color: inherit; }
   white-space: nowrap;
 }
 
-.topbar-write { display: none; height: 38px; padding: 0 14px; border-radius: 11px; font-size: 13.5px; }
+.topbar .topbar-write { display: none; height: 38px; padding: 0 14px; border-radius: 11px; font-size: 13.5px; }
 
 /* ---------- 미리보기 배지 ---------- */
 .mode-bar { position: relative; z-index: 40; }
@@ -2087,6 +2087,8 @@ a { color: inherit; }
 @media (max-width: 520px) {
   .brand-text small { display: none; }
   .brand-text strong { font-size: 15px; }
+  .topbar-actions { gap: 4px; }
+  .user-chip { max-width: 88px; padding-right: 8px; }
 }
 
 @media (max-width: 380px) {
@@ -2099,7 +2101,7 @@ a { color: inherit; }
 }
 
 @media (min-width: 600px) {
-  .topbar-write { display: inline-flex; }
+  .topbar .topbar-write { display: inline-flex; }
   .fab { display: none; }
   .wrap { padding-top: 18px; }
   .wrap.mode-wrap { padding-top: 12px; }
