@@ -31,6 +31,15 @@ window.BOSS_TALK_CONFIG = {
     passwordHash: '80e77c99c99082f8e51aa3d20e365df5247f5fc70074eb4951a5fa1dc7e25850'
   },
 
+  // 회원가입 가입코드 (평문 없음 · salt + ':' + 코드 의 SHA-256 해시만 저장)
+  // · Supabase 연결 시: 서버 DB(public.signup_config)의 해시로 서버가 검증합니다.
+  // · 미리보기 모드(localStorage)에서만 아래 해시로 브라우저에서 비교합니다.
+  // · 실제 가입코드/솔트/해시는 공개 저장소가 아닌 운영 DB에만 보관하세요.
+  signupInvite: {
+    salt: '1cb89abb9e4403ca1b5295a0230d77f1',
+    codeHash: 'fea56b8a0f8516680982e4ec9cb47cef4739480a794cff122d5841ee2b100141'
+  },
+
   // 파일 업로드 설정
   upload: {
     bucket: 'boss-talk-files', // Supabase Storage 버킷 이름 (Public 권장)

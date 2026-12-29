@@ -1105,3 +1105,32 @@
   .sc-subtab { font-size: 12.5px; height: 40px; }
   .sc-so-name { font-size: 12px; }
 }
+
+/* ---------- 모바일 최적화 (iPhone 375 · 390 기준) ---------- */
+@media (max-width: 640px) {
+  .sc-head { padding: 15px 13px 14px; }
+  .sc-quick-btn { height: 48px; }
+  .sc-switch { width: 54px; height: 32px; padding: 3px; }
+  .sc-switch .sc-knob { width: 24px; height: 24px; }
+  .sc-switch[aria-checked="true"] .sc-knob { transform: translateX(22px); }
+  .sc-switch--soldout { width: 48px; height: 30px; padding: 3px; }
+  .sc-switch--soldout .sc-knob { width: 22px; height: 22px; }
+  .sc-switch--soldout[aria-checked="true"] .sc-knob { transform: translateX(18px); }
+  .sc-subtab { height: 44px; }
+  .sc-dt, .sc-select { height: 44px; }
+  .sc-memo { height: 44px; }
+  .sc-preset { min-height: 42px; font-size: 12px; }
+  .sc-bulk-apply { height: 48px; }
+  .sc-copy-btn, .sc-applied-btn { min-height: 38px; }
+  .sc-so-row { padding: 11px 12px; }
+  .sc-optgroup-head { padding: 12px 12px; min-height: 44px; }
+  .sc-card { padding: 12px 11px 11px; }
+  .sc-card-top { flex-wrap: wrap; row-gap: 6px; }
+  .sc-card-side { margin-left: auto; }
+}
+
+@media (max-width: 420px) {
+  .sc-subtab { height: 44px; font-size: 13px; }
+  .sc-preset { min-height: 42px; font-size: 11.5px; }
+  .sc-so-name { font-size: 13px; }
+}

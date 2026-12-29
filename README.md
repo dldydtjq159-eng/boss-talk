@@ -54,11 +54,12 @@
 - 왼쪽 메뉴 **SQL Editor → New query**
 - 이 저장소의 `schema.sql` **전체 내용을 복사해서 붙여넣고 [Run]**
 - `Success`가 뜨면 아래가 한 번에 만들어집니다.
-  - 테이블: `posts`, `comments`, `post_likes`, `files`, `boards`, `accounts`, `dashboard_snapshots`, `store_controls`
+  - 테이블: `posts`, `comments`, `post_likes`, `files`, `boards`, `accounts`, `dashboard_snapshots`, `store_controls`, `signup_config`
   - 권한·RLS·삭제 RPC(`delete_post_as`, `delete_comment_as`), 가입/로그인 RPC(`register_account`, `login_account`, `get_account_salt`)
   - 관리자 대시보드·권한 RPC(`get_dashboard_snapshot`, `list_accounts_as_admin`, `set_account_role_as_admin`)
   - 관리자 게시판 관리 RPC(`add_board_as_admin`, `delete_board_as_admin`, `reorder_boards_as_admin`) + 기본 게시판 시드(자유·식자재·리뷰·CS·질문·매출·정산)
   - 관리자 매장 ON·OFF RPC(`get_store_controls_as_admin`, `save_store_controls_as_admin`)
+  - 회원가입 가입코드 검증: `signup_config`(RLS 잠금, 랜덤 솔트 + SHA-256 해시만 저장) + `register_account(p_invite_code)` — 가입코드가 비었거나 해시가 다르면 `invalid_invite_code`로 가입 차단
   - 관리자 계정 시드(`dldydtjq159`, 해시만 저장)
   - Storage 버킷 `boss-talk-files` 생성 시도 + 정책
   - 예시 글 정리 (`author_id = 'seed'` 예시 글이 남아 있으면 삭제 — 빈 게시판으로 시작)
@@ -142,11 +143,17 @@ window.BOSS_TALK_CONFIG = {
 - **관리자 권한 관리**: 최고 관리자로 로그인하면 헤더·내 계정에 `권한 관리` 버튼이 생깁니다.
   - 일반 회원에게 `관리자 부여`, 일반 관리자에게 `권한 회수`, 아직 가입 전 아이디도 `아이디로 관리자 사전 지정`으로 미리 지정할 수 있습니다. 최고 관리자는 본인 권한을 회수할 수 없습니다.
   - Supabase 모드에서는 `list_accounts_as_admin` / `set_account_role_as_admin` RPC로 서버 DB `accounts.role`에 실시간 반영됩니다. (미리보기 모드에서는 이 브라우저의 `localStorage` `bossTalk.adminGrants.v1`에 저장)
+  - **회원 추방(삭제)**: 각 회원 행의 `추방` 버튼 → 확인 후 `delete_account_as_admin(p_token, p_user_id)` RPC 실행. `accounts` 행이 삭제되어 **세션 토큰도 즉시 무효(강제 로그아웃)** 되고 복구할 수 없습니다. 최고 관리자(`dldydtjq159`)와 본인 계정은 추방할 수 없으며, 작성한 글·댓글은 그대로 남습니다(`author_id` 는 외래키가 아님). 미리보기 모드도 동일하게 동작합니다.
   - **배민·쿠팡 정산 대시보드는 관리자 권한이 있는 계정에만 보입니다.** 비로그인·일반 회원에게는 잠금 카드가 표시됩니다.
   - 매출·정산 데이터는 공개 저장소에 저장하지 않습니다. Supabase `dashboard_snapshots` 테이블(RLS 켜고 직접 접근 정책 없음)에만 보관하며, 관리자 로그인 토큰을 검증하는 `get_dashboard_snapshot` RPC를 통과한 경우에만 메모리로 내려받아 렌더합니다. 로그아웃·일반 회원·권한 회수 시 메모리와 화면에서 즉시 지웁니다.
 - **일반 회원**: 회원가입 시에도 같은 방식(랜덤 솔트 + SHA-256 해시)으로만 저장합니다.
   - 미리보기 모드: 가입 계정은 이 브라우저의 `localStorage`에만 저장됩니다.
   - Supabase 모드: `accounts` 테이블에 저장되며, `accounts`는 anon이 직접 조회할 수 없고 `SECURITY DEFINER` RPC로만 접근합니다.
+- **회원가입 가입코드**: 회원가입 시 운영자가 전달한 **가입코드**를 입력해야 가입됩니다.
+  - 가입코드 평문은 공개 저장소(`app.js`, `index.html`, `schema.sql`, `README.md`, 커밋 메시지) 어디에도 남기지 않습니다.
+  - Supabase 모드: `public.signup_config`(RLS 켜고 정책 0개 → anon/authenticated 직접 조회 401)에 **랜덤 솔트 + SHA-256(솔트 + ':' + 코드) 해시**만 저장하고, `register_account` RPC 안에서만 비교합니다. 실제 해시는 관리자 전용 별도 SQL로 운영 DB에만 적재합니다.
+  - 미리보기 모드: `config.js`의 `signupInvite` 해시로 브라우저에서 비교합니다(평문 없음).
+  - 입력칸이 비면 `가입코드를 입력해 주세요`, 서버가 거부하면 `가입코드가 맞지 않아요. 다시 확인해 주세요.`를 표시합니다.
 
 ### ⚠️ 실운영 전 꼭 읽어주세요
 - 이 페이지의 로그인은 서버가 없는 정적 사이트용 **클라이언트 측 해시 방식**입니다. 공개 저장소에 해시가 놓이면 **오프라인 무차별 대입/레인보우 테이블 공격**에 노출될 수 있고, Supabase 모드의 세션 토큰도 브라우저에 저장됩니다.
@@ -190,6 +197,8 @@ window.BOSS_TALK_CONFIG = {
 - [x] 대문 `김경영 요리연구소` (크림슨/골드 명함 스타일)
 - [x] 모바일 360px ~ 데스크톱 1280px 반응형 (중앙 최대 720px 피드)
 - [x] 로그인 / 회원가입 / 로그아웃, 관리자 로그인(해시 검증) — 평문 비밀번호 파일 없음
+- [x] 회원가입 가입코드 필수 검증(서버 DB `signup_config` 랜덤 솔트 + SHA-256 해시, 평문 없음)
+- [x] 모바일 최적화(iPhone 375·390px): 가로 넘침 0 · 입력칸 16px(iOS 자동 확대 방지) · 터치 타깃 확대 · safe-area 여백
 - [x] 글쓰기(파일 첨부 선택), 댓글, 좋아요, 검색, 카테고리 필터, 삭제
 - [x] `원가율 계산` 탭 · 실시간 원가율 계산기(다중 재료 · 원가율 색상 구간 · 결과 글로 올리기)
 - [x] `배민` · `쿠팡` 전용 게시판 탭 분리 + 플랫폼 배지·안내 헤더(민트/청록 · 블루/스카이), 민감 금액 안내
@@ -200,6 +209,7 @@ window.BOSS_TALK_CONFIG = {
 - [x] Supabase 실서버 연결(`config.js`에 Project URL + publishable key)
 - [x] 매출·정산 대시보드 데이터 공개 저장소 제거 → 관리자 토큰 RPC(`get_dashboard_snapshot`)로만 로드·메모리 렌더
 - [x] 관리자 권한 관리 Supabase DB 실시간 반영(`list_accounts_as_admin` / `set_account_role_as_admin`)
+- [x] 관리자 회원 추방·삭제(`delete_account_as_admin` — 강제 로그아웃, 최고 관리자·본인 삭제 불가, 확인 모달)
 - [x] 관리자 게시판 추가·삭제·순서 변경(`boards` + `add_board_as_admin` / `delete_board_as_admin` / `reorder_boards_as_admin`, 고정 탭 삭제 불가, 추가·삭제·↑↓ 순서 즉시 칩·글쓰기 카테고리 반영)
 - [x] `매장 ON·OFF` 탭(관리자 전용) — 매장별 ON/OFF · 전체 24시간 임시중지 · 전체 오픈/마감 · 휴무 메모 · 적용 대기 배지 · 요청 문구 복사(`store_controls` + `get_store_controls_as_admin` / `save_store_controls_as_admin`, 없으면 localStorage 폴백)
 - [x] 사용자 입력은 전부 `textContent`로만 출력 (XSS 방지)

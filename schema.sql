@@ -5,7 +5,7 @@
 --         이 파일 전체를 붙여넣고 [Run] 한 번 누르면 끝!
 --
 -- 구성
---   1) 테이블: posts / comments / post_likes / files / boards / accounts / dashboard_snapshots / store_controls
+--   1) 테이블: posts / comments / post_likes / files / boards / accounts / dashboard_snapshots / store_controls / signup_config
 --   2) 인덱스
 --   3) 권한 (비밀번호 해시·토큰 컬럼은 익명에게 노출하지 않음)
 --   4) RLS 정책 (읽기·작성 허용, 삭제는 토큰 확인 RPC로만)
@@ -141,6 +141,23 @@ create table if not exists public.store_controls (
 );
 revoke all on public.store_controls from anon, authenticated;
 alter table public.store_controls enable row level security;
+
+-- 회원가입 가입코드 설정 (RLS 잠금)
+-- · 한 줄(id = 'latest')에 랜덤 솔트(code_salt) + SHA-256 해시(code_hash)만 저장
+--   (code_hash = encode(sha256(code_salt || ':' || 가입코드), 'hex'))
+-- · 가입코드 평문은 공개 저장소·DB 어디에도 저장하지 않습니다.
+-- · 직접 SELECT/INSERT/UPDATE/DELETE 정책 없음 (RLS 켜고 정책 0개)
+-- · 오직 SECURITY DEFINER RPC register_account(p_invite_code) 안에서만 비교합니다.
+-- · 실제 해시 값은 공개 저장소에 넣지 않고, 운영 DB에만 별도로 적재합니다
+--   (아래 6-3 의 자리표시자 행은 on conflict do nothing 이라 운영 값을 덮어쓰지 않음).
+create table if not exists public.signup_config (
+  id text primary key check (id = 'latest'),
+  code_salt text not null check (char_length(code_salt) >= 16),
+  code_hash text not null check (code_hash ~ '^[0-9a-f]{64}$'),
+  updated_at timestamptz not null default now()
+);
+revoke all on public.signup_config from anon, authenticated;
+alter table public.signup_config enable row level security;
 
 -- ---------------------------------------------------------
 -- 2) 인덱스
@@ -281,12 +298,17 @@ create policy "boards_select_anon"
 -- 5) RPC (SECURITY DEFINER)
 -- ---------------------------------------------------------
 
--- 5-1) 회원가입: 중복 아이디 확인 후 랜덤 토큰 발급
+-- 5-1) 회원가입: 가입코드 해시 확인 + 중복 아이디 확인 후 랜덤 토큰 발급
+--   · 가입코드는 서버 DB(public.signup_config, RLS 잠금)의 랜덤 솔트 + SHA-256 해시와 비교합니다.
+--   · 코드가 비었거나 해시가 다르면 invalid_invite_code 로 계정 생성을 막습니다.
+--   · 시그니처가 바뀌었으므로 예전 4인자 함수가 남아 있지 않게 먼저 지웁니다.
+drop function if exists public.register_account(text, text, text, text);
 create or replace function public.register_account(
   p_user_id text,
   p_nickname text,
   p_salt text,
-  p_password_hash text
+  p_password_hash text,
+  p_invite_code text default ''
 )
 returns jsonb
 language plpgsql
@@ -297,6 +319,9 @@ declare
   v_user_id text := lower(btrim(coalesce(p_user_id, '')));
   v_nickname text := btrim(coalesce(p_nickname, ''));
   v_hash text := lower(coalesce(p_password_hash, ''));
+  v_code text := btrim(coalesce(p_invite_code, ''));
+  v_cfg public.signup_config%rowtype;
+  v_code_hash text;
   v_token text;
 begin
   if v_user_id !~ '^[a-z0-9_]{4,20}$' then
@@ -308,6 +333,17 @@ begin
   if v_hash !~ '^[0-9a-f]{64}$' or char_length(coalesce(p_salt, '')) < 16 then
     return jsonb_build_object('ok', false, 'reason', 'invalid_hash');
   end if;
+
+  -- 가입코드 검증: 서버 DB(RLS 잠금)의 랜덤 솔트 + SHA-256 해시와 비교
+  select * into v_cfg from public.signup_config where id = 'latest' limit 1;
+  if not found or char_length(v_code) = 0 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_invite_code');
+  end if;
+  v_code_hash := encode(sha256(convert_to(v_cfg.code_salt || ':' || v_code, 'UTF8')), 'hex');
+  if v_code_hash <> v_cfg.code_hash then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_invite_code');
+  end if;
+
   -- 관리자 아이디는 누구도 가입할 수 없음
   if v_user_id = 'dldydtjq159' then
     return jsonb_build_object('ok', false, 'reason', 'duplicate');
@@ -548,6 +584,51 @@ begin
 end;
 $$;
 
+-- 5-8-1) 회원 추방(삭제): 관리자 토큰일 때만.
+--   · 최고 관리자(dldydtjq159)와 호출자 본인 계정은 삭제 불가
+--   · accounts 행을 지우면 그 계정의 세션 토큰도 즉시 무효(강제 로그아웃)
+--   · posts/comments 의 author_id 는 accounts 참조 외래키가 아니므로 글·댓글은 유지
+create or replace function public.delete_account_as_admin(
+  p_token text,
+  p_user_id text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_target text := lower(btrim(coalesce(p_user_id, '')));
+  v_deleted int := 0;
+begin
+  select * into v_acc from public.accounts where token = coalesce(p_token, '') limit 1;
+  if not found or v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  if char_length(v_target) = 0 then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  if v_target = 'dldydtjq159' then
+    return jsonb_build_object('ok', false, 'reason', 'cannot_delete_owner');
+  end if;
+
+  if v_target = v_acc.user_id then
+    return jsonb_build_object('ok', false, 'reason', 'cannot_delete_self');
+  end if;
+
+  delete from public.accounts where user_id = v_target;
+  get diagnostics v_deleted = row_count;
+  if v_deleted = 0 then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  return jsonb_build_object('ok', true, 'user_id', v_target);
+end;
+$$;
+
 -- 5-9) 게시판 추가: 관리자 토큰일 때만. 고정 탭 이름·중복·1~12자 벗어나면 거부
 create or replace function public.add_board_as_admin(
   p_token text,
@@ -770,7 +851,7 @@ begin
 end;
 $$;
 
-revoke all on function public.register_account(text, text, text, text) from public;
+revoke all on function public.register_account(text, text, text, text, text) from public;
 revoke all on function public.get_account_salt(text) from public;
 revoke all on function public.login_account(text, text) from public;
 revoke all on function public.delete_post_as(bigint, text) from public;
@@ -778,13 +859,14 @@ revoke all on function public.delete_comment_as(bigint, text) from public;
 revoke all on function public.get_dashboard_snapshot(text) from public;
 revoke all on function public.list_accounts_as_admin(text) from public;
 revoke all on function public.set_account_role_as_admin(text, text, text) from public;
+revoke all on function public.delete_account_as_admin(text, text) from public;
 revoke all on function public.add_board_as_admin(text, text, text, boolean) from public;
 revoke all on function public.delete_board_as_admin(text, text) from public;
 revoke all on function public.reorder_boards_as_admin(text, text[]) from public;
 revoke all on function public.get_store_controls_as_admin(text) from public;
 revoke all on function public.save_store_controls_as_admin(text, jsonb) from public;
 
-grant execute on function public.register_account(text, text, text, text) to anon, authenticated;
+grant execute on function public.register_account(text, text, text, text, text) to anon, authenticated;
 grant execute on function public.get_account_salt(text) to anon, authenticated;
 grant execute on function public.login_account(text, text) to anon, authenticated;
 grant execute on function public.delete_post_as(bigint, text) to anon, authenticated;
@@ -792,6 +874,7 @@ grant execute on function public.delete_comment_as(bigint, text) to anon, authen
 grant execute on function public.get_dashboard_snapshot(text) to anon, authenticated;
 grant execute on function public.list_accounts_as_admin(text) to anon, authenticated;
 grant execute on function public.set_account_role_as_admin(text, text, text) to anon, authenticated;
+grant execute on function public.delete_account_as_admin(text, text) to anon, authenticated;
 grant execute on function public.add_board_as_admin(text, text, text, boolean) to anon, authenticated;
 grant execute on function public.delete_board_as_admin(text, text) to anon, authenticated;
 grant execute on function public.reorder_boards_as_admin(text, text[]) to anon, authenticated;
@@ -827,6 +910,20 @@ insert into public.boards (name, description, sort_order, writable) values
   ('질문', '궁금한 점 질문', 40, true),
   ('매출·정산', '매출·정산 이야기 (읽기 전용)', 50, false)
 on conflict (name) do nothing;
+
+-- ---------------------------------------------------------
+-- 6-3) 가입코드 설정 행 자리표시자 (평문·실제 해시 없음)
+--    · 실제 가입코드의 랜덤 솔트 + SHA-256 해시는 공개 저장소에 넣지 않으며,
+--      관리자 전용 별도 SQL(로컬 전달 파일)로 운영 DB에 한 번만 적재합니다.
+--    · on conflict do nothing 이므로 이미 적재된 운영 값을 덮어쓰지 않습니다.
+-- ---------------------------------------------------------
+insert into public.signup_config (id, code_salt, code_hash)
+values (
+  'latest',
+  '00000000000000000000000000000000',
+  '0000000000000000000000000000000000000000000000000000000000000000'
+)
+on conflict (id) do nothing;
 
 -- ---------------------------------------------------------
 -- 7) Storage 버킷 'boss-talk-files' 안내

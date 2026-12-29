@@ -36,6 +36,14 @@
   const ADMIN_SALT = String(ADMIN_CFG.salt || '');
   const ADMIN_NICKNAME = String(ADMIN_CFG.nickname || '관리자');
 
+  // 가입코드 (평문 없음 · 랜덤 솔트 + SHA-256 해시 비교)
+  //  · Supabase 모드: 서버 DB(public.signup_config)에서 검증 (register_account RPC)
+  //  · 미리보기 모드: config.js 의 signupInvite 해시로 브라우저에서 검증
+  const INVITE_CFG = CFG.signupInvite || {};
+  const INVITE_SALT = String(INVITE_CFG.salt || '');
+  const INVITE_CODE_HASH = String(INVITE_CFG.codeHash || '').toLowerCase();
+  const INVITE_CODE_ERROR = '가입코드가 맞지 않아요. 다시 확인해 주세요.';
+
   const UPLOAD_CFG = CFG.upload || {};
   const STORAGE_BUCKET = String(UPLOAD_CFG.bucket || 'boss-talk-files');
 
@@ -950,6 +958,13 @@
 
     async registerAccount(input) {
       if (input.userId === ADMIN_ID) return { ok: false, reason: 'duplicate' };
+      // 가입코드 확인 (미리보기 모드: 설정된 솔트 + SHA-256 해시와 비교, 평문 없음)
+      const inviteCode = String(input.inviteCode || '').trim();
+      if (!inviteCode || !INVITE_SALT || !INVITE_CODE_HASH) {
+        return { ok: false, reason: 'invalid_invite_code' };
+      }
+      const codeHash = await sha256Hex(`${INVITE_SALT}:${inviteCode}`);
+      if (codeHash !== INVITE_CODE_HASH) return { ok: false, reason: 'invalid_invite_code' };
       const list = previewAccounts.read();
       if (list.some((a) => a.userId === input.userId)) return { ok: false, reason: 'duplicate' };
       const token = `local-${randomSaltHex().slice(0, 24)}`;
@@ -971,6 +986,26 @@
         ok: true,
         session: { userId: input.userId, nickname: input.nickname, role: 'member', token }
       };
+    },
+
+    async deleteAccountAsAdmin(session, targetUserId) {
+      if (!session || session.role !== 'admin') return { ok: false, reason: 'forbidden' };
+      const id = normalizeUserId(targetUserId);
+      if (!id) return { ok: false, reason: 'not_found' };
+      if (isOwnerId(id)) return { ok: false, reason: 'cannot_delete_owner' };
+      if (id === normalizeUserId(session.userId)) return { ok: false, reason: 'cannot_delete_self' };
+      const list = previewAccounts.read();
+      const idx = list.findIndex((a) => a.userId === id);
+      if (idx < 0) return { ok: false, reason: 'not_found' };
+      list.splice(idx, 1);
+      try {
+        previewAccounts.write(list);
+      } catch (e) {
+        return { ok: false, reason: 'storage' };
+      }
+      const grants = readAdminGrants();
+      if (grants.includes(id)) writeAdminGrants(grants.filter((x) => x !== id));
+      return { ok: true, user_id: id };
     },
 
     /* ----- 관리자 대시보드(미리보기 모드에서는 서버 DB 없음) ----- */
@@ -1298,7 +1333,8 @@
           p_user_id: input.userId,
           p_nickname: input.nickname,
           p_salt: input.salt,
-          p_password_hash: input.passwordHash
+          p_password_hash: input.passwordHash,
+          p_invite_code: String(input.inviteCode || '').trim()
         }
       });
       return normalizeRpcSession(data);
@@ -1331,6 +1367,16 @@
         method: 'POST',
         prefer: 'return=representation',
         body: { p_token: token, p_target_user_id: targetUserId, p_role: role }
+      });
+      return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
+    },
+
+    async deleteAccountAsAdmin(token, targetUserId) {
+      if (!token) return { ok: false, reason: 'forbidden' };
+      const data = await sbRequest('/rest/v1/rpc/delete_account_as_admin', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: { p_token: token, p_user_id: targetUserId }
       });
       return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
     },
@@ -1545,7 +1591,7 @@
     const expiredNotice = $('authExpiredNotice');
     if (expiredNotice) expiredNotice.hidden = true;
     clearSignupErrors();
-    ['loginId', 'loginPassword', 'signupId', 'signupNickname', 'signupPassword', 'signupPasswordConfirm']
+    ['loginId', 'loginPassword', 'signupId', 'signupNickname', 'signupInviteCode', 'signupPassword', 'signupPasswordConfirm']
       .forEach((id) => $(id).classList.remove('invalid'));
     setAuthMode(state.authMode, true);
     openOverlay($('authOverlay'));
@@ -1593,9 +1639,9 @@
   }
 
   function clearSignupErrors() {
-    ['signupIdError', 'signupNicknameError', 'signupPasswordError', 'signupError']
+    ['signupIdError', 'signupNicknameError', 'signupInviteCodeError', 'signupPasswordError', 'signupError']
       .forEach((id) => { const el = $(id); if (el) el.textContent = ''; });
-    ['signupId', 'signupNickname', 'signupPassword', 'signupPasswordConfirm']
+    ['signupId', 'signupNickname', 'signupInviteCode', 'signupPassword', 'signupPasswordConfirm']
       .forEach((id) => $(id).classList.remove('invalid'));
   }
 
@@ -1649,6 +1695,7 @@
     clearSignupErrors();
     const userId = normalizeUserId($('signupId').value);
     const nickname = $('signupNickname').value.trim();
+    const inviteCode = $('signupInviteCode').value.trim();
     const password = $('signupPassword').value;
     const passwordConfirm = $('signupPasswordConfirm').value;
 
@@ -1668,6 +1715,9 @@
     }
     if (nickname.length < 2 || nickname.length > 12) {
       fail('signupNickname', 'signupNicknameError', '닉네임은 2~12자로 입력해 주세요.');
+    }
+    if (!inviteCode) {
+      fail('signupInviteCode', 'signupInviteCodeError', '가입코드를 입력해 주세요.');
     }
     if (password.length < 6) {
       fail('signupPassword', 'signupPasswordError', '비밀번호는 6자 이상으로 정해 주세요.');
@@ -1691,9 +1741,13 @@
     try {
       const salt = randomSaltHex();
       const passwordHash = await sha256Hex(`${salt}:${password}`);
-      const res = await api.registerAccount({ userId, nickname, salt, passwordHash });
+      const res = await api.registerAccount({ userId, nickname, salt, passwordHash, inviteCode });
       if (!res || !res.ok) {
-        if (res && res.reason === 'duplicate') {
+        if (res && res.reason === 'invalid_invite_code') {
+          fail('signupInviteCode', 'signupInviteCodeError', INVITE_CODE_ERROR);
+          $('signupInviteCode').focus();
+          $('signupInviteCode').select();
+        } else if (res && res.reason === 'duplicate') {
           fail('signupId', 'signupIdError', '이미 사용 중인 아이디예요.');
           $('signupId').focus();
         } else if (res && res.reason === 'storage') {
@@ -1872,16 +1926,32 @@
     info.append(span('role-row-date', dateText));
 
     const actionBox = div('role-row-action');
+    const selfId = state.session ? normalizeUserId(state.session.userId) : '';
+    const canKick = Boolean(row.registered) && row.level !== 'owner' && normalizeUserId(row.userId) !== selfId;
     if (row.level === 'owner') {
       actionBox.append(span('role-self-note', '본인 권한은 회수 불가'));
     } else {
+      const btnGroup = div('role-row-buttons');
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'btn btn-sm ' + (row.level === 'admin' ? 'btn-role-revoke' : 'btn-role-grant');
       btn.textContent = row.level === 'admin' ? '권한 회수' : '관리자 주기';
       btn.dataset.roleAction = row.level === 'admin' ? 'revoke' : 'grant';
       btn.dataset.userId = row.userId;
-      actionBox.append(btn);
+      btnGroup.append(btn);
+      if (canKick) {
+        const kick = document.createElement('button');
+        kick.type = 'button';
+        kick.className = 'btn btn-sm btn-danger-outline';
+        kick.textContent = '추방';
+        kick.title = '회원 추방(삭제)';
+        kick.setAttribute('aria-label', `${row.nickname || row.userId} 회원 추방`);
+        kick.dataset.roleAction = 'kick';
+        kick.dataset.userId = row.userId;
+        kick.dataset.nickname = row.nickname || '';
+        btnGroup.append(kick);
+      }
+      actionBox.append(btnGroup);
     }
     li.append(info, actionBox);
     return li;
@@ -2040,6 +2110,74 @@
     updateDashAccess();
     toast(`${id} 계정의 관리자 권한을 회수했어요`);
     return { ok: true };
+  }
+
+  function accountKickFailureMessage(reason) {
+    if (reason === 'cannot_delete_owner') return '최고 관리자는 삭제·추방할 수 없어요.';
+    if (reason === 'cannot_delete_self') return '본인 계정은 삭제·추방할 수 없어요.';
+    if (reason === 'not_found') return '이미 없는 회원이에요.';
+    if (reason === 'forbidden') return '관리자 권한이 있는 계정만 회원을 추방할 수 있어요.';
+    if (reason === 'storage') return '브라우저 저장 공간이 부족해 회원을 추방하지 못했어요.';
+    if (reason === 'db_setup') return '서버 DB 초기화가 아직 완료되지 않았어요. Supabase SQL Editor에서 schema.sql을 실행해 주세요.';
+    return '회원을 추방하지 못했어요. 잠시 후 다시 시도해 주세요.';
+  }
+
+  async function kickAccountAction(userId, nickname) {
+    const id = normalizeUserId(userId);
+    const s = state.session;
+    if (!s || !isAdminUser()) {
+      toast('관리자 권한이 있는 계정만 회원을 추방할 수 있어요', 'error');
+      return { ok: false, reason: 'forbidden' };
+    }
+    if (isOwnerId(id)) {
+      toast(accountKickFailureMessage('cannot_delete_owner'), 'error');
+      return { ok: false, reason: 'cannot_delete_owner' };
+    }
+    if (normalizeUserId(s.userId) === id) {
+      toast(accountKickFailureMessage('cannot_delete_self'), 'error');
+      return { ok: false, reason: 'cannot_delete_self' };
+    }
+    try {
+      const res = PREVIEW_MODE
+        ? await api.deleteAccountAsAdmin(s, id)
+        : await api.deleteAccountAsAdmin(s.token, id);
+      if (!res || !res.ok) {
+        const reason = (res && res.reason) || 'unknown';
+        toast(accountKickFailureMessage(reason), 'error');
+        if (reason === 'not_found') {
+          if (PREVIEW_MODE) renderRoleList();
+          else await loadAccountsFromServer();
+        }
+        return { ok: false, reason };
+      }
+      if (PREVIEW_MODE) renderRoleList();
+      else await loadAccountsFromServer();
+      const label = nickname && nickname !== id ? `${nickname} (@${id})` : `@${id}`;
+      toast(`${label} 회원을 추방했어요`);
+      return { ok: true };
+    } catch (err) {
+      console.warn('[사장님 톡] 회원을 추방하지 못했어요', err);
+      const reason = isSchemaMissingError(err) ? 'db_setup' : 'network';
+      toast(accountKickFailureMessage(reason), 'error');
+      return { ok: false, reason };
+    }
+  }
+
+  function requestKickAccount(userId, nickname) {
+    if (!isAdminUser()) {
+      toast('관리자 권한이 있는 계정만 회원을 추방할 수 있어요', 'error');
+      return;
+    }
+    const id = normalizeUserId(userId);
+    if (!id || isOwnerId(id)) return;
+    if (state.session && normalizeUserId(state.session.userId) === id) return;
+    const label = nickname && nickname !== id ? `${nickname} (@${id})` : `@${id}`;
+    openConfirm({
+      title: `${label} 회원을 추방(삭제)할까요?`,
+      desc: '즉시 로그아웃되고 복구할 수 없어요. 작성한 글·댓글은 그대로 남아 있어요.',
+      okText: '추방하기',
+      onOk: () => kickAccountAction(id, nickname)
+    });
   }
 
   function openRoleModal() {
@@ -4344,6 +4482,11 @@
     ['signupId', 'signupNickname', 'signupPassword', 'signupPasswordConfirm'].forEach((id) => {
       $(id).addEventListener('input', () => { $(id).classList.remove('invalid'); });
     });
+    $('signupInviteCode').addEventListener('input', () => {
+      $('signupInviteCode').classList.remove('invalid');
+      $('signupInviteCodeError').textContent = '';
+      $('signupError').textContent = '';
+    });
     $('accountClose').addEventListener('click', () => closeOverlay($('accountOverlay')));
     $('accountLogout').addEventListener('click', logout);
 
@@ -4387,6 +4530,8 @@
         } else if (btn.dataset.roleAction === 'revoke') {
           const res = await revokeAdminRole(userId);
           if (!res.ok) toast(roleFailureMessage(res.reason), 'error');
+        } else if (btn.dataset.roleAction === 'kick') {
+          requestKickAccount(userId, btn.dataset.nickname || '');
         }
       } finally {
         btn.disabled = false;

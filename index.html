@@ -408,6 +408,11 @@
         <input id="signupNickname" class="input" type="text" maxlength="12" autocomplete="nickname" placeholder="예: 오늘도영업중 (2~12자)">
         <span class="field-error" id="signupNicknameError" role="alert"></span>
       </div>
+      <div class="field">
+        <label class="label" for="signupInviteCode">가입코드</label>
+        <input id="signupInviteCode" class="input" type="password" inputmode="numeric" maxlength="20" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="전달받은 가입코드 입력">
+        <span class="field-error" id="signupInviteCodeError" role="alert"></span>
+      </div>
       <div class="field-row">
         <div class="field">
           <label class="label" for="signupPassword">비밀번호</label>
@@ -422,7 +427,7 @@
       <p class="field-error form-error" id="signupError" role="alert"></p>
       <button class="btn btn-primary btn-block" id="signupSubmit" type="submit">가입하고 시작하기</button>
       <p class="auth-hint">이미 계정이 있나요? <button type="button" class="link-btn" id="goLogin">로그인</button></p>
-      <p class="form-hint">비밀번호는 랜덤 솔트를 더해 SHA-256 해시로만 저장되며, 원래 비밀번호는 어디에도 남지 않아요.</p>
+      <p class="form-hint">가입코드가 맞아야 가입할 수 있어요. 비밀번호는 랜덤 솔트를 더해 SHA-256 해시로만 저장되며, 원래 비밀번호는 어디에도 남지 않아요.</p>
     </form>
   </div>
 </div>
