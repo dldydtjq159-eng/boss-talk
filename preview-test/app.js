@@ -1,0 +1,4500 @@
+/* =========================================================
+   김경영 요리연구소 · 사장님 톡 — app.js
+   · Supabase 키가 비어 있으면 localStorage '미리보기 모드'
+   · 키가 있으면 Supabase REST API(/rest/v1/...) + Storage 사용
+   · 모든 사용자 입력은 textContent 로만 화면에 표시 (XSS 방지)
+   · 비밀번호는 랜덤 솔트 + SHA-256 해시로만 저장 (평문 저장/전송 없음)
+   ========================================================= */
+(() => {
+  'use strict';
+
+  /* ===================== 오류 수집(디버그용) ===================== */
+  const runtimeErrors = [];
+  window.addEventListener('error', (event) => {
+    runtimeErrors.push(String((event && (event.message || event.error)) || 'script error'));
+  });
+  window.addEventListener('unhandledrejection', (event) => {
+    runtimeErrors.push(String((event && event.reason) || 'unhandled rejection'));
+  });
+
+  /* ===================== 설정 / 상수 ===================== */
+  const CFG = Object.assign(
+    { SUPABASE_URL: '', SUPABASE_ANON_KEY: '', DEMO_MODE_WHEN_EMPTY: true },
+    window.BOSS_TALK_CONFIG || {}
+  );
+  const SUPABASE_URL = String(CFG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const SUPABASE_KEY = String(CFG.SUPABASE_ANON_KEY || '').trim();
+  const HAS_KEYS =
+    /^https?:\/\//.test(SUPABASE_URL) &&
+    SUPABASE_KEY.length > 20 &&
+    !/YOUR_|여기에|example/i.test(SUPABASE_URL + SUPABASE_KEY);
+  const PREVIEW_MODE = !HAS_KEYS;
+
+  const ADMIN_CFG = CFG.adminAccount || {};
+  const ADMIN_ID = String(ADMIN_CFG.id || 'dldydtjq159').trim().toLowerCase();
+  const ADMIN_PASSWORD_HASH = String(ADMIN_CFG.passwordHash || '').toLowerCase();
+  const ADMIN_SALT = String(ADMIN_CFG.salt || '');
+  const ADMIN_NICKNAME = String(ADMIN_CFG.nickname || '관리자');
+
+  const UPLOAD_CFG = CFG.upload || {};
+  const STORAGE_BUCKET = String(UPLOAD_CFG.bucket || 'boss-talk-files');
+
+  const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
+
+  /* ===================== 게시판(카테고리) =====================
+     · 고정 시스템 탭: 전체 / 원가율 계산 / 매장 ON·OFF / 배민 / 쿠팡 / 자료실 (삭제 불가)
+     · 일반 게시판: public.boards (미리보기 모드에서는 localStorage)에서 읽고
+       관리자 '게시판 관리' 모달에서 추가·삭제합니다.
+     · boards 테이블이 아직 없으면(PGRST205) 기본 게시판으로 안전 폴백 */
+  const FIXED_TABS = ['전체', '원가율 계산', '매장 ON·OFF', '배민', '쿠팡', '자료실'];
+  const FIXED_TAB_DESC = {
+    '전체': '모든 게시판 글 모아보기',
+    '원가율 계산': '원가율 계산기 · 계산 결과 글',
+    '매장 ON·OFF': '매장 영업 ON/OFF · 24시간 임시중지 (관리자)',
+    '배민': '배민 정산·매출·리뷰 전용 탭',
+    '쿠팡': '쿠팡이츠 정산·매출·리뷰 전용 탭',
+    '자료실': '파일 자료 모음'
+  };
+  // boards 에 넣을 수 없는 이름 (고정 탭 + 예전 통합 카테고리)
+  const LOCKED_BOARD_NAMES = FIXED_TABS.concat(['배민·쿠팡']);
+  // 배민·쿠팡은 전용 대시보드 탭, 매장 ON·OFF 는 관리 전용 탭이라 글쓰기를 막습니다
+  const FIXED_READONLY_TABS = ['배민', '쿠팡', '매장 ON·OFF'];
+  const DEFAULT_BOARDS = [
+    { name: '자유', description: '일상·운영 이야기', sort_order: 10, writable: true },
+    { name: '식자재', description: '재료·시세·구매처', sort_order: 20, writable: true },
+    { name: '리뷰·CS', description: '리뷰·고객 응대', sort_order: 30, writable: true },
+    { name: '질문', description: '궁금한 점 질문', sort_order: 40, writable: true },
+    { name: '매출·정산', description: '매출·정산 이야기 (읽기 전용)', sort_order: 50, writable: false }
+  ];
+  const CATEGORY_CLASS = {
+    '배민': 'cat-baemin',
+    '쿠팡': 'cat-coupang',
+    '자유': 'cat-free',
+    '매출·정산': 'cat-money',
+    '식자재': 'cat-ingredient',
+    '리뷰·CS': 'cat-review',
+    '질문': 'cat-question',
+    '원가율 계산': 'cat-cost'
+  };
+  // 예전 통합 카테고리('배민·쿠팡') 글은 지우지 않고 배민 게시판으로 이어서 보여줍니다.
+  const LEGACY_CATEGORY_MAP = { '배민·쿠팡': '배민' };
+  function normalizeCategory(category) {
+    return LEGACY_CATEGORY_MAP[category] || category;
+  }
+
+  function charLength(text) {
+    return Array.from(String(text || '')).length;
+  }
+
+  function cloneDefaultBoards() {
+    return DEFAULT_BOARDS.map((b) => Object.assign({}, b));
+  }
+
+  function sortBoards(list) {
+    return (Array.isArray(list) ? list : [])
+      .filter((b) => b && b.name)
+      .map((b) => ({
+        name: String(b.name),
+        description: String(b.description || ''),
+        sort_order: Number(b.sort_order) || 100,
+        writable: b.writable !== false,
+        created_at: b.created_at || null
+      }))
+      .sort((a, b) => (a.sort_order - b.sort_order) || a.name.localeCompare(b.name, 'ko'));
+  }
+
+  function boardByName(name) {
+    return state.boards.find((b) => b.name === name) || null;
+  }
+
+  // 상단 탭 전체 목록: 고정 탭 + 일반 게시판(sort_order 순)
+  function allCategories() {
+    const names = state.boards.map((b) => b.name).filter((n) => !FIXED_TABS.includes(n));
+    return FIXED_TABS.concat(names);
+  }
+
+  // 글쓰기에서 고를 수 있는 카테고리: '원가율 계산' + 글쓰기 허용 게시판
+  function writeCategories() {
+    const writable = state.boards
+      .filter((b) => b.writable && !FIXED_TABS.includes(b.name))
+      .map((b) => b.name);
+    return ['원가율 계산'].concat(writable);
+  }
+
+  function isWriteBlocked(category) {
+    if (!category || category === '전체' || category === '자료실') return false;
+    if (category === '원가율 계산') return false;
+    if (FIXED_READONLY_TABS.includes(category)) return true;
+    const board = boardByName(category);
+    if (board) return !board.writable;
+    return category === '매출·정산';
+  }
+
+  function defaultWriteCategory() {
+    const list = writeCategories();
+    if (list.includes('자유')) return '자유';
+    return list[0] || '원가율 계산';
+  }
+
+  function ensureValidCategory() {
+    if (!allCategories().includes(state.category)) state.category = '전체';
+  }
+
+  const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp']);
+  const SHEET_EXTS = new Set(['xls', 'xlsx', 'csv']);
+  const DOC_EXTS = new Set(['pdf', 'doc', 'docx', 'hwp', 'hwpx', 'txt', 'ppt', 'pptx']);
+  const ALLOWED_EXTS = new Set([...IMAGE_EXTS, ...SHEET_EXTS, ...DOC_EXTS, 'zip']);
+  const ALLOWED_LABEL = 'jpg·png·pdf·hwp·xlsx·zip 등';
+
+  const LS = {
+    data: 'bossTalk.preview.v3',
+    legacyData: 'bossTalk.preview.v2',
+    accounts: 'bossTalk.accounts.v1',
+    session: 'bossTalk.session.v1',
+    clientId: 'bossTalk.clientId',
+    theme: 'bossTalk.theme',
+    adminGrants: 'bossTalk.adminGrants.v1'
+  };
+
+  /* ===================== DOM 헬퍼 ===================== */
+  const $ = (id) => document.getElementById(id);
+
+  function div(className, text) {
+    const node = document.createElement('div');
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+
+  function span(className, text) {
+    const node = document.createElement('span');
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+
+  /* ===================== 정적 아이콘 (상수 마크업) ===================== */
+  const ICONS = {
+    heart:
+      '<svg class="ic heart-ic" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.6l-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8z"/></svg>',
+    comment:
+      '<svg class="ic" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8v.5z"/></svg>',
+    moon:
+      '<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>',
+    sun:
+      '<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
+    x:
+      '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
+  };
+
+  function iconEl(name) {
+    const holder = document.createElement('span');
+    holder.innerHTML = ICONS[name]; // 정적 상수만 사용
+    return holder.firstElementChild;
+  }
+
+  /* ===================== 유틸 ===================== */
+  function normalizeUserId(value) {
+    return String(value || '').trim().toLowerCase();
+  }
+
+  /* ===================== 관리자 권한(role) =====================
+     · 최고 관리자(owner) = ADMIN_ID (항상 관리자, 자기 권한 회수 불가)
+     · 관리자 권한 부여 목록은 localStorage 'bossTalk.adminGrants.v1' 에 저장
+       (미리보기 모드에서는 가입 계정의 role 값도 함께 맞춤)
+     · Supabase 모드에서는 같은 역할을 accounts.role 컬럼이 담당함       */
+  function isOwnerId(userId) {
+    return normalizeUserId(userId) === ADMIN_ID;
+  }
+
+  function readAdminGrants() {
+    try {
+      const raw = localStorage.getItem(LS.adminGrants);
+      const parsed = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(parsed)) return [];
+      return Array.from(new Set(parsed.map(normalizeUserId).filter((id) => id && id !== ADMIN_ID)));
+    } catch (e) { return []; }
+  }
+
+  function writeAdminGrants(list) {
+    const clean = Array.from(new Set(
+      (list || []).map(normalizeUserId).filter((id) => id && id !== ADMIN_ID)
+    ));
+    try { localStorage.setItem(LS.adminGrants, JSON.stringify(clean)); } catch (e) { /* 무시 */ }
+    return clean;
+  }
+
+  function isAdminUser(session) {
+    const s = session === undefined ? state.session : session;
+    if (!s || !s.userId) return false;
+    if (isOwnerId(s.userId)) return true;
+    if (s.role === 'admin') return true;
+    if (!PREVIEW_MODE) return false; // Supabase 모드에서는 서버 DB accounts.role 기준
+    return readAdminGrants().includes(normalizeUserId(s.userId));
+  }
+
+  function maxFileMB() {
+    return PREVIEW_MODE ? (Number(UPLOAD_CFG.previewMaxMB) || 2) : (Number(UPLOAD_CFG.supabaseMaxMB) || 10);
+  }
+  function maxFileBytes() {
+    return maxFileMB() * 1024 * 1024;
+  }
+
+  function formatBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n}B`;
+    if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))}KB`;
+    return `${(n / (1024 * 1024)).toFixed(1)}MB`;
+  }
+
+  function fileExt(name) {
+    const m = /\.([A-Za-z0-9]+)$/.exec(String(name || ''));
+    return m ? m[1].toLowerCase() : '';
+  }
+
+  function isImageFile(file) {
+    if (!file) return false;
+    return String(file.mime_type || '').toLowerCase().startsWith('image/') || IMAGE_EXTS.has(fileExt(file.file_name));
+  }
+
+  function guessMime(name) {
+    const ext = fileExt(name);
+    if (IMAGE_EXTS.has(ext)) {
+      if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+      return `image/${ext}`;
+    }
+    if (ext === 'pdf') return 'application/pdf';
+    if (ext === 'txt') return 'text/plain';
+    if (ext === 'csv') return 'text/csv';
+    if (ext === 'zip') return 'application/zip';
+    return 'application/octet-stream';
+  }
+
+  function validatePickedFile(file) {
+    if (!file) return '파일을 선택해 주세요.';
+    const ext = fileExt(file.name);
+    if (!ext || !ALLOWED_EXTS.has(ext)) {
+      return `지원하지 않는 파일 형식이에요. (${ALLOWED_LABEL})`;
+    }
+    if (file.size <= 0) return '빈 파일은 올릴 수 없어요.';
+    if (file.size > maxFileBytes()) {
+      return `파일이 너무 커요. 최대 ${maxFileMB()}MB까지 올릴 수 있어요.`;
+    }
+    return '';
+  }
+
+  function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('파일을 읽지 못했어요.'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function utf8ToBase64(text) {
+    const bytes = new TextEncoder().encode(text);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+
+  function dataUrlToBlobUrl(dataUrl) {
+    const parts = String(dataUrl || '').split(',');
+    const m = /data:([^;]+);base64/.exec(parts[0] || '');
+    const mime = m ? m[1] : 'application/octet-stream';
+    const bin = atob(parts[1] || '');
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return URL.createObjectURL(new Blob([bytes], { type: mime }));
+  }
+
+  const blobUrlCache = new Map();
+
+  function resolveFileHref(file) {
+    if (!file) return '';
+    const raw = file.url || file.data_url || '';
+    if (!raw) return '';
+    if (!raw.startsWith('data:')) return raw;
+    if (blobUrlCache.has(file.id)) return blobUrlCache.get(file.id);
+    try {
+      const url = dataUrlToBlobUrl(raw);
+      blobUrlCache.set(file.id, url);
+      return url;
+    } catch (e) {
+      return raw;
+    }
+  }
+
+  function extBadge(ext) {
+    const node = document.createElement('span');
+    const e = String(ext || '').toLowerCase();
+    let cls = '';
+    if (IMAGE_EXTS.has(e)) cls = ' ext-img';
+    else if (SHEET_EXTS.has(e)) cls = ' ext-sheet';
+    else if (DOC_EXTS.has(e)) cls = ' ext-doc';
+    node.className = 'file-ext' + cls;
+    node.textContent = (e || 'file').toUpperCase().slice(0, 5);
+    return node;
+  }
+
+  function formatRelative(iso) {
+    const date = new Date(iso);
+    const diff = Date.now() - date.getTime();
+    if (Number.isNaN(diff)) return '';
+    if (diff < 0 || diff < 60 * 1000) return '방금 전';
+    const min = Math.floor(diff / 60000);
+    if (min < 60) return `${min}분 전`;
+    const hours = Math.floor(min / 60);
+    if (hours < 24) return `${hours}시간 전`;
+    const days = Math.floor(hours / 24);
+    if (days === 1) return '어제';
+    if (days < 7) return `${days}일 전`;
+    const now = new Date();
+    if (date.getFullYear() === now.getFullYear()) return `${date.getMonth() + 1}월 ${date.getDate()}일`;
+    return `${date.getFullYear()}. ${date.getMonth() + 1}. ${date.getDate()}.`;
+  }
+
+  function formatFullDate(iso) {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const h24 = d.getHours();
+    const ampm = h24 < 12 ? '오전' : '오후';
+    const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    return `${d.getFullYear()}년 ${d.getMonth() + 1}월 ${d.getDate()}일 ${ampm} ${h12}:${mm}`;
+  }
+
+  function timeEl(iso) {
+    const t = document.createElement('time');
+    t.className = 'time';
+    t.dateTime = iso;
+    t.title = formatFullDate(iso);
+    t.textContent = formatRelative(iso);
+    return t;
+  }
+
+  const AVATAR_COLORS = ['#D9455F', '#DF7A3F', '#B8862B', '#4E8F5B', '#3D8A8A', '#4F72C7', '#7A62D1', '#B0528C'];
+
+  function avatarColor(name) {
+    const text = String(name || '?');
+    let hash = 0;
+    for (let i = 0; i < text.length; i++) hash = (hash * 31 + text.charCodeAt(i)) >>> 0;
+    return AVATAR_COLORS[hash % AVATAR_COLORS.length];
+  }
+
+  function avatarEl(name, size) {
+    const s = size || 24;
+    const node = document.createElement('span');
+    node.className = 'avatar';
+    node.style.width = `${s}px`;
+    node.style.height = `${s}px`;
+    node.style.fontSize = `${Math.max(10, Math.round(s * 0.44))}px`;
+    node.style.background = avatarColor(name);
+    node.setAttribute('aria-hidden', 'true');
+    node.textContent = String(name || '?').trim().charAt(0) || '?';
+    return node;
+  }
+
+  function catBadge(category) {
+    const node = document.createElement('span');
+    node.className = `cat-badge ${CATEGORY_CLASS[category] || 'cat-free'}`;
+    node.textContent = category;
+    return node;
+  }
+
+  function toast(message, variant) {
+    const region = $('toastRegion');
+    const node = document.createElement('div');
+    node.className = 'toast' + (variant === 'error' ? ' error' : '');
+    node.textContent = message;
+    region.append(node);
+    while (region.children.length > 3) region.firstElementChild.remove();
+    setTimeout(() => {
+      node.classList.add('out');
+      setTimeout(() => node.remove(), 240);
+    }, 2400);
+  }
+
+  function getClientId() {
+    try {
+      let id = localStorage.getItem(LS.clientId);
+      if (id && id.length >= 8) return id;
+      const rand = (window.crypto && typeof window.crypto.randomUUID === 'function')
+        ? window.crypto.randomUUID()
+        : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}-${Math.random().toString(36).slice(2, 12)}`;
+      id = `bt-${rand}`;
+      localStorage.setItem(LS.clientId, id);
+      return id;
+    } catch (e) {
+      return `bt-temp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+    }
+  }
+
+  /* ===================== SHA-256 (SubtleCrypto + 순수 JS 폴백) ===================== */
+  async function sha256Hex(text) {
+    const value = String(text);
+    try {
+      if (window.crypto && window.crypto.subtle && window.isSecureContext) {
+        const bytes = new TextEncoder().encode(value);
+        const digest = await window.crypto.subtle.digest('SHA-256', bytes);
+        return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+      }
+    } catch (e) { /* 폴백 사용 */ }
+    return sha256Fallback(value);
+  }
+
+  // 순수 JS SHA-256 폴백 (crypto.subtle 을 못 쓰는 환경: file:// 등)
+  function sha256Fallback(input) {
+    function rightRotate(value, amount) {
+      return (value >>> amount) | (value << (32 - amount));
+    }
+    const mathPow = Math.pow;
+    const maxWord = mathPow(2, 32);
+    let result = '';
+    const words = [];
+    let ascii = unescape(encodeURIComponent(String(input)));
+    const asciiBitLength = ascii.length * 8;
+
+    let hash = (sha256Fallback.h = sha256Fallback.h || []);
+    const k = (sha256Fallback.k = sha256Fallback.k || []);
+    let primeCounter = k.length;
+    const isComposite = {};
+
+    for (let candidate = 2; primeCounter < 64; candidate++) {
+      if (!isComposite[candidate]) {
+        for (let i = 0; i < 313; i += candidate) isComposite[i] = candidate;
+        hash[primeCounter] = (mathPow(candidate, 0.5) * maxWord) | 0;
+        k[primeCounter++] = (mathPow(candidate, 1 / 3) * maxWord) | 0;
+      }
+    }
+
+    ascii += '\x80';
+    while ((ascii.length % 64) - 56) ascii += '\x00';
+    for (let i = 0; i < ascii.length; i++) {
+      const j = ascii.charCodeAt(i);
+      if (j >> 8) return '';
+      words[i >> 2] |= j << (((3 - i) % 4) * 8);
+    }
+    words[words.length] = (asciiBitLength / maxWord) | 0;
+    words[words.length] = asciiBitLength;
+
+    for (let j = 0; j < words.length;) {
+      const w = words.slice(j, (j += 16));
+      const oldHash = hash;
+      hash = hash.slice(0, 8);
+
+      for (let i = 0; i < 64; i++) {
+        const w15 = w[i - 15];
+        const w2 = w[i - 2];
+        const a = hash[0];
+        const e = hash[4];
+        const temp1 = hash[7]
+          + (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25))
+          + ((e & hash[3]) ^ ((~e) & hash[5]))
+          + k[i]
+          + (w[i] = (i < 16) ? w[i] : (
+            w[i - 16]
+            + (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3))
+            + w[i - 7]
+            + (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))
+          ) | 0);
+        const temp2 = (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22))
+          + ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
+
+        hash = [(temp1 + temp2) | 0].concat(hash);
+        hash[4] = (hash[4] + temp1) | 0;
+      }
+
+      for (let i = 0; i < 8; i++) {
+        hash[i] = (hash[i] + oldHash[i]) | 0;
+      }
+    }
+
+    for (let i = 0; i < 8; i++) {
+      for (let j = 3; j + 1; j--) {
+        const b = (hash[i] >> (j * 8)) & 255;
+        result += ((b < 16) ? '0' : '') + b.toString(16);
+      }
+    }
+    return result;
+  }
+
+  function randomSaltHex() {
+    const bytes = new Uint8Array(16);
+    if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(bytes);
+    else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    return Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  async function makePasswordHash(password, salt) {
+    const s = salt || randomSaltHex();
+    const passwordHash = await sha256Hex(`${s}:${password}`);
+    return { salt: s, passwordHash };
+  }
+
+  /* ===================== 예시 글 (비워 둠 — 빈 게시판으로 시작) ===================== */
+  const SEED_POSTS = [];
+
+  function isSeedPost(post) {
+    if (!post) return false;
+    return post.author_id === 'seed' || String(post.id || '').startsWith('seed_');
+  }
+
+  /* ===================== 미리보기 저장소 (localStorage) ===================== */
+  function buildSeedData() {
+    const data = {
+      version: 3,
+      nextPostId: 1,
+      nextCommentId: 1,
+      nextFileId: 1,
+      posts: [],
+      comments: [],
+      likes: [],
+      files: [],
+      boards: cloneDefaultBoards()
+    };
+    SEED_POSTS.forEach((seed) => {
+      const postId = data.nextPostId++;
+      data.posts.push({
+        id: postId,
+        category: seed.category,
+        title: seed.title,
+        body: seed.body,
+        nickname: seed.nickname,
+        author_id: 'seed',
+        created_at: new Date().toISOString()
+      });
+    });
+    return data;
+  }
+
+  // 구버전(v2) 미리보기 저장값에서 예시 글(author_id='seed')만 걷어내고 남은 데이터를 물려받는다.
+  function migrateLegacyPreviewDb() {
+    let parsed = null;
+    try {
+      const raw = localStorage.getItem(LS.legacyData);
+      if (raw) parsed = JSON.parse(raw);
+    } catch (e) { parsed = null; }
+    if (!parsed || !Array.isArray(parsed.posts)) {
+      try { localStorage.removeItem(LS.legacyData); } catch (e) { /* 무시 */ }
+      return null;
+    }
+    const seedPostIds = new Set(parsed.posts.filter(isSeedPost).map((p) => p.id));
+    const data = {
+      version: 3,
+      nextPostId: Number(parsed.nextPostId) || 1,
+      nextCommentId: Number(parsed.nextCommentId) || 1,
+      nextFileId: Number(parsed.nextFileId) || 1,
+      posts: parsed.posts.filter((p) => !seedPostIds.has(p.id)),
+      comments: Array.isArray(parsed.comments) ? parsed.comments.filter((c) => !seedPostIds.has(c.post_id)) : [],
+      likes: Array.isArray(parsed.likes) ? parsed.likes.filter((l) => !seedPostIds.has(l.post_id)) : [],
+      files: Array.isArray(parsed.files) ? parsed.files.filter((f) => !seedPostIds.has(f.post_id)) : [],
+      boards: Array.isArray(parsed.boards) ? parsed.boards : cloneDefaultBoards()
+    };
+    try {
+      localStorage.setItem(LS.data, JSON.stringify(data));
+      localStorage.removeItem(LS.legacyData);
+    } catch (e) { /* 무시 */ }
+    return data;
+  }
+
+  const previewDb = {
+    memory: null,
+    _readRaw() {
+      if (this.memory) return this.memory;
+      try {
+        const raw = localStorage.getItem(LS.data);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (
+            parsed && Array.isArray(parsed.posts) && Array.isArray(parsed.comments) &&
+            Array.isArray(parsed.likes) && Array.isArray(parsed.files)
+          ) {
+            return parsed;
+          }
+        }
+      } catch (e) { /* 손상된 저장값은 새로 시드 */ }
+      const migrated = migrateLegacyPreviewDb();
+      if (migrated) return migrated;
+      const seeded = buildSeedData();
+      try {
+        localStorage.setItem(LS.data, JSON.stringify(seeded));
+      } catch (e) {
+        this.memory = seeded;
+      }
+      return seeded;
+    },
+    read() {
+      return JSON.parse(JSON.stringify(this._readRaw()));
+    },
+    write(data) {
+      if (this.memory) { this.memory = data; return; }
+      try {
+        localStorage.setItem(LS.data, JSON.stringify(data));
+      } catch (e) {
+        const isQuota = e && (
+          e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+          e.code === 22 || e.code === 1014
+        );
+        if (isQuota) {
+          const err = new Error('저장 공간이 부족해요.');
+          err.code = 'QUOTA';
+          throw err;
+        }
+        this.memory = data;
+      }
+    },
+    reset() {
+      this.memory = null;
+      try { localStorage.removeItem(LS.data); } catch (e) { /* 무시 */ }
+      const seeded = buildSeedData();
+      this.write(seeded);
+      return seeded;
+    }
+  };
+
+  const previewAccounts = {
+    memory: null,
+    read() {
+      if (this.memory) return JSON.parse(JSON.stringify(this.memory));
+      try {
+        const raw = localStorage.getItem(LS.accounts);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (e) { return []; }
+    },
+    write(list) {
+      if (this.memory) { this.memory = list; return; }
+      try {
+        localStorage.setItem(LS.accounts, JSON.stringify(list));
+      } catch (e) {
+        const isQuota = e && (e.name === 'QuotaExceededError' || e.code === 22);
+        if (isQuota) {
+          const err = new Error('저장 공간이 부족해요.');
+          err.code = 'QUOTA';
+          throw err;
+        }
+        this.memory = list;
+      }
+    }
+  };
+
+  function previewFileToClient(f) {
+    if (!f) return null;
+    return {
+      id: f.id,
+      file_name: f.file_name,
+      mime_type: f.mime_type,
+      size_bytes: f.size_bytes,
+      created_at: f.created_at,
+      url: f.data_url
+    };
+  }
+
+  /* ===================== 저장소 어댑터: 미리보기 ===================== */
+  const previewApi = {
+    async listPosts(clientId) {
+      const db = previewDb.read();
+      const liked = new Set(db.likes.filter((l) => l.client_id === clientId).map((l) => l.post_id));
+      const likeCounts = new Map();
+      db.likes.forEach((l) => likeCounts.set(l.post_id, (likeCounts.get(l.post_id) || 0) + 1));
+      const commentCounts = new Map();
+      db.comments.forEach((c) => commentCounts.set(c.post_id, (commentCounts.get(c.post_id) || 0) + 1));
+      const filesByPost = new Map();
+      db.files.forEach((f) => filesByPost.set(f.post_id, f));
+      return db.posts
+        .map((p) => ({
+          id: p.id,
+          category: normalizeCategory(p.category),
+          title: p.title,
+          body: p.body,
+          nickname: p.nickname,
+          author_id: p.author_id || '',
+          created_at: p.created_at,
+          likeCount: likeCounts.get(p.id) || 0,
+          commentCount: commentCounts.get(p.id) || 0,
+          liked: liked.has(p.id),
+          file: previewFileToClient(filesByPost.get(p.id))
+        }))
+        .sort((a, b) => (new Date(b.created_at) - new Date(a.created_at)) || (b.id - a.id));
+    },
+
+    async getPost(id, clientId) {
+      const db = previewDb.read();
+      const p = db.posts.find((x) => x.id === id);
+      if (!p) return null;
+      const comments = db.comments
+        .filter((c) => c.post_id === id)
+        .sort((a, b) => (new Date(a.created_at) - new Date(b.created_at)) || (a.id - b.id))
+        .map((c) => ({
+          id: c.id,
+          post_id: c.post_id,
+          body: c.body,
+          nickname: c.nickname,
+          author_id: c.author_id || '',
+          created_at: c.created_at
+        }));
+      const likes = db.likes.filter((l) => l.post_id === id);
+      const file = db.files.find((f) => f.post_id === id);
+      return {
+        post: {
+          id: p.id,
+          category: normalizeCategory(p.category),
+          title: p.title,
+          body: p.body,
+          nickname: p.nickname,
+          author_id: p.author_id || '',
+          created_at: p.created_at,
+          likeCount: likes.length,
+          commentCount: comments.length,
+          liked: likes.some((l) => l.client_id === clientId),
+          file: previewFileToClient(file)
+        },
+        comments
+      };
+    },
+
+    async createPost(input) {
+      const db = previewDb.read();
+      const postId = db.nextPostId++;
+      const createdAt = new Date().toISOString();
+      const post = {
+        id: postId,
+        category: input.category,
+        title: input.title,
+        body: input.body,
+        nickname: input.nickname,
+        author_id: input.author_id,
+        created_at: createdAt
+      };
+      db.posts.push(post);
+      let fileRecord = null;
+      if (input.file) {
+        fileRecord = {
+          id: db.nextFileId++,
+          post_id: postId,
+          file_name: input.file.name,
+          mime_type: input.file.mime,
+          size_bytes: input.file.size,
+          data_url: input.file.dataUrl,
+          created_at: createdAt
+        };
+        db.files.push(fileRecord);
+      }
+      previewDb.write(db);
+      return {
+        id: post.id,
+        category: post.category,
+        title: post.title,
+        body: post.body,
+        nickname: post.nickname,
+        author_id: post.author_id,
+        created_at: post.created_at,
+        likeCount: 0,
+        commentCount: 0,
+        liked: false,
+        file: previewFileToClient(fileRecord)
+      };
+    },
+
+    async deletePost(id, session) {
+      const db = previewDb.read();
+      const post = db.posts.find((p) => p.id === id);
+      if (!post) return { ok: false, reason: 'not_found' };
+      const allowed = session && (session.role === 'admin' || session.userId === post.author_id);
+      if (!allowed) return { ok: false, reason: 'forbidden' };
+      db.posts = db.posts.filter((p) => p.id !== id);
+      db.comments = db.comments.filter((c) => c.post_id !== id);
+      db.likes = db.likes.filter((l) => l.post_id !== id);
+      db.files = db.files.filter((f) => f.post_id !== id);
+      previewDb.write(db);
+      return { ok: true };
+    },
+
+    async createComment(input) {
+      const db = previewDb.read();
+      const comment = {
+        id: db.nextCommentId++,
+        post_id: input.post_id,
+        body: input.body,
+        nickname: input.nickname,
+        author_id: input.author_id,
+        created_at: new Date().toISOString()
+      };
+      db.comments.push(comment);
+      previewDb.write(db);
+      return {
+        id: comment.id,
+        post_id: comment.post_id,
+        body: comment.body,
+        nickname: comment.nickname,
+        author_id: comment.author_id,
+        created_at: comment.created_at
+      };
+    },
+
+    async deleteComment(id, session) {
+      const db = previewDb.read();
+      const comment = db.comments.find((c) => c.id === id);
+      if (!comment) return { ok: false, reason: 'not_found' };
+      const allowed = session && (session.role === 'admin' || session.userId === comment.author_id);
+      if (!allowed) return { ok: false, reason: 'forbidden' };
+      db.comments = db.comments.filter((c) => c.id !== id);
+      previewDb.write(db);
+      return { ok: true };
+    },
+
+    async toggleLike(postId, clientId) {
+      const db = previewDb.read();
+      const idx = db.likes.findIndex((l) => l.post_id === postId && l.client_id === clientId);
+      if (idx >= 0) db.likes.splice(idx, 1);
+      else db.likes.push({ post_id: postId, client_id: clientId, created_at: new Date().toISOString() });
+      previewDb.write(db);
+      const likes = db.likes.filter((l) => l.post_id === postId);
+      return { liked: likes.some((l) => l.client_id === clientId), count: likes.length };
+    },
+
+    /* ----- 게시판 (미리보기 모드: localStorage) ----- */
+    async listBoards() {
+      const db = previewDb.read();
+      return sortBoards(Array.isArray(db.boards) ? db.boards : cloneDefaultBoards());
+    },
+
+    async addBoardAsAdmin(session, name, description, writable) {
+      if (!session || session.role !== 'admin') return { ok: false, reason: 'forbidden' };
+      const vName = String(name || '').trim();
+      if (charLength(vName) < 1 || charLength(vName) > 12) return { ok: false, reason: 'invalid_name' };
+      if (LOCKED_BOARD_NAMES.includes(vName)) return { ok: false, reason: 'locked' };
+      const db = previewDb.read();
+      const boards = Array.isArray(db.boards) ? db.boards : cloneDefaultBoards();
+      if (boards.some((b) => b.name === vName)) return { ok: false, reason: 'duplicate' };
+      const maxSort = boards.reduce((m, b) => Math.max(m, Number(b.sort_order) || 0), 0);
+      const board = {
+        name: vName,
+        description: Array.from(String(description || '').trim()).slice(0, 80).join(''),
+        sort_order: maxSort + 10,
+        writable: writable !== false,
+        created_at: new Date().toISOString()
+      };
+      db.boards = sortBoards(boards.concat(board));
+      previewDb.write(db);
+      return { ok: true, board };
+    },
+
+    async deleteBoardAsAdmin(session, name) {
+      if (!session || session.role !== 'admin') return { ok: false, reason: 'forbidden' };
+      const vName = String(name || '').trim();
+      if (FIXED_TABS.includes(vName)) return { ok: false, reason: 'locked' };
+      const db = previewDb.read();
+      const boards = Array.isArray(db.boards) ? db.boards : cloneDefaultBoards();
+      if (!boards.some((b) => b.name === vName)) return { ok: false, reason: 'not_found' };
+      const deletedIds = new Set(db.posts.filter((p) => normalizeCategory(p.category) === vName).map((p) => p.id));
+      db.posts = db.posts.filter((p) => !deletedIds.has(p.id));
+      db.comments = db.comments.filter((c) => !deletedIds.has(c.post_id));
+      db.likes = db.likes.filter((l) => !deletedIds.has(l.post_id));
+      db.files = db.files.filter((f) => !deletedIds.has(f.post_id));
+      db.boards = boards.filter((b) => b.name !== vName);
+      previewDb.write(db);
+      return { ok: true, name: vName, deleted_posts_count: deletedIds.size };
+    },
+
+    /* ----- 계정 ----- */
+    async getAccountSalt(userId) {
+      if (userId === ADMIN_ID) return ADMIN_SALT || null;
+      const acc = previewAccounts.read().find((a) => a.userId === userId);
+      return acc ? acc.salt : null;
+    },
+
+    async loginAccount(userId, passwordHash) {
+      if (userId === ADMIN_ID) {
+        if (ADMIN_PASSWORD_HASH && ADMIN_PASSWORD_HASH === String(passwordHash).toLowerCase()) {
+          return { ok: true, session: { userId: ADMIN_ID, nickname: ADMIN_NICKNAME, role: 'admin', token: 'local-admin' } };
+        }
+        return { ok: false, reason: 'invalid' };
+      }
+      const acc = previewAccounts.read().find((a) => a.userId === userId);
+      if (!acc || acc.passwordHash !== String(passwordHash).toLowerCase()) {
+        return { ok: false, reason: 'invalid' };
+      }
+      return {
+        ok: true,
+        session: {
+          userId: acc.userId,
+          nickname: acc.nickname,
+          role: (acc.role === 'admin' || readAdminGrants().includes(acc.userId)) ? 'admin' : 'member',
+          token: acc.token || `local-${acc.userId}`
+        }
+      };
+    },
+
+    async registerAccount(input) {
+      if (input.userId === ADMIN_ID) return { ok: false, reason: 'duplicate' };
+      const list = previewAccounts.read();
+      if (list.some((a) => a.userId === input.userId)) return { ok: false, reason: 'duplicate' };
+      const token = `local-${randomSaltHex().slice(0, 24)}`;
+      list.push({
+        userId: input.userId,
+        nickname: input.nickname,
+        salt: input.salt,
+        passwordHash: String(input.passwordHash).toLowerCase(),
+        role: 'member',
+        token,
+        created_at: new Date().toISOString()
+      });
+      try {
+        previewAccounts.write(list);
+      } catch (e) {
+        return { ok: false, reason: 'storage' };
+      }
+      return {
+        ok: true,
+        session: { userId: input.userId, nickname: input.nickname, role: 'member', token }
+      };
+    },
+
+    /* ----- 관리자 대시보드(미리보기 모드에서는 서버 DB 없음) ----- */
+    async getDashboardSnapshot() {
+      return null;
+    }
+  };
+
+  /* ===================== 저장소 어댑터: Supabase REST + Storage ===================== */
+  function isSchemaMissingError(err) {
+    const msg = String((err && err.message) || err || '');
+    return /PGRST202|PGRST205|Could not find the (table|function)|schema cache/i.test(msg);
+  }
+
+  async function sbRequest(path, options) {
+    const opts = options || {};
+    const headers = Object.assign({
+      apikey: SUPABASE_KEY,
+      Authorization: `Bearer ${SUPABASE_KEY}`,
+      Accept: 'application/json'
+    }, opts.headers || {});
+    if (opts.body) headers['Content-Type'] = 'application/json';
+    if (opts.prefer) headers.Prefer = opts.prefer;
+
+    const res = await fetch(`${SUPABASE_URL}${path}`, {
+      method: opts.method || 'GET',
+      headers,
+      body: opts.body ? JSON.stringify(opts.body) : undefined
+    });
+
+    if (!res.ok) {
+      let detail = '';
+      try { detail = (await res.text()).slice(0, 300); } catch (e) { /* 무시 */ }
+      throw new Error(`Supabase ${res.status} ${res.statusText} ${detail}`);
+    }
+    if (res.status === 204) return null;
+    const text = await res.text();
+    if (!text) return null;
+    try { return JSON.parse(text); } catch (e) { return null; }
+  }
+
+  function embeddedCount(rows) {
+    if (Array.isArray(rows) && rows[0] && rows[0].count != null) return Number(rows[0].count) || 0;
+    return 0;
+  }
+
+  function supabasePublicFileUrl(storagePath) {
+    const encoded = String(storagePath || '').split('/').map(encodeURIComponent).join('/');
+    return `${SUPABASE_URL}/storage/v1/object/public/${encodeURIComponent(STORAGE_BUCKET)}/${encoded}`;
+  }
+
+  function mapFileRow(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      file_name: row.file_name,
+      mime_type: row.mime_type,
+      size_bytes: Number(row.size_bytes) || 0,
+      created_at: row.created_at,
+      storage_path: row.storage_path,
+      url: supabasePublicFileUrl(row.storage_path)
+    };
+  }
+
+  function storagePathFor(name) {
+    const ext = fileExt(name);
+    const rand = Math.random().toString(36).slice(2, 10);
+    const d = new Date();
+    const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+    return `posts/${ymd}/${Date.now()}-${rand}${ext ? '.' + ext : ''}`;
+  }
+
+  async function sbUploadFile(blob, path, contentType) {
+    const encoded = String(path).split('/').map(encodeURIComponent).join('/');
+    const res = await fetch(`${SUPABASE_URL}/storage/v1/object/${encodeURIComponent(STORAGE_BUCKET)}/${encoded}`, {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_KEY,
+        Authorization: `Bearer ${SUPABASE_KEY}`,
+        'Content-Type': contentType || 'application/octet-stream',
+        'x-upsert': 'false'
+      },
+      body: blob
+    });
+    if (!res.ok) {
+      let detail = '';
+      try { detail = (await res.text()).slice(0, 200); } catch (e) { /* 무시 */ }
+      throw new Error(`Storage ${res.status} ${detail}`);
+    }
+  }
+
+  function normalizeRpcSession(data) {
+    let obj = data;
+    if (typeof obj === 'string') {
+      try { obj = JSON.parse(obj); } catch (e) { obj = null; }
+    }
+    if (obj && obj.ok === true) {
+      return {
+        ok: true,
+        session: {
+          userId: obj.user_id,
+          nickname: obj.nickname,
+          role: obj.role || 'member',
+          token: obj.token || null
+        }
+      };
+    }
+    return { ok: false, reason: (obj && obj.reason) || 'invalid' };
+  }
+
+  const supabaseApi = {
+    async listPosts(clientId) {
+      const posts = await sbRequest(
+        '/rest/v1/posts?select=id,category,title,body,nickname,author_id,created_at,comments(count),post_likes(count),files(id,file_name,mime_type,size_bytes,storage_path,created_at)&order=created_at.desc&limit=200'
+      );
+      const mine = await sbRequest(
+        `/rest/v1/post_likes?select=post_id&client_id=eq.${encodeURIComponent(clientId)}&limit=1000`
+      );
+      const likedSet = new Set((mine || []).map((r) => r.post_id));
+      return (posts || []).map((p) => ({
+        id: p.id,
+        category: normalizeCategory(p.category),
+        title: p.title,
+        body: p.body,
+        nickname: p.nickname,
+        author_id: p.author_id || '',
+        created_at: p.created_at,
+        likeCount: embeddedCount(p.post_likes),
+        commentCount: embeddedCount(p.comments),
+        liked: likedSet.has(p.id),
+        file: mapFileRow(Array.isArray(p.files) ? p.files[0] : p.files)
+      }));
+    },
+
+    async getPost(id, clientId) {
+      const rows = await sbRequest(
+        `/rest/v1/posts?id=eq.${id}&select=id,category,title,body,nickname,author_id,created_at,post_likes(count),files(id,file_name,mime_type,size_bytes,storage_path,created_at)&limit=1`
+      );
+      if (!rows || !rows.length) return null;
+      const p = rows[0];
+      const comments = await sbRequest(
+        `/rest/v1/comments?post_id=eq.${id}&select=id,post_id,body,nickname,author_id,created_at&order=created_at.asc&limit=500`
+      );
+      const likedRows = await sbRequest(
+        `/rest/v1/post_likes?post_id=eq.${id}&client_id=eq.${encodeURIComponent(clientId)}&select=post_id&limit=1`
+      );
+      const list = comments || [];
+      return {
+        post: {
+          id: p.id,
+          category: normalizeCategory(p.category),
+          title: p.title,
+          body: p.body,
+          nickname: p.nickname,
+          author_id: p.author_id || '',
+          created_at: p.created_at,
+          likeCount: embeddedCount(p.post_likes),
+          commentCount: list.length,
+          liked: Array.isArray(likedRows) && likedRows.length > 0,
+          file: mapFileRow(Array.isArray(p.files) ? p.files[0] : p.files)
+        },
+        comments: list.map((c) => ({
+          id: c.id,
+          post_id: c.post_id,
+          body: c.body,
+          nickname: c.nickname,
+          author_id: c.author_id || '',
+          created_at: c.created_at
+        }))
+      };
+    },
+
+    async createPost(input) {
+      let uploadedPath = null;
+      if (input.file && input.file.blob) {
+        uploadedPath = storagePathFor(input.file.name);
+        await sbUploadFile(input.file.blob, uploadedPath, input.file.mime);
+      }
+      const rows = await sbRequest(
+        '/rest/v1/posts?select=id,category,title,body,nickname,author_id,created_at',
+        {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: {
+            category: input.category,
+            title: input.title,
+            body: input.body,
+            nickname: input.nickname,
+            author_id: input.author_id
+          }
+        }
+      );
+      const row = Array.isArray(rows) ? rows[0] : rows;
+      if (!row) throw new Error('글 등록 응답이 비어 있어요.');
+
+      let file = null;
+      if (input.file && uploadedPath) {
+        const fileRows = await sbRequest(
+          '/rest/v1/files?select=id,file_name,mime_type,size_bytes,storage_path,created_at',
+          {
+            method: 'POST',
+            prefer: 'return=representation',
+            body: {
+              post_id: row.id,
+              file_name: input.file.name,
+              mime_type: input.file.mime,
+              size_bytes: input.file.size,
+              storage_path: uploadedPath
+            }
+          }
+        );
+        file = mapFileRow(Array.isArray(fileRows) ? fileRows[0] : fileRows);
+      }
+
+      return {
+        id: row.id,
+        category: row.category,
+        title: row.title,
+        body: row.body,
+        nickname: row.nickname,
+        author_id: row.author_id || input.author_id,
+        created_at: row.created_at,
+        likeCount: 0,
+        commentCount: 0,
+        liked: false,
+        file
+      };
+    },
+
+    async deletePost(id, session) {
+      if (!session || !session.token) return { ok: false, reason: 'forbidden' };
+      const ok = await sbRequest('/rest/v1/rpc/delete_post_as', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: { p_post_id: id, p_token: session.token }
+      });
+      if (ok === true) return { ok: true };
+      const exists = await sbRequest(`/rest/v1/posts?id=eq.${id}&select=id&limit=1`);
+      return { ok: false, reason: (Array.isArray(exists) && exists.length) ? 'forbidden' : 'not_found' };
+    },
+
+    async createComment(input) {
+      const rows = await sbRequest(
+        '/rest/v1/comments?select=id,post_id,body,nickname,author_id,created_at',
+        {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: {
+            post_id: input.post_id,
+            body: input.body,
+            nickname: input.nickname,
+            author_id: input.author_id
+          }
+        }
+      );
+      const row = Array.isArray(rows) ? rows[0] : rows;
+      if (!row) throw new Error('댓글 등록 응답이 비어 있어요.');
+      return {
+        id: row.id,
+        post_id: row.post_id,
+        body: row.body,
+        nickname: row.nickname,
+        author_id: row.author_id || input.author_id,
+        created_at: row.created_at
+      };
+    },
+
+    async deleteComment(id, session) {
+      if (!session || !session.token) return { ok: false, reason: 'forbidden' };
+      const ok = await sbRequest('/rest/v1/rpc/delete_comment_as', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: { p_comment_id: id, p_token: session.token }
+      });
+      if (ok === true) return { ok: true };
+      const exists = await sbRequest(`/rest/v1/comments?id=eq.${id}&select=id&limit=1`);
+      return { ok: false, reason: (Array.isArray(exists) && exists.length) ? 'forbidden' : 'not_found' };
+    },
+
+    async toggleLike(postId, clientId) {
+      const existing = await sbRequest(
+        `/rest/v1/post_likes?post_id=eq.${postId}&client_id=eq.${encodeURIComponent(clientId)}&select=post_id&limit=1`
+      );
+      const liked = Array.isArray(existing) && existing.length > 0;
+      if (liked) {
+        await sbRequest(
+          `/rest/v1/post_likes?post_id=eq.${postId}&client_id=eq.${encodeURIComponent(clientId)}`,
+          { method: 'DELETE', prefer: 'return=minimal' }
+        );
+      } else {
+        await sbRequest('/rest/v1/post_likes?on_conflict=post_id,client_id', {
+          method: 'POST',
+          prefer: 'resolution=ignore-duplicates,return=minimal',
+          body: { post_id: postId, client_id: clientId }
+        });
+      }
+      const rows = await sbRequest(
+        `/rest/v1/post_likes?post_id=eq.${postId}&select=client_id&limit=1000`
+      );
+      const list = rows || [];
+      return { liked: list.some((r) => r.client_id === clientId), count: list.length };
+    },
+
+    /* ----- 계정 (SECURITY DEFINER RPC) ----- */
+    async getAccountSalt(userId) {
+      const data = await sbRequest('/rest/v1/rpc/get_account_salt', {
+        method: 'POST',
+        body: { p_user_id: userId }
+      });
+      return (typeof data === 'string' && data) ? data : null;
+    },
+
+    async loginAccount(userId, passwordHash) {
+      const data = await sbRequest('/rest/v1/rpc/login_account', {
+        method: 'POST',
+        body: { p_user_id: userId, p_password_hash: passwordHash }
+      });
+      return normalizeRpcSession(data);
+    },
+
+    async registerAccount(input) {
+      const data = await sbRequest('/rest/v1/rpc/register_account', {
+        method: 'POST',
+        body: {
+          p_user_id: input.userId,
+          p_nickname: input.nickname,
+          p_salt: input.salt,
+          p_password_hash: input.passwordHash
+        }
+      });
+      return normalizeRpcSession(data);
+    },
+
+    /* ----- 관리자 전용 RPC (토큰 검증은 항상 서버 DB) ----- */
+    async getDashboardSnapshot(token) {
+      if (!token) return null;
+      const data = await sbRequest('/rest/v1/rpc/get_dashboard_snapshot', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: { p_token: token }
+      });
+      return (data && typeof data === 'object' && !Array.isArray(data)) ? data : null;
+    },
+
+    async listAccountsAsAdmin(token) {
+      if (!token) return null;
+      const data = await sbRequest('/rest/v1/rpc/list_accounts_as_admin', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: { p_token: token }
+      });
+      return Array.isArray(data) ? data : null;
+    },
+
+    async setAccountRoleAsAdmin(token, targetUserId, role) {
+      if (!token) return { ok: false, reason: 'forbidden' };
+      const data = await sbRequest('/rest/v1/rpc/set_account_role_as_admin', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: { p_token: token, p_target_user_id: targetUserId, p_role: role }
+      });
+      return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
+    },
+
+    /* ----- 게시판 (공개 SELECT + 관리자 토큰 RPC) ----- */
+    async listBoards() {
+      const rows = await sbRequest(
+        '/rest/v1/boards?select=name,description,sort_order,writable,created_at&order=sort_order.asc,name.asc&limit=200'
+      );
+      return Array.isArray(rows) ? sortBoards(rows) : [];
+    },
+
+    async addBoardAsAdmin(token, name, description, writable) {
+      if (!token) return { ok: false, reason: 'forbidden' };
+      const data = await sbRequest('/rest/v1/rpc/add_board_as_admin', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: { p_token: token, p_name: name, p_description: description || '', p_writable: writable !== false }
+      });
+      return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
+    },
+
+    async deleteBoardAsAdmin(token, name) {
+      if (!token) return { ok: false, reason: 'forbidden' };
+      const data = await sbRequest('/rest/v1/rpc/delete_board_as_admin', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: { p_token: token, p_name: name }
+      });
+      return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
+    }
+  };
+
+  const api = PREVIEW_MODE ? previewApi : supabaseApi;
+
+  /* ===================== 앱 상태 ===================== */
+  const clientId = getClientId();
+  const state = {
+    session: null,
+    posts: [],
+    category: '전체',
+    query: '',
+    loading: true,
+    loadError: false,
+    dbNotReady: false,
+    dashboardData: null,
+    dashboardStatus: 'idle',
+    dashboardToken: null,
+    roleAccounts: null,
+    roleLoading: false,
+    roleError: '',
+    roleQuery: '',
+    boards: cloneDefaultBoards(),
+    boardFallback: false,
+    boardLoading: false,
+    boardError: '',
+    feedScrollY: 0,
+    currentPostId: null,
+    detail: null,
+    composeCategory: '자유',
+    resourceCategory: '자유',
+    composing: false,
+    resourcing: false,
+    commenting: false,
+    liking: new Set(),
+    composeFile: null,
+    resourceFile: null,
+    pendingAction: null,
+    confirmAction: null,
+    authMode: 'login'
+  };
+
+  /* ===================== 세션 ===================== */
+  function loadStoredSession() {
+    try {
+      const raw = localStorage.getItem(LS.session);
+      if (!raw) return null;
+      const s = JSON.parse(raw);
+      if (!s || !s.userId) return null;
+      const userId = normalizeUserId(s.userId);
+      if (userId === ADMIN_ID) {
+        const rawToken = s.token || null;
+        const token = PREVIEW_MODE ? 'local-admin' : (rawToken && rawToken !== 'local-admin' ? rawToken : null);
+        return { userId: ADMIN_ID, nickname: ADMIN_NICKNAME, role: 'admin', token };
+      }
+      if (PREVIEW_MODE) {
+        const acc = previewAccounts.read().find((a) => a.userId === userId);
+        if (!acc) return null;
+        const admin = acc.role === 'admin' || readAdminGrants().includes(acc.userId);
+        return { userId: acc.userId, nickname: acc.nickname, role: admin ? 'admin' : 'member', token: s.token || acc.token || null };
+      }
+      return {
+        userId,
+        nickname: s.nickname || userId,
+        role: s.role === 'admin' ? 'admin' : 'member',
+        token: s.token || null
+      };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function persistSession(session) {
+    try {
+      if (session) localStorage.setItem(LS.session, JSON.stringify(session));
+      else localStorage.removeItem(LS.session);
+    } catch (e) { /* 무시 */ }
+  }
+
+  function setSession(session) {
+    state.session = session;
+    persistSession(session);
+    updateAuthUI();
+  }
+
+  function canDelete(item) {
+    if (!state.session || !item) return false;
+    if (isAdminUser()) return true;
+    return item.author_id === state.session.userId;
+  }
+
+  function updateAuthUI() {
+    const loggedIn = Boolean(state.session);
+    const admin = isAdminUser();
+    $('authBtn').hidden = loggedIn;
+    $('userChip').hidden = !loggedIn;
+    const roleManageBtn = $('roleManageBtn');
+    if (roleManageBtn) roleManageBtn.hidden = !admin;
+    const boardManageBtn = $('boardManageBtn');
+    if (boardManageBtn) boardManageBtn.hidden = !admin;
+    const adminBarBtn = $('adminBarBtn');
+    if (adminBarBtn) adminBarBtn.hidden = !admin;
+    const adminBarBoardBtn = $('adminBarBoardBtn');
+    if (adminBarBoardBtn) adminBarBoardBtn.hidden = !admin;
+    const accountRoleBtn = $('accountRoleBtn');
+    if (accountRoleBtn) accountRoleBtn.hidden = !admin;
+    if (loggedIn) {
+      const name = state.session.nickname || state.session.userId;
+      $('userChipName').textContent = name;
+      $('userChipAvatar').textContent = name.trim().charAt(0) || '?';
+      $('userChipAvatar').style.background = admin
+        ? 'linear-gradient(140deg, #F5C76A, #E23744)'
+        : `linear-gradient(140deg, ${avatarColor(name)}, ${avatarColor(name + 'x')})`;
+      $('userChip').setAttribute('aria-label', `${name}님 계정 열기`);
+    }
+    if (!admin && $('roleOverlay') && !$('roleOverlay').hidden) closeOverlay($('roleOverlay'));
+    if (!admin && $('boardOverlay') && !$('boardOverlay').hidden) closeOverlay($('boardOverlay'));
+    if (window.BOSS_STORE_CONTROL) window.BOSS_STORE_CONTROL.refreshAuth();
+    updateDashAccess();
+    loadDashboardData();
+    if (!$('detailView').hidden && state.detail) {
+      renderDetail({ keepScroll: true, keepDraft: true });
+    }
+  }
+
+  /* ===================== 인증 흐름 ===================== */
+  async function attemptLogin(userId, password) {
+    if (userId === ADMIN_ID) {
+      if (!ADMIN_SALT || !ADMIN_PASSWORD_HASH) {
+        return { ok: false, message: '관리자 계정이 설정되지 않았어요.' };
+      }
+      const hash = await sha256Hex(`${ADMIN_SALT}:${password}`);
+      if (hash !== ADMIN_PASSWORD_HASH) {
+        return { ok: false, message: '아이디 또는 비밀번호가 맞지 않아요.' };
+      }
+      const session = { userId: ADMIN_ID, nickname: ADMIN_NICKNAME, role: 'admin', token: PREVIEW_MODE ? 'local-admin' : null };
+      if (!PREVIEW_MODE) {
+        try {
+          const res = await api.loginAccount(ADMIN_ID, hash);
+          if (res && res.ok) session.token = res.session.token;
+        } catch (e) {
+          console.warn('[사장님 톡] 관리자 토큰 발급 실패', e);
+        }
+      }
+      return { ok: true, session };
+    }
+
+    const salt = await api.getAccountSalt(userId);
+    if (!salt) return { ok: false, message: '아이디 또는 비밀번호가 맞지 않아요.' };
+    const hash = await sha256Hex(`${salt}:${password}`);
+    const res = await api.loginAccount(userId, hash);
+    if (!res || !res.ok) return { ok: false, message: '아이디 또는 비밀번호가 맞지 않아요.' };
+    return { ok: true, session: res.session };
+  }
+
+  function requireLogin(action) {
+    if (state.session) {
+      action();
+      return;
+    }
+    state.pendingAction = action;
+    openAuth('login');
+    toast('로그인 후 이용할 수 있어요');
+  }
+
+  function openAuth(mode) {
+    state.authMode = mode === 'signup' ? 'signup' : 'login';
+    $('loginForm').reset();
+    $('signupForm').reset();
+    $('loginError').textContent = '';
+    const expiredNotice = $('authExpiredNotice');
+    if (expiredNotice) expiredNotice.hidden = true;
+    clearSignupErrors();
+    ['loginId', 'loginPassword', 'signupId', 'signupNickname', 'signupPassword', 'signupPasswordConfirm']
+      .forEach((id) => $(id).classList.remove('invalid'));
+    setAuthMode(state.authMode, true);
+    openOverlay($('authOverlay'));
+    setTimeout(() => {
+      if ($('authOverlay').hidden) return;
+      const focusId = state.authMode === 'login' ? 'loginId' : 'signupId';
+      $(focusId).focus({ preventScroll: true });
+    }, 160);
+  }
+
+  function setAuthMode(mode, skipFocus) {
+    state.authMode = mode === 'signup' ? 'signup' : 'login';
+    const isLogin = state.authMode === 'login';
+    $('loginForm').hidden = !isLogin;
+    $('signupForm').hidden = isLogin;
+    $('authTabLogin').classList.toggle('active', isLogin);
+    $('authTabSignup').classList.toggle('active', !isLogin);
+    $('authTabLogin').setAttribute('aria-selected', String(isLogin));
+    $('authTabSignup').setAttribute('aria-selected', String(!isLogin));
+    $('authTitle').textContent = isLogin ? '로그인' : '회원가입';
+    if (!skipFocus && !$('authOverlay').hidden) {
+      const focusId = isLogin ? 'loginId' : 'signupId';
+      setTimeout(() => { if (!$('authOverlay').hidden) $(focusId).focus({ preventScroll: true }); }, 30);
+    }
+  }
+
+  function closeAuth() {
+    closeOverlay($('authOverlay'));
+    state.pendingAction = null;
+  }
+
+  function completeAuth(session, message) {
+    const expiredNotice = $('authExpiredNotice');
+    if (expiredNotice) expiredNotice.hidden = true;
+    setSession(session);
+    closeOverlay($('authOverlay'));
+    toast(message);
+    const pending = state.pendingAction;
+    state.pendingAction = null;
+    if (typeof pending === 'function') {
+      setTimeout(() => {
+        try { pending(); } catch (e) { console.error('[사장님 톡] 후속 동작 실패', e); }
+      }, 320);
+    }
+  }
+
+  function clearSignupErrors() {
+    ['signupIdError', 'signupNicknameError', 'signupPasswordError', 'signupError']
+      .forEach((id) => { const el = $(id); if (el) el.textContent = ''; });
+    ['signupId', 'signupNickname', 'signupPassword', 'signupPasswordConfirm']
+      .forEach((id) => $(id).classList.remove('invalid'));
+  }
+
+  async function handleLoginSubmit(event) {
+    event.preventDefault();
+    const userId = normalizeUserId($('loginId').value);
+    const password = $('loginPassword').value;
+    $('loginError').textContent = '';
+    $('loginId').classList.remove('invalid');
+    $('loginPassword').classList.remove('invalid');
+
+    if (!userId) {
+      $('loginError').textContent = '아이디를 입력해 주세요.';
+      $('loginId').classList.add('invalid');
+      $('loginId').focus();
+      return;
+    }
+    if (!password) {
+      $('loginError').textContent = '비밀번호를 입력해 주세요.';
+      $('loginPassword').classList.add('invalid');
+      $('loginPassword').focus();
+      return;
+    }
+
+    const btn = $('loginSubmit');
+    const prev = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '확인 중…';
+    try {
+      const res = await attemptLogin(userId, password);
+      if (!res.ok) {
+        $('loginError').textContent = res.message || '아이디 또는 비밀번호가 맞지 않아요.';
+        $('loginPassword').classList.add('invalid');
+        $('loginPassword').focus();
+        $('loginPassword').select();
+        return;
+      }
+      $('loginPassword').value = '';
+      completeAuth(res.session, `${res.session.nickname}님, 환영해요!`);
+    } catch (err) {
+      console.error('[사장님 톡] 로그인 실패', err);
+      $('loginError').textContent = '로그인 처리 중 문제가 생겼어요. 잠시 후 다시 시도해 주세요.';
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prev;
+    }
+  }
+
+  async function handleSignupSubmit(event) {
+    event.preventDefault();
+    clearSignupErrors();
+    const userId = normalizeUserId($('signupId').value);
+    const nickname = $('signupNickname').value.trim();
+    const password = $('signupPassword').value;
+    const passwordConfirm = $('signupPasswordConfirm').value;
+
+    let firstInvalid = null;
+    const fail = (inputId, errorId, message) => {
+      if (errorId) $(errorId).textContent = message;
+      if (inputId) {
+        $(inputId).classList.add('invalid');
+        if (!firstInvalid) firstInvalid = $(inputId);
+      }
+    };
+
+    if (!/^[a-z0-9_]{4,20}$/.test(userId)) {
+      fail('signupId', 'signupIdError', '아이디는 영문 소문자·숫자·밑줄(_) 4~20자로 정해 주세요.');
+    } else if (userId === ADMIN_ID) {
+      fail('signupId', 'signupIdError', '이미 사용 중인 아이디예요.');
+    }
+    if (nickname.length < 2 || nickname.length > 12) {
+      fail('signupNickname', 'signupNicknameError', '닉네임은 2~12자로 입력해 주세요.');
+    }
+    if (password.length < 6) {
+      fail('signupPassword', 'signupPasswordError', '비밀번호는 6자 이상으로 정해 주세요.');
+    } else if (password.length > 64) {
+      fail('signupPassword', 'signupPasswordError', '비밀번호는 64자까지 입력할 수 있어요.');
+    } else if (passwordConfirm !== password) {
+      fail('signupPasswordConfirm', 'signupPasswordError', '비밀번호가 서로 맞지 않아요.');
+    } else if (!passwordConfirm) {
+      fail('signupPasswordConfirm', 'signupPasswordError', '비밀번호 확인을 한 번 더 입력해 주세요.');
+    }
+
+    if (firstInvalid) {
+      firstInvalid.focus();
+      return;
+    }
+
+    const btn = $('signupSubmit');
+    const prev = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '가입 중…';
+    try {
+      const salt = randomSaltHex();
+      const passwordHash = await sha256Hex(`${salt}:${password}`);
+      const res = await api.registerAccount({ userId, nickname, salt, passwordHash });
+      if (!res || !res.ok) {
+        if (res && res.reason === 'duplicate') {
+          fail('signupId', 'signupIdError', '이미 사용 중인 아이디예요.');
+          $('signupId').focus();
+        } else if (res && res.reason === 'storage') {
+          $('signupError').textContent = '브라우저 저장 공간이 부족해 가입 정보를 저장하지 못했어요.';
+        } else {
+          $('signupError').textContent = '회원가입 처리 중 문제가 생겼어요. 잠시 후 다시 시도해 주세요.';
+        }
+        return;
+      }
+
+      let session = res.session;
+      if (!session) {
+        const login = await api.loginAccount(userId, passwordHash);
+        if (login && login.ok) session = login.session;
+      }
+      if (!session) {
+        $('signupError').textContent = '가입은 됐지만 자동 로그인에 문제가 생겼어요. 로그인 탭에서 다시 로그인해 주세요.';
+        setAuthMode('login');
+        $('loginId').value = userId;
+        return;
+      }
+      $('signupForm').reset();
+      completeAuth(session, '회원가입 완료! 환영해요');
+    } catch (err) {
+      console.error('[사장님 톡] 회원가입 실패', err);
+      $('signupError').textContent = '회원가입 처리 중 문제가 생겼어요. 잠시 후 다시 시도해 주세요.';
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prev;
+    }
+  }
+
+  function openAccount() {
+    const s = state.session;
+    if (!s) return;
+    const name = s.nickname || s.userId;
+    const admin = isAdminUser(s);
+    $('accountAvatar').textContent = name.trim().charAt(0) || '?';
+    $('accountNickname').textContent = name;
+    $('accountRole').textContent = isOwnerId(s.userId) ? '최고 관리자' : (admin ? '관리자' : '일반 회원');
+    $('accountRole').classList.toggle('admin', admin);
+    $('accountRole').classList.toggle('owner', isOwnerId(s.userId));
+    $('accountUserId').textContent = `@${s.userId}`;
+    const accountRoleBtn = $('accountRoleBtn');
+    if (accountRoleBtn) accountRoleBtn.hidden = !admin;
+    openOverlay($('accountOverlay'));
+  }
+
+  /* ===================== 관리자 권한 관리 =====================
+     · 미리보기 모드: localStorage 'bossTalk.adminGrants.v1'
+     · Supabase 모드: 서버 RPC list_accounts_as_admin / set_account_role_as_admin
+       (accounts.role 을 실시간으로 갱신) */
+  function getRegisteredMembers() {
+    return PREVIEW_MODE ? previewAccounts.read() : [];
+  }
+
+  function collectRoleRows() {
+    const rows = [];
+    const seen = new Set([ADMIN_ID]);
+    rows.push({ userId: ADMIN_ID, nickname: ADMIN_NICKNAME, level: 'owner', registered: true, createdAt: null });
+    const grants = readAdminGrants();
+    getRegisteredMembers().forEach((acc) => {
+      const id = normalizeUserId(acc.userId);
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      const admin = acc.role === 'admin' || grants.includes(id);
+      rows.push({
+        userId: id,
+        nickname: acc.nickname || id,
+        level: admin ? 'admin' : 'member',
+        registered: true,
+        createdAt: acc.created_at || null
+      });
+    });
+    grants.forEach((id) => {
+      if (seen.has(id)) return;
+      seen.add(id);
+      rows.push({ userId: id, nickname: id, level: 'admin', registered: false, createdAt: null });
+    });
+    return rows;
+  }
+
+  function collectRoleRowsFromAccounts(accounts) {
+    const rows = [];
+    const seen = new Set();
+    (Array.isArray(accounts) ? accounts : []).forEach((acc) => {
+      const id = normalizeUserId(acc && acc.user_id);
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      const row = {
+        userId: id,
+        nickname: acc.nickname || id,
+        level: 'member',
+        registered: true,
+        createdAt: acc.created_at || null
+      };
+      if (isOwnerId(id)) {
+        row.userId = ADMIN_ID;
+        row.nickname = acc.nickname || ADMIN_NICKNAME;
+        row.level = 'owner';
+      } else if (String(acc.role || 'member') === 'admin') {
+        row.level = 'admin';
+      }
+      rows.push(row);
+    });
+    if (!seen.has(ADMIN_ID)) {
+      rows.unshift({ userId: ADMIN_ID, nickname: ADMIN_NICKNAME, level: 'owner', registered: true, createdAt: null });
+    }
+    return rows;
+  }
+
+  /* created_at(UTC ISO/타임스탬프) → 가입일 YYYY-MM-DD (브라우저 현지 날짜) */
+  function formatJoinDate(value) {
+    if (!value) return '';
+    const raw = String(value);
+    const parsed = new Date(raw.replace(' ', 'T'));
+    if (Number.isNaN(parsed.getTime())) {
+      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw);
+      return m ? `${m[1]}-${m[2]}-${m[3]}` : '';
+    }
+    const y = parsed.getFullYear();
+    const mo = String(parsed.getMonth() + 1).padStart(2, '0');
+    const da = String(parsed.getDate()).padStart(2, '0');
+    return `${y}-${mo}-${da}`;
+  }
+
+  function filterRoleRows(rows) {
+    const q = state.roleQuery.trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter((row) =>
+      row.userId.toLowerCase().includes(q) ||
+      String(row.nickname || '').toLowerCase().includes(q)
+    );
+  }
+
+  function updateRoleSummary(allRows, shownRows) {
+    const box = $('roleSummary');
+    if (!box) return;
+    if (!Array.isArray(allRows)) {
+      box.textContent = '총 —명 · 관리자 —명';
+      return;
+    }
+    const total = allRows.length;
+    const adminCount = allRows.filter((row) => row.level === 'owner' || row.level === 'admin').length;
+    let text = `총 ${total}명 · 관리자 ${adminCount}명`;
+    if (state.roleQuery.trim()) text += ` · 검색 ${shownRows.length}명`;
+    box.textContent = text;
+  }
+
+  function updateRoleRefreshState() {
+    const btn = $('roleRefreshBtn');
+    if (!btn) return;
+    btn.disabled = Boolean(state.roleLoading);
+    btn.classList.toggle('spinning', Boolean(state.roleLoading));
+    btn.setAttribute('aria-busy', String(Boolean(state.roleLoading)));
+  }
+
+  function buildRoleRow(row) {
+    const li = document.createElement('li');
+    li.className = 'role-row';
+    li.dataset.userId = row.userId;
+
+    const info = div('role-row-info');
+    const nameRow = div('role-row-name');
+    nameRow.append(span('role-row-nick', row.nickname));
+    const badge = span(
+      'role-badge' + (row.level === 'owner' ? ' admin owner' : row.level === 'admin' ? ' admin' : ''),
+      row.level === 'owner' ? '최고 관리자' : row.level === 'admin' ? '관리자' : '일반 회원'
+    );
+    nameRow.append(badge);
+    if (!row.registered) nameRow.append(span('role-badge pre', '사전 지정'));
+    info.append(nameRow, span('role-row-id', `@${row.userId}${row.registered ? '' : ' · 아직 가입 전'}`));
+
+    const joined = formatJoinDate(row.createdAt);
+    const dateText = joined ? `가입일 ${joined}` : (row.registered ? '가입일 —' : '아직 가입 전');
+    info.append(span('role-row-date', dateText));
+
+    const actionBox = div('role-row-action');
+    if (row.level === 'owner') {
+      actionBox.append(span('role-self-note', '본인 권한은 회수 불가'));
+    } else {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-sm ' + (row.level === 'admin' ? 'btn-role-revoke' : 'btn-role-grant');
+      btn.textContent = row.level === 'admin' ? '권한 회수' : '관리자 주기';
+      btn.dataset.roleAction = row.level === 'admin' ? 'revoke' : 'grant';
+      btn.dataset.userId = row.userId;
+      actionBox.append(btn);
+    }
+    li.append(info, actionBox);
+    return li;
+  }
+
+  function renderRoleList() {
+    const list = $('roleList');
+    if (!list) return;
+    list.textContent = '';
+    updateRoleRefreshState();
+
+    const addRoleMessage = (text, addClass) => {
+      const li = document.createElement('li');
+      li.className = 'role-empty' + (addClass ? ' ' + addClass : '');
+      li.textContent = text;
+      list.append(li);
+    };
+
+    if (PREVIEW_MODE) {
+      const rows = collectRoleRows();
+      const shown = filterRoleRows(rows);
+      updateRoleSummary(rows, shown);
+      if (!shown.length && state.roleQuery.trim()) addRoleMessage('검색 결과가 없어요.');
+      shown.forEach((row) => list.append(buildRoleRow(row)));
+      return;
+    }
+
+    if (Array.isArray(state.roleAccounts)) {
+      const rows = collectRoleRowsFromAccounts(state.roleAccounts);
+      const shown = filterRoleRows(rows);
+      updateRoleSummary(rows, shown);
+      if (shown.length) {
+        shown.forEach((row) => list.append(buildRoleRow(row)));
+      } else if (state.roleQuery.trim()) {
+        addRoleMessage('검색 결과가 없어요.');
+      } else {
+        addRoleMessage('아직 가입한 회원이 없어요.');
+      }
+      if (state.roleError) addRoleMessage(state.roleError);
+    } else if (state.roleLoading) {
+      updateRoleSummary(null, []);
+      addRoleMessage('회원 목록을 불러오는 중…');
+    } else if (state.roleError) {
+      updateRoleSummary(null, []);
+      addRoleMessage(state.roleError);
+    } else {
+      updateRoleSummary(null, []);
+      addRoleMessage('회원 목록이 아직 없어요.');
+    }
+  }
+
+  async function loadAccountsFromServer() {
+    if (PREVIEW_MODE) return;
+    const s = state.session;
+    if (!s || !s.token || !isAdminUser()) return;
+    state.roleLoading = true;
+    state.roleError = '';
+    renderRoleList();
+    try {
+      const accounts = await api.listAccountsAsAdmin(s.token);
+      if (!state.session || state.session.token !== s.token) return;
+      if (Array.isArray(accounts)) {
+        state.roleAccounts = accounts;
+      } else {
+        state.roleAccounts = null;
+        state.roleError = '관리자 권한을 확인하지 못했어요. 다시 로그인해 주세요.';
+      }
+    } catch (err) {
+      if (isSchemaMissingError(err)) {
+        state.roleError = '서버 DB 초기화가 아직 완료되지 않았어요. Supabase SQL Editor에서 schema.sql을 실행해 주세요.';
+      } else {
+        console.warn('[사장님 톡] 계정 목록을 불러오지 못했어요', err);
+        state.roleError = '계정 목록을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.';
+      }
+    } finally {
+      state.roleLoading = false;
+      renderRoleList();
+    }
+  }
+
+  function applyRoleToPreviewAccount(userId, role) {
+    if (!PREVIEW_MODE) return;
+    const list = previewAccounts.read();
+    const acc = list.find((a) => a.userId === userId);
+    if (!acc || acc.role === role) return;
+    acc.role = role;
+    try { previewAccounts.write(list); } catch (e) { /* 무시 */ }
+  }
+
+  function roleFailureMessage(reason) {
+    if (reason === 'owner_locked') return '최고 관리자의 권한은 바꿀 수 없어요.';
+    if (reason === 'not_found') return '아직 가입하지 않은 아이디예요. 가입 후 권한을 부여할 수 있어요.';
+    if (reason === 'forbidden') return '관리자 권한이 있는 계정만 변경할 수 있어요.';
+    if (reason === 'invalid_role') return '알 수 없는 권한이에요.';
+    if (reason === 'db_setup') return '서버 DB 초기화가 아직 완료되지 않았어요. Supabase SQL Editor에서 schema.sql을 실행해 주세요.';
+    return '권한을 변경하지 못했어요. 잠시 후 다시 시도해 주세요.';
+  }
+
+  async function setRoleAction(userId, role) {
+    const s = state.session;
+    if (!s || !s.token) return { ok: false, reason: 'forbidden' };
+    try {
+      const res = await api.setAccountRoleAsAdmin(s.token, userId, role);
+      if (res && res.ok) {
+        if (state.session && normalizeUserId(state.session.userId) === normalizeUserId(userId)) {
+          setSession(Object.assign({}, state.session, { role }));
+        }
+        await loadAccountsFromServer();
+        updateDashAccess();
+        return { ok: true };
+      }
+      return { ok: false, reason: (res && res.reason) || 'unknown' };
+    } catch (err) {
+      console.warn('[사장님 톡] 관리자 권한을 변경하지 못했어요', err);
+      return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+    }
+  }
+
+  async function grantAdminRole(userId) {
+    const id = normalizeUserId(userId);
+    if (!id || isOwnerId(id)) return { ok: false, reason: 'owner_locked' };
+    if (!PREVIEW_MODE) {
+      const res = await setRoleAction(id, 'admin');
+      if (res.ok) toast(`${id} 계정에 관리자 권한을 줬어요`);
+      return res;
+    }
+    const grants = readAdminGrants();
+    if (!grants.includes(id)) writeAdminGrants(grants.concat(id));
+    applyRoleToPreviewAccount(id, 'admin');
+    if (state.session && normalizeUserId(state.session.userId) === id && state.session.role !== 'admin') {
+      setSession(Object.assign({}, state.session, { role: 'admin' }));
+    }
+    renderRoleList();
+    updateDashAccess();
+    toast(`${id} 계정에 관리자 권한을 줬어요`);
+    return { ok: true };
+  }
+
+  async function revokeAdminRole(userId) {
+    const id = normalizeUserId(userId);
+    if (isOwnerId(id)) {
+      toast('최고 관리자의 권한은 회수할 수 없어요', 'error');
+      return { ok: false, reason: 'owner_locked' };
+    }
+    if (!PREVIEW_MODE) {
+      const res = await setRoleAction(id, 'member');
+      if (res.ok) toast(`${id} 계정의 관리자 권한을 회수했어요`);
+      return res;
+    }
+    writeAdminGrants(readAdminGrants().filter((x) => x !== id));
+    applyRoleToPreviewAccount(id, 'member');
+    if (state.session && normalizeUserId(state.session.userId) === id) {
+      setSession(Object.assign({}, state.session, { role: 'member' }));
+    }
+    renderRoleList();
+    updateDashAccess();
+    toast(`${id} 계정의 관리자 권한을 회수했어요`);
+    return { ok: true };
+  }
+
+  function openRoleModal() {
+    if (!isAdminUser()) {
+      toast('관리자 권한이 있는 계정만 열 수 있어요', 'error');
+      return;
+    }
+    state.roleQuery = '';
+    const search = $('roleSearchInput');
+    if (search) search.value = '';
+    $('roleAddError').textContent = '';
+    $('roleAddInput').classList.remove('invalid');
+    renderRoleList();
+    openOverlay($('roleOverlay'));
+    if (!PREVIEW_MODE) loadAccountsFromServer();
+  }
+
+  async function handleRoleAddSubmit(event) {
+    event.preventDefault();
+    const input = $('roleAddInput');
+    const err = $('roleAddError');
+    const id = normalizeUserId(input.value);
+    err.textContent = '';
+    input.classList.remove('invalid');
+    const invalid = (msg) => {
+      err.textContent = msg;
+      input.classList.add('invalid');
+      input.focus();
+      return undefined;
+    };
+    if (!id) return invalid('아이디를 입력해 주세요.');
+    if (!/^[a-z0-9_]{4,20}$/.test(id)) return invalid('아이디는 영문 소문자·숫자·밑줄(_) 4~20자예요.');
+    if (isOwnerId(id)) return invalid('최고 관리자 아이디는 이미 관리자예요.');
+    const alreadyAdmin = PREVIEW_MODE
+      ? readAdminGrants().includes(id)
+      : (Array.isArray(state.roleAccounts) && state.roleAccounts.some((a) => normalizeUserId(a.user_id) === id && String(a.role) === 'admin'));
+    if (alreadyAdmin) return invalid('이미 관리자로 지정된 아이디예요.');
+
+    const btn = $('roleAddBtn');
+    const prev = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '처리 중…'; }
+    try {
+      const res = await grantAdminRole(id);
+      if (!res.ok) return invalid(roleFailureMessage(res.reason));
+      input.value = '';
+      return undefined;
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = prev; }
+    }
+  }
+
+  /* ===================== 게시판 관리 (관리자) =====================
+     · 미리보기 모드: localStorage(미리보기 DB).boards
+     · Supabase 모드: public.boards SELECT + add_board_as_admin / delete_board_as_admin RPC
+     · boards 테이블이 아직 없으면(PGRST205) 기본 게시판으로 안전 폴백 */
+  function boardFailureMessage(reason) {
+    if (reason === 'forbidden') return '관리자 권한이 있는 계정만 게시판을 바꿀 수 있어요.';
+    if (reason === 'invalid_name') return '게시판 이름은 1~12자로 입력해 주세요.';
+    if (reason === 'locked') return '고정 탭 이름은 게시판으로 쓸 수 없어요.';
+    if (reason === 'duplicate') return '이미 있는 게시판 이름이에요.';
+    if (reason === 'not_found') return '이미 삭제된 게시판이에요.';
+    if (reason === 'db_setup') return '서버 DB에 게시판 저장소가 아직 없어요. Supabase SQL Editor에서 boss-talk-boards-migration.sql을 실행해 주세요.';
+    return '게시판을 바꾸지 못했어요. 잠시 후 다시 시도해 주세요.';
+  }
+
+  function refreshBoardViews() {
+    ensureValidCategory();
+    renderChips();
+    renderComposeCategories();
+    renderResourceCategories();
+    renderBoardList();
+  }
+
+  async function loadBoards(options) {
+    const opts = options || {};
+    if (PREVIEW_MODE) {
+      try {
+        state.boards = sortBoards(await api.listBoards());
+      } catch (e) {
+        state.boards = cloneDefaultBoards();
+      }
+      state.boardFallback = false;
+      state.boardError = '';
+      refreshBoardViews();
+      return;
+    }
+    if (opts.spinner) {
+      state.boardLoading = true;
+      updateBoardRefreshState();
+    }
+    try {
+      const list = await api.listBoards();
+      state.boards = sortBoards(list);
+      state.boardFallback = false;
+      state.boardError = '';
+    } catch (err) {
+      if (isSchemaMissingError(err)) {
+        // boards 테이블 미생성(PGRST205) → 기본 게시판으로 안전 폴백 (에러 없이 동작)
+        state.boards = cloneDefaultBoards();
+        state.boardFallback = true;
+        state.boardError = '';
+        console.warn('[사장님 톡] boards 테이블이 아직 없어 기본 게시판으로 동작해요', err);
+      } else {
+        console.warn('[사장님 톡] 게시판 목록을 불러오지 못했어요', err);
+        if (!state.boards.length) state.boards = cloneDefaultBoards();
+        state.boardError = '게시판 목록을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.';
+      }
+    } finally {
+      state.boardLoading = false;
+      refreshBoardViews();
+    }
+  }
+
+  function updateBoardRefreshState() {
+    const btn = $('boardRefreshBtn');
+    if (!btn) return;
+    btn.disabled = Boolean(state.boardLoading);
+    btn.classList.toggle('spinning', Boolean(state.boardLoading));
+    btn.setAttribute('aria-busy', String(Boolean(state.boardLoading)));
+  }
+
+  function buildFixedBoardRow(name) {
+    const li = document.createElement('li');
+    li.className = 'board-row';
+    const info = div('board-row-info');
+    const nameRow = div('board-row-name');
+    nameRow.append(span('board-row-title', name), span('board-badge locked', '고정'));
+    info.append(nameRow, span('board-row-desc', FIXED_TAB_DESC[name] || ''));
+    const action = div('board-row-action');
+    action.append(span('role-self-note', '삭제 불가'));
+    li.append(info, action);
+    return li;
+  }
+
+  function buildBoardRow(board) {
+    const li = document.createElement('li');
+    li.className = 'board-row';
+    li.dataset.boardName = board.name;
+    const info = div('board-row-info');
+    const nameRow = div('board-row-name');
+    nameRow.append(
+      span('board-row-title', board.name),
+      span('board-badge ' + (board.writable ? 'write' : 'locked'), board.writable ? '글쓰기 허용' : '읽기 전용')
+    );
+    info.append(nameRow);
+    if (board.description) info.append(span('board-row-desc', board.description));
+    const count = state.posts.filter((p) => p.category === board.name).length;
+    info.append(span('board-row-meta', count ? `글 ${count}개` : '아직 글이 없어요'));
+
+    const action = div('board-row-action');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn-board-delete';
+    btn.textContent = '삭제';
+    btn.dataset.boardAction = 'delete';
+    btn.dataset.boardName = board.name;
+    btn.disabled = Boolean(state.boardFallback) || Boolean(state.boardLoading);
+    btn.setAttribute('aria-label', `${board.name} 게시판 삭제`);
+    action.append(btn);
+    li.append(info, action);
+    return li;
+  }
+
+  function renderBoardList() {
+    const fixedList = $('boardFixedList');
+    const list = $('boardList');
+    if (!fixedList || !list) return;
+    updateBoardRefreshState();
+    fixedList.textContent = '';
+    FIXED_TABS.forEach((name) => fixedList.append(buildFixedBoardRow(name)));
+
+    const notice = $('boardNotice');
+    if (notice) {
+      if (state.boardFallback) {
+        notice.textContent = '게시판 저장소(DB)가 아직 준비되지 않아 기본 게시판으로 보여 주고 있어요. Supabase SQL Editor에서 boss-talk-boards-migration.sql을 실행하면 추가·삭제가 켜져요.';
+        notice.hidden = false;
+      } else if (state.boardError) {
+        notice.textContent = state.boardError;
+        notice.hidden = false;
+      } else {
+        notice.textContent = '';
+        notice.hidden = true;
+      }
+    }
+
+    list.textContent = '';
+    if (!state.boards.length) {
+      const li = document.createElement('li');
+      li.className = 'board-empty';
+      li.textContent = '게시판이 없어요. 아래에서 새 게시판을 추가해 보세요.';
+      list.append(li);
+    } else {
+      state.boards.forEach((board) => list.append(buildBoardRow(board)));
+    }
+
+    const hint = $('boardCountHint');
+    if (hint) hint.textContent = state.boardFallback ? '기본 게시판' : `게시판 ${state.boards.length}개`;
+
+    const nameInput = $('boardNameInput');
+    const descInput = $('boardDescInput');
+    const writableInput = $('boardWritableInput');
+    const addBtn = $('boardAddBtn');
+    const disabled = Boolean(state.boardFallback);
+    if (nameInput) nameInput.disabled = disabled;
+    if (descInput) descInput.disabled = disabled;
+    if (writableInput) writableInput.disabled = disabled;
+    if (addBtn) addBtn.disabled = disabled;
+  }
+
+  function openBoardModal() {
+    if (!isAdminUser()) {
+      toast('관리자 권한이 있는 계정만 열 수 있어요', 'error');
+      return;
+    }
+    const err = $('boardAddError');
+    if (err) err.textContent = '';
+    const nameInput = $('boardNameInput');
+    if (nameInput) nameInput.classList.remove('invalid');
+    renderBoardList();
+    openOverlay($('boardOverlay'));
+    loadBoards({ spinner: true });
+  }
+
+  async function handleBoardAddSubmit(event) {
+    event.preventDefault();
+    const nameInput = $('boardNameInput');
+    const descInput = $('boardDescInput');
+    const writableInput = $('boardWritableInput');
+    const err = $('boardAddError');
+    const name = String(nameInput.value || '').trim();
+    const description = String(descInput.value || '').trim();
+    const writable = Boolean(writableInput.checked);
+    err.textContent = '';
+    nameInput.classList.remove('invalid');
+    const invalid = (msg) => {
+      err.textContent = msg;
+      nameInput.classList.add('invalid');
+      nameInput.focus();
+      return undefined;
+    };
+    if (!state.session) return undefined;
+    if (state.boardFallback) return invalid(boardFailureMessage('db_setup'));
+    if (!name) return invalid('게시판 이름을 입력해 주세요.');
+    if (charLength(name) > 12) return invalid('게시판 이름은 12자까지 입력할 수 있어요.');
+    if (LOCKED_BOARD_NAMES.includes(name)) return invalid('고정 탭 이름은 게시판으로 쓸 수 없어요.');
+    if (state.boards.some((b) => b.name === name)) return invalid('이미 있는 게시판 이름이에요.');
+    if (charLength(description) > 80) return invalid('설명은 80자까지 입력할 수 있어요.');
+
+    const btn = $('boardAddBtn');
+    const prev = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '추가 중…'; }
+    try {
+      let res;
+      if (PREVIEW_MODE) {
+        res = await api.addBoardAsAdmin(state.session, name, description, writable);
+      } else {
+        if (!state.session.token) return invalid(boardFailureMessage('forbidden'));
+        res = await api.addBoardAsAdmin(state.session.token, name, description, writable);
+      }
+      if (!res || !res.ok) {
+        return invalid(boardFailureMessage((res && res.reason) || 'unknown'));
+      }
+      const raw = res.board || {};
+      const board = {
+        name: String(raw.name || name),
+        description: String(raw.description || ''),
+        sort_order: Number(raw.sort_order) || 100,
+        writable: raw.writable !== false,
+        created_at: raw.created_at || new Date().toISOString()
+      };
+      state.boards = sortBoards(state.boards.concat(board));
+      nameInput.value = '';
+      descInput.value = '';
+      writableInput.checked = true;
+      refreshBoardViews();
+      toast(`'${board.name}' 게시판을 추가했어요`);
+      return undefined;
+    } catch (ex) {
+      console.warn('[사장님 톡] 게시판을 추가하지 못했어요', ex);
+      return invalid(boardFailureMessage(isSchemaMissingError(ex) ? 'db_setup' : 'network'));
+    } finally {
+      if (btn) { btn.disabled = Boolean(state.boardFallback); btn.textContent = prev; }
+    }
+  }
+
+  function requestDeleteBoard(name) {
+    if (!isAdminUser()) {
+      toast('관리자 권한이 있는 계정만 게시판을 삭제할 수 있어요', 'error');
+      return;
+    }
+    if (!name || FIXED_TABS.includes(name)) return;
+    const board = boardByName(name);
+    if (!board) return;
+    const count = state.posts.filter((p) => p.category === name).length;
+    openConfirm({
+      title: `'${name}' 게시판을 삭제할까요?`,
+      desc: count
+        ? `이 게시판에 있는 글 ${count}개와 댓글·첨부파일도 함께 삭제되며 되돌릴 수 없어요.`
+        : '빈 게시판이에요. 삭제하면 상단 탭에서 사라지고 되돌릴 수 없어요.',
+      okText: '게시판 삭제',
+      onOk: () => deleteBoardAction(name)
+    });
+  }
+
+  async function deleteBoardAction(name) {
+    const s = state.session;
+    if (!s) return false;
+    let res;
+    try {
+      res = PREVIEW_MODE
+        ? await api.deleteBoardAsAdmin(s, name)
+        : await api.deleteBoardAsAdmin(s.token, name);
+    } catch (ex) {
+      console.warn('[사장님 톡] 게시판을 삭제하지 못했어요', ex);
+      toast(boardFailureMessage(isSchemaMissingError(ex) ? 'db_setup' : 'network'), 'error');
+      return false;
+    }
+    if (!res || !res.ok) {
+      toast(boardFailureMessage((res && res.reason) || 'unknown'), 'error');
+      return false;
+    }
+    state.boards = state.boards.filter((b) => b.name !== name);
+    state.posts = state.posts.filter((p) => p.category !== name);
+    if (state.category === name) state.category = '전체';
+    if (state.composeCategory === name) state.composeCategory = defaultWriteCategory();
+    if (state.resourceCategory === name) state.resourceCategory = defaultWriteCategory();
+    refreshBoardViews();
+    renderFeed();
+    const deleted = Number(res.deleted_posts_count) || 0;
+    toast(deleted ? `'${name}' 게시판과 글 ${deleted}개를 삭제했어요` : `'${name}' 게시판을 삭제했어요`);
+    refreshPosts({ silent: true });
+    return true;
+  }
+
+  function logout() {
+    setSession(null);
+    closeOverlay($('accountOverlay'));
+    toast('로그아웃했어요');
+    if (!$('composeOverlay').hidden) closeCompose();
+    if (!$('resourceOverlay').hidden) closeResource();
+    if (!$('boardOverlay').hidden) closeOverlay($('boardOverlay'));
+  }
+
+  /* 저장된 세션 토큰이 만료·무효(미리보기 시절 토큰 포함)일 때:
+     새로고침 없이 즉시 로그아웃하고 로그인 모달로 안내합니다. */
+  function handleExpiredSession() {
+    if (!state.session) return;
+    dashRequestSeq++;
+    setSession(null);
+    ['accountOverlay', 'roleOverlay', 'boardOverlay'].forEach((id) => {
+      const overlay = $(id);
+      if (overlay && !overlay.hidden) closeOverlay(overlay);
+    });
+    if (!$('composeOverlay').hidden) closeCompose();
+    if (!$('resourceOverlay').hidden) closeResource();
+    if (window.BOSS_DASHBOARD) window.BOSS_DASHBOARD.showNotice(window.BOSS_DASHBOARD.expiredNotice);
+    toast('로그인 정보가 만료됐어요. 다시 로그인해 주세요.', 'error');
+    state.pendingAction = null;
+    openAuth('login');
+    const notice = $('authExpiredNotice');
+    if (notice) notice.hidden = false;
+  }
+
+  /* ===================== 오버레이 관리 ===================== */
+  const overlayTimers = new WeakMap();
+
+  function openOverlay(overlay) {
+    clearTimeout(overlayTimers.get(overlay));
+    overlay.hidden = false;
+    document.body.classList.add('modal-open');
+    void overlay.offsetWidth;
+    overlay.classList.add('open');
+  }
+
+  function closeOverlay(overlay) {
+    if (overlay.hidden) return;
+    overlay.classList.remove('open');
+    const timer = setTimeout(() => {
+      overlay.hidden = true;
+      if ($('composeOverlay').hidden && $('resourceOverlay').hidden && $('authOverlay').hidden &&
+          $('accountOverlay').hidden && $('confirmOverlay').hidden && $('roleOverlay').hidden &&
+          $('boardOverlay').hidden) {
+        document.body.classList.remove('modal-open');
+      }
+    }, 260);
+    overlayTimers.set(overlay, timer);
+  }
+
+  /* ===================== 테마 (기본 = 다크 블랙) ===================== */
+  function getStoredTheme() {
+    try {
+      const v = localStorage.getItem(LS.theme);
+      return v === 'light' ? 'light' : 'dark';
+    } catch (e) { return 'dark'; }
+  }
+
+  function effectiveTheme() {
+    return getStoredTheme() === 'light' ? 'light' : 'dark';
+  }
+
+  function updateThemeButton() {
+    const btn = $('themeToggle');
+    if (!btn) return;
+    const dark = effectiveTheme() === 'dark';
+    btn.setAttribute('aria-label', dark ? '라이트 모드로 전환' : '다크 모드로 전환');
+    btn.title = dark ? '라이트 모드' : '다크 모드';
+    btn.innerHTML = dark ? ICONS.sun : ICONS.moon; // 정적 상수
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', dark ? '#0D0E11' : '#F5F4F0');
+  }
+
+  function applyStoredTheme() {
+    if (getStoredTheme() === 'light') document.documentElement.dataset.theme = 'light';
+    else delete document.documentElement.dataset.theme;
+    updateThemeButton();
+  }
+
+  function toggleTheme() {
+    const next = effectiveTheme() === 'dark' ? 'light' : 'dark';
+    try { localStorage.setItem(LS.theme, next); } catch (e) { /* 무시 */ }
+    if (next === 'light') document.documentElement.dataset.theme = 'light';
+    else delete document.documentElement.dataset.theme;
+    updateThemeButton();
+  }
+
+  /* ===================== 모드 UI ===================== */
+  function setupModeUI() {
+    const modeBar = document.querySelector('.mode-bar');
+    const badge = $('modeBadge');
+    const previewNote = $('previewNote');
+    const resetBtn = $('resetPreviewBtn');
+    const mb = maxFileMB();
+
+    const bannerSpan = document.querySelector('#resourceBanner .resource-banner-text span');
+    if (bannerSpan) bannerSpan.textContent = `서식·가이드·메뉴 사진처럼 도움이 되는 파일을 자유롭게 올려주세요. 최대 ${mb}MB.`;
+    const resZoneSmall = document.querySelector('#resourceFileZone .file-zone-text small');
+    if (resZoneSmall) resZoneSmall.textContent = `jpg · png · pdf · hwp · xlsx · zip 등 · 최대 ${mb}MB`;
+    const compZoneSmall = document.querySelector('#composeFileZone .file-zone-text small');
+    if (compZoneSmall) compZoneSmall.textContent = `이미지·문서 첨부 · 최대 ${mb}MB · 1개`;
+
+    if (PREVIEW_MODE) {
+      modeBar.hidden = false;
+      badge.hidden = false;
+      badge.classList.remove('ok');
+      if (CFG.DEMO_MODE_WHEN_EMPTY === false) {
+        badge.classList.add('error');
+        $('modeBadgeText').textContent = 'DB 연결 필요 · config.js에 Supabase 키를 넣어주세요';
+      } else {
+        $('modeBadgeText').textContent = '미리보기 모드 · DB 연결 전';
+      }
+      previewNote.hidden = false;
+      resetBtn.hidden = false;
+    } else {
+      modeBar.hidden = false;
+      badge.hidden = false;
+      badge.classList.remove('error');
+      badge.classList.add('ok');
+      $('modeBadgeText').textContent = 'Supabase 연결됨';
+      previewNote.hidden = true;
+      resetBtn.hidden = true;
+    }
+  }
+
+  /* ===================== 피드 렌더링 ===================== */
+  function renderStats() {
+    $('statPosts').textContent = String(state.posts.length);
+    $('statComments').textContent = String(
+      state.posts.reduce((sum, p) => sum + (p.commentCount || 0), 0)
+    );
+  }
+
+  function filteredPosts() {
+    const q = state.query.trim().toLowerCase();
+    return state.posts.filter((p) => {
+      if (state.category === '자료실') {
+        if (!p.file) return false;
+      } else if (state.category !== '전체' && p.category !== state.category) {
+        return false;
+      }
+      if (!q) return true;
+      return [p.title, p.body, p.nickname, p.file ? p.file.file_name : '']
+        .some((t) => String(t || '').toLowerCase().includes(q));
+    });
+  }
+
+  function renderSkeletonCards(container, count) {
+    for (let i = 0; i < count; i++) {
+      const card = div('skeleton-card');
+      card.setAttribute('aria-hidden', 'true');
+      card.innerHTML =
+        '<div class="sk sk-1"></div>' +
+        '<div class="sk sk-2"></div>' +
+        '<div class="sk sk-3"></div>' +
+        '<div class="sk sk-4"></div>' +
+        '<div class="sk-foot"><div class="sk sk-5"></div><div class="sk sk-6"></div></div>';
+      container.append(card);
+    }
+  }
+
+  function buildLikeButton(post) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'like-btn' + (post.liked ? ' liked' : '');
+    btn.dataset.likePost = String(post.id);
+    btn.setAttribute('aria-pressed', String(Boolean(post.liked)));
+    btn.setAttribute('aria-label', '좋아요');
+    btn.append(iconEl('heart'), span('like-count', String(post.likeCount || 0)));
+    btn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      toggleLike(post);
+    });
+    return btn;
+  }
+
+  function buildCommentCount(post) {
+    const node = span('meta-item');
+    node.append(iconEl('comment'), span('comment-num', String(post.commentCount || 0)));
+    const num = node.querySelector('.comment-num');
+    num.dataset.commentPost = String(post.id);
+    return node;
+  }
+
+  function buildCardFile(file) {
+    const row = div('card-file');
+    const ext = fileExt(file.file_name);
+    if (isImageFile(file)) {
+      const img = document.createElement('img');
+      img.className = 'card-thumb';
+      img.src = file.url || resolveFileHref(file);
+      img.alt = '';
+      img.loading = 'lazy';
+      row.append(img);
+    } else {
+      row.append(extBadge(ext));
+    }
+    const info = div('card-file-info');
+    info.append(
+      span('card-file-name', file.file_name),
+      span('card-file-sub', `${ext.toUpperCase() || 'FILE'} · ${formatBytes(file.size_bytes)}`)
+    );
+    row.append(info);
+    return row;
+  }
+
+  function buildPostCard(post, index, animate) {
+    const card = document.createElement('article');
+    card.className = 'post-card';
+    card.tabIndex = 0;
+    card.setAttribute('role', 'button');
+    card.setAttribute('aria-label', `${post.category} 글: ${post.title}`);
+    card.dataset.postId = String(post.id);
+    if (animate) card.style.animationDelay = `${Math.min(index || 0, 8) * 28}ms`;
+    else card.style.animation = 'none';
+
+    card.addEventListener('click', () => navigateToPost(post.id));
+    card.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        navigateToPost(post.id);
+      }
+    });
+
+    const top = div('card-top');
+    top.append(catBadge(post.category), timeEl(post.created_at));
+
+    const title = document.createElement('h2');
+    title.className = 'card-title';
+    title.textContent = post.title;
+
+    const body = document.createElement('p');
+    body.className = 'card-body';
+    body.textContent = post.body;
+
+    const foot = div('card-foot');
+    const author = div('author');
+    author.append(avatarEl(post.nickname, 24), span('author-name', post.nickname));
+    if (post.author_id === ADMIN_ID) author.append(span('author-badge', '관리자'));
+
+    const actions = div('card-actions');
+    actions.append(buildLikeButton(post), buildCommentCount(post));
+
+    foot.append(author, actions);
+    card.append(top, title, body);
+    if (post.file) card.append(buildCardFile(post.file));
+    card.append(foot);
+    return card;
+  }
+
+  function buildFeedError() {
+    const box = div('detail-error');
+    const h = document.createElement('h2');
+    h.textContent = '글을 불러오지 못했어요';
+    const p = document.createElement('p');
+    p.textContent = '네트워크나 DB 연결을 확인한 뒤 다시 시도해 주세요.';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-primary';
+    btn.textContent = '다시 시도';
+    btn.addEventListener('click', () => refreshPosts());
+    box.append(h, p, btn);
+    return box;
+  }
+
+  function updateWriteLabels() {
+    const isResource = state.category === '자료실';
+    const blocked = isWriteBlocked(state.category);
+    $('headerWriteLabel').textContent = isResource ? '자료 올리기' : '글쓰기';
+    $('fabWriteLabel').textContent = isResource ? '자료 올리기' : '글쓰기';
+    $('headerWriteBtn').setAttribute('aria-label', isResource ? '자료실에 자료 올리기' : '새 글 쓰기');
+    $('fabWrite').setAttribute('aria-label', isResource ? '자료실에 자료 올리기' : '새 글 쓰기');
+    $('headerWriteBtn').hidden = blocked;
+    $('fabWrite').hidden = blocked;
+    $('resourceBanner').hidden = !isResource;
+  }
+
+  function renderFeed(options) {
+    const opts = options || {};
+    const animate = opts.animate !== false;
+    renderStats();
+    updateWriteLabels();
+    const calcPanel = $('calcPanel');
+    if (calcPanel) calcPanel.hidden = state.category !== '원가율 계산';
+    const baeminBanner = $('baeminBanner');
+    if (baeminBanner) baeminBanner.hidden = state.category !== '배민';
+    const coupangBanner = $('coupangBanner');
+    if (coupangBanner) coupangBanner.hidden = state.category !== '쿠팡';
+    // 매장 ON·OFF (관리자 전용) 패널 — store-control.js 가 내용을 채웁니다
+    const storePanel = $('storeControlPanel');
+    const storeOnly = state.category === '매장 ON·OFF';
+    if (storePanel) storePanel.hidden = !storeOnly;
+    if (window.BOSS_STORE_CONTROL) window.BOSS_STORE_CONTROL.setTabActive(storeOnly);
+    updateDashAccess();
+
+    const listBox = $('feedList');
+    const empty = $('feedEmpty');
+    const countEl = $('feedCount');
+    const emptyWriteBtn = $('emptyWriteBtn');
+    const feedToolbar = $('feedToolbar');
+    listBox.textContent = '';
+    if (emptyWriteBtn) emptyWriteBtn.hidden = false;
+
+    // 배민·쿠팡 탭은 전용 대시보드·리뷰 영역만, 매장 ON·OFF 탭은 관리 패널만 보여 주고
+    // 일반 피드/빈 박스는 숨깁니다.
+    const platformOnly = state.category === '배민' || state.category === '쿠팡';
+    if (feedToolbar) feedToolbar.hidden = platformOnly || storeOnly;
+    listBox.hidden = platformOnly || storeOnly;
+    if (storeOnly) {
+      empty.hidden = true;
+      return;
+    }
+    if (platformOnly) {
+      empty.hidden = true;
+      return;
+    }
+
+    if (state.loading) {
+      countEl.textContent = '불러오는 중…';
+      empty.hidden = true;
+      renderSkeletonCards(listBox, 3);
+      return;
+    }
+
+    if (state.loadError) {
+      countEl.textContent = '';
+      empty.hidden = true;
+      listBox.append(buildFeedError());
+      return;
+    }
+
+    if (state.dbNotReady) {
+      countEl.textContent = '';
+      empty.hidden = false;
+      $('emptyTitle').textContent = '서버 DB 초기화가 아직 완료되지 않았어요';
+      $('emptyDesc').textContent = 'Supabase SQL Editor에서 schema.sql을 실행해 주세요.';
+      if (emptyWriteBtn) emptyWriteBtn.hidden = true;
+      return;
+    }
+
+    const q = state.query.trim();
+    const list = filteredPosts();
+
+    if (q) countEl.textContent = `‘${q}’ 검색 결과 ${list.length}개`;
+    else if (state.category === '전체') countEl.textContent = `전체 글 ${list.length}개`;
+    else countEl.textContent = `${state.category} · ${list.length}개`;
+
+    if (!list.length) {
+      empty.hidden = false;
+      if (isWriteBlocked(state.category)) {
+        $('emptyTitle').textContent = '이 게시판은 읽기 전용이에요';
+        $('emptyDesc').textContent = state.category === '매장 ON·OFF'
+          ? '매장 ON·OFF 탭은 관리자 전용 관리 화면이에요.'
+          : FIXED_READONLY_TABS.includes(state.category)
+          ? '배민·쿠팡 게시판에는 글을 쓸 수 없어요. 사장님 간 이야기는 자유·질문 게시판에 남겨 주세요.'
+          : '관리자가 읽기 전용으로 설정한 게시판이라 글을 쓸 수 없어요. 글쓰기가 허용된 게시판에 남겨 주세요.';
+        if (emptyWriteBtn) emptyWriteBtn.hidden = true;
+        return;
+      }
+      if (q) {
+        $('emptyTitle').textContent = '검색 결과가 없어요';
+        $('emptyDesc').textContent = `‘${q}’에 맞는 글이 없어요. 다른 검색어로 찾아보거나 첫 글을 남겨보세요.`;
+        $('emptyWriteBtn').textContent = state.category === '자료실' ? '자료 올리기' : '글쓰기';
+      } else if (state.category === '자료실') {
+        $('emptyTitle').textContent = '등록된 자료가 아직 없어요';
+        $('emptyDesc').textContent = '서식·가이드·메뉴 사진처럼 도움이 되는 파일을 첫 번째로 올려보세요.';
+        $('emptyWriteBtn').textContent = '첫 자료 올리기';
+      } else if (state.category === '원가율 계산') {
+        $('emptyTitle').textContent = '아직 원가율 계산 글이 없어요';
+        $('emptyDesc').textContent = '위 계산기로 원가율을 계산해 첫 글로 올려보세요.';
+        $('emptyWriteBtn').textContent = '원가율 계산 글 쓰기';
+      } else if (state.category === '배민' || state.category === '쿠팡') {
+        $('emptyTitle').textContent = `아직 ${state.category} 게시판 글이 없어요`;
+        $('emptyDesc').textContent = state.category === '배민'
+          ? '배민 매장 운영 팁·노하우·공지를 첫 글로 남겨보세요.'
+          : '쿠팡이츠 매장 운영 팁·노하우·공지를 첫 글로 남겨보세요.';
+        $('emptyWriteBtn').textContent = `${state.category} 글 쓰기`;
+      } else if (state.category !== '전체') {
+        $('emptyTitle').textContent = `‘${state.category}’ 글이 아직 없어요`;
+        $('emptyDesc').textContent = '이 주제로 첫 이야기를 꺼내보세요.';
+        $('emptyWriteBtn').textContent = `${state.category} 글 쓰기`;
+      } else {
+        $('emptyTitle').textContent = '아직 등록된 글이 없어요';
+        $('emptyDesc').textContent = '첫 글을 남겨 보세요!';
+        $('emptyWriteBtn').textContent = '첫 글 쓰기';
+      }
+      return;
+    }
+
+    empty.hidden = true;
+    const fragment = document.createDocumentFragment();
+    list.forEach((post, i) => fragment.append(buildPostCard(post, i, animate)));
+    listBox.append(fragment);
+  }
+
+  /* 배민·쿠팡 인라인 대시보드는 관리자 권한이 있는 계정에만 노출하고,
+     비로그인·일반 회원에게는 잠금 카드를 보여 줍니다. */
+  function updateDashAccess() {
+    const admin = isAdminUser();
+    const loggedIn = Boolean(state.session);
+    const onBaemin = state.category === '배민';
+    const onCoupang = state.category === '쿠팡';
+
+    const baeminDash = $('baeminDashCard');
+    if (baeminDash) baeminDash.hidden = !(onBaemin && admin);
+    const coupangDash = $('coupangDashCard');
+    if (coupangDash) coupangDash.hidden = !(onCoupang && admin);
+    const baeminLock = $('baeminDashLock');
+    if (baeminLock) baeminLock.hidden = !(onBaemin && !admin);
+    const coupangLock = $('coupangDashLock');
+    if (coupangLock) coupangLock.hidden = !(onCoupang && !admin);
+
+    ['baemin', 'coupang'].forEach((key) => {
+      const loginBtn = $(`${key}LockLogin`);
+      const memberMsg = $(`${key}LockMember`);
+      if (loginBtn) loginBtn.hidden = loggedIn;
+      if (memberMsg) memberMsg.hidden = !loggedIn;
+    });
+  }
+
+  /* ===================== 관리자 대시보드 데이터 (Supabase RPC) =====================
+     · 공개 저장소에는 매출 데이터가 존재하지 않습니다.
+     · 관리자 로그인 토큰으로 get_dashboard_snapshot RPC를 호출해 받은 payload만
+       메모리(state.dashboardData + BOSS_DASHBOARD DATA)에 올리고 렌더합니다.
+     · 로그아웃 / 일반 회원 / 권한 회수 시 즉시 메모리와 화면을 비웁니다. */
+  let dashRequestSeq = 0;
+
+  function clearDashboardMemory() {
+    state.dashboardData = null;
+    state.dashboardStatus = 'idle';
+    state.dashboardToken = null;
+    if (window.BOSS_DASHBOARD) window.BOSS_DASHBOARD.clearData();
+  }
+
+  async function loadDashboardData(force) {
+    const s = state.session;
+    const admin = isAdminUser();
+    const token = admin && s ? s.token : null;
+
+    if (PREVIEW_MODE) {
+      dashRequestSeq++;
+      clearDashboardMemory();
+      return;
+    }
+
+    if (!admin || !s) {
+      dashRequestSeq++;
+      clearDashboardMemory();
+      return;
+    }
+
+    // Supabase 모드 관리자인데 토큰이 없으면(미리보기 시절 저장된 세션 등) 만료로 처리
+    if (!token) {
+      dashRequestSeq++;
+      clearDashboardMemory();
+      handleExpiredSession();
+      return;
+    }
+
+    if (!force && state.dashboardToken === token &&
+        (state.dashboardStatus === 'ready' || state.dashboardStatus === 'loading')) {
+      return;
+    }
+
+    const seq = ++dashRequestSeq;
+    state.dashboardToken = token;
+    state.dashboardStatus = 'loading';
+    if (window.BOSS_DASHBOARD && !window.BOSS_DASHBOARD.hasData()) {
+      window.BOSS_DASHBOARD.clearData();
+    }
+
+    try {
+      const data = await api.getDashboardSnapshot(token);
+      if (seq !== dashRequestSeq) return;
+
+      if (data && data.baemin && data.coupang) {
+        state.dashboardData = data;
+        state.dashboardStatus = 'ready';
+        if (window.BOSS_DASHBOARD) window.BOSS_DASHBOARD.setData(data);
+        return;
+      }
+
+      // null 반환: 토큰 만료·무효이거나, 토큰은 유효하지만 대시보드 스냅샷이 아직 없을 때
+      // → 최고 관리자 포함 모든 계정에서 list_accounts_as_admin 으로 토큰 유효성을 확인
+      state.dashboardData = null;
+      let accounts = null;
+      try {
+        accounts = await api.listAccountsAsAdmin(token);
+      } catch (checkErr) {
+        if (seq !== dashRequestSeq) return;
+        state.dashboardStatus = 'empty';
+        if (isSchemaMissingError(checkErr)) {
+          if (window.BOSS_DASHBOARD) window.BOSS_DASHBOARD.showNotice(window.BOSS_DASHBOARD.setupNotice);
+          return;
+        }
+        console.warn('[사장님 톡] 관리자 토큰을 확인하지 못했어요', checkErr);
+        state.dashboardStatus = 'error';
+        if (window.BOSS_DASHBOARD) window.BOSS_DASHBOARD.showNotice(window.BOSS_DASHBOARD.errorNotice);
+        return;
+      }
+      if (seq !== dashRequestSeq) return;
+
+      if (!Array.isArray(accounts)) {
+        // 예전 미리보기 토큰·만료된 토큰 → 즉시 로그아웃 + 로그인 모달 안내
+        state.dashboardStatus = 'expired';
+        handleExpiredSession();
+        return;
+      }
+
+      // 토큰은 유효한 관리자이지만 등록된 정산 데이터가 아직 없음
+      state.dashboardStatus = 'empty';
+      if (window.BOSS_DASHBOARD) window.BOSS_DASHBOARD.showNotice(window.BOSS_DASHBOARD.noDataNotice);
+    } catch (err) {
+      if (seq !== dashRequestSeq) return;
+      state.dashboardData = null;
+      if (isSchemaMissingError(err)) {
+        state.dashboardStatus = 'setup';
+        if (window.BOSS_DASHBOARD) window.BOSS_DASHBOARD.showNotice(window.BOSS_DASHBOARD.setupNotice);
+        return;
+      }
+      console.warn('[사장님 톡] 대시보드 데이터를 불러오지 못했어요', err);
+      state.dashboardStatus = 'error';
+      if (window.BOSS_DASHBOARD) {
+        window.BOSS_DASHBOARD.showNotice(window.BOSS_DASHBOARD.errorNotice);
+      }
+    }
+  }
+
+  async function refreshSessionRoleFromServer() {
+    if (PREVIEW_MODE) return;
+    const s = state.session;
+    if (!s || !s.token || isOwnerId(s.userId)) return;
+    try {
+      const accounts = await api.listAccountsAsAdmin(s.token);
+      if (!state.session || state.session.token !== s.token) return;
+      const role = Array.isArray(accounts) ? 'admin' : 'member';
+      if (state.session.role !== role) {
+        setSession(Object.assign({}, state.session, { role }));
+      }
+    } catch (e) { /* DB 초기화 전이면 loadDashboardData 안내로 처리 */ }
+  }
+
+  function renderChips() {
+    const box = $('categoryChips');
+    box.textContent = '';
+    allCategories().forEach((cat) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chip' + (state.category === cat ? ' active' : '');
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('aria-selected', String(state.category === cat));
+      btn.textContent = cat;
+      btn.addEventListener('click', () => {
+        if (state.category === cat) return;
+        state.category = cat;
+        renderChips();
+        renderFeed();
+      });
+      box.append(btn);
+    });
+    updateWriteLabels();
+  }
+
+  async function refreshPosts(options) {
+    const opts = options || {};
+    const silent = Boolean(opts.silent);
+    if (!silent) {
+      state.loading = true;
+      state.loadError = false;
+      renderFeed();
+    }
+    try {
+      const posts = await api.listPosts(clientId);
+      state.posts = posts;
+      state.loading = false;
+      state.loadError = false;
+      state.dbNotReady = false;
+      renderFeed({ animate: !silent });
+    } catch (err) {
+      if (isSchemaMissingError(err)) {
+        state.posts = [];
+        state.loading = false;
+        state.loadError = false;
+        state.dbNotReady = true;
+        renderFeed();
+        return;
+      }
+      console.error('[사장님 톡] 글 목록을 불러오지 못했어요', err);
+      if (!silent) {
+        state.loading = false;
+        state.loadError = true;
+        renderFeed();
+      }
+    }
+  }
+
+  /* ===================== 좋아요 ===================== */
+  function syncPostInState(post) {
+    const listPost = state.posts.find((p) => p.id === post.id);
+    if (listPost && listPost !== post) {
+      listPost.liked = post.liked;
+      listPost.likeCount = post.likeCount;
+      listPost.commentCount = post.commentCount;
+    }
+    if (state.detail && state.detail.post && state.detail.post.id === post.id && state.detail.post !== post) {
+      state.detail.post.liked = post.liked;
+      state.detail.post.likeCount = post.likeCount;
+      state.detail.post.commentCount = post.commentCount;
+    }
+    renderStats();
+  }
+
+  function syncPostDom(post) {
+    document.querySelectorAll(`[data-like-post="${post.id}"]`).forEach((btn) => {
+      btn.classList.toggle('liked', Boolean(post.liked));
+      btn.setAttribute('aria-pressed', String(Boolean(post.liked)));
+      const count = btn.querySelector('.like-count');
+      if (count) count.textContent = String(post.likeCount);
+    });
+    document.querySelectorAll(`[data-comment-post="${post.id}"]`).forEach((el) => {
+      el.textContent = String(post.commentCount);
+    });
+    const detailInfo = $('detailCommentInfo');
+    if (detailInfo && state.detail && state.detail.post && state.detail.post.id === post.id) {
+      detailInfo.textContent = `댓글 ${post.commentCount}개`;
+    }
+    const commentTotal = $('commentTotal');
+    if (commentTotal && state.detail && state.detail.post && state.detail.post.id === post.id) {
+      commentTotal.textContent = String(post.commentCount);
+    }
+    renderStats();
+  }
+
+  function pulseLikeButtons(postId) {
+    document.querySelectorAll(`[data-like-post="${postId}"]`).forEach((btn) => {
+      btn.classList.remove('pop');
+      void btn.offsetWidth;
+      btn.classList.add('pop');
+      setTimeout(() => btn.classList.remove('pop'), 460);
+    });
+  }
+
+  async function toggleLike(post) {
+    if (state.liking.has(post.id)) return;
+    state.liking.add(post.id);
+
+    const prev = { liked: post.liked, likeCount: post.likeCount };
+    post.liked = !post.liked;
+    post.likeCount = Math.max(0, post.likeCount + (post.liked ? 1 : -1));
+    syncPostInState(post);
+    syncPostDom(post);
+    if (post.liked) pulseLikeButtons(post.id);
+
+    try {
+      const res = await api.toggleLike(post.id, clientId);
+      post.liked = res.liked;
+      post.likeCount = res.count;
+      syncPostInState(post);
+      syncPostDom(post);
+    } catch (err) {
+      console.error('[사장님 톡] 좋아요 처리 실패', err);
+      post.liked = prev.liked;
+      post.likeCount = prev.likeCount;
+      syncPostInState(post);
+      syncPostDom(post);
+      toast('좋아요 처리에 실패했어요. 잠시 후 다시 시도해 주세요.', 'error');
+    } finally {
+      state.liking.delete(post.id);
+    }
+  }
+
+  /* ===================== 파일 표시 / 다운로드 ===================== */
+  function buildAttachmentCard(file) {
+    const card = div('attachment-card');
+    const ext = fileExt(file.file_name);
+    const isImage = isImageFile(file);
+
+    if (isImage) {
+      const image = document.createElement('img');
+      image.className = 'attachment-img';
+      image.src = file.url || resolveFileHref(file);
+      image.alt = file.file_name;
+      image.loading = 'lazy';
+      image.addEventListener('click', () => openFilePreview(file));
+      card.append(image);
+    }
+
+    const row = div('attachment-row');
+    row.append(extBadge(ext));
+
+    const info = div('attachment-info');
+    info.append(
+      span('attachment-name', file.file_name),
+      span('attachment-sub', `${ext.toUpperCase() || 'FILE'} · ${formatBytes(file.size_bytes)}`)
+    );
+
+    const actions = div('attachment-actions');
+    const previewBtn = document.createElement('button');
+    previewBtn.type = 'button';
+    previewBtn.className = 'btn btn-quiet btn-xs';
+    previewBtn.textContent = '미리보기';
+    previewBtn.addEventListener('click', () => openFilePreview(file));
+    const dlBtn = document.createElement('button');
+    dlBtn.type = 'button';
+    dlBtn.className = 'btn btn-primary btn-xs';
+    dlBtn.textContent = '다운로드';
+    dlBtn.addEventListener('click', () => downloadFile(file));
+    actions.append(previewBtn, dlBtn);
+
+    row.append(info, actions);
+    card.append(row);
+    return card;
+  }
+
+  function openFilePreview(file) {
+    const href = resolveFileHref(file);
+    if (!href) {
+      toast('파일을 열 수 없어요.', 'error');
+      return;
+    }
+    const win = window.open(href, '_blank', 'noopener');
+    if (!win) toast('새 창이 차단됐어요. 다운로드 버튼으로 확인해 주세요.');
+  }
+
+  function downloadFile(file) {
+    const href = resolveFileHref(file);
+    if (!href) {
+      toast('파일을 내려받을 수 없어요.', 'error');
+      return;
+    }
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = file.file_name || 'download';
+    a.rel = 'noopener';
+    document.body.append(a);
+    a.click();
+    a.remove();
+    toast('다운로드를 시작했어요');
+  }
+
+  /* ===================== 상세 화면 ===================== */
+  function parsePostHash() {
+    const m = location.hash.match(/^#post\/(\d+)$/);
+    return m ? Number(m[1]) : null;
+  }
+
+  function navigateToPost(id) {
+    state.feedScrollY = window.scrollY;
+    history.pushState({ post: id }, '', `#post/${id}`);
+    openDetail(id);
+  }
+
+  function goBackToFeed() {
+    if (history.state && history.state.post != null) {
+      history.back();
+    } else {
+      history.replaceState(null, '', location.pathname + location.search);
+      showFeedView();
+    }
+  }
+
+  function showFeedView() {
+    if ($('feedView').hidden === false && $('detailView').hidden === true) return;
+    document.body.classList.remove('view-detail');
+    $('detailView').hidden = true;
+    $('feedView').hidden = false;
+    $('detailContent').textContent = '';
+    $('deletePostBtn').hidden = true;
+    state.currentPostId = null;
+    state.detail = null;
+    document.title = BASE_TITLE;
+    window.scrollTo(0, state.feedScrollY || 0);
+  }
+
+  function renderDetailLoading() {
+    const wrap = $('detailContent');
+    wrap.textContent = '';
+    const box = div('detail-skeleton');
+    box.setAttribute('aria-hidden', 'true');
+    box.innerHTML =
+      '<div class="sk sk-1"></div>' +
+      '<div class="sk sk-2" style="height:26px"></div>' +
+      '<div class="sk sk-3"></div>' +
+      '<div class="sk sk-3"></div>' +
+      '<div class="sk sk-4"></div>' +
+      '<div class="sk sk-3"></div>';
+    wrap.append(box);
+  }
+
+  function renderDetailError() {
+    const wrap = $('detailContent');
+    wrap.textContent = '';
+    const box = div('detail-error');
+    const h = document.createElement('h2');
+    h.textContent = '글을 불러오지 못했어요';
+    const p = document.createElement('p');
+    p.textContent = '잠시 후 다시 시도해 주세요.';
+    const actions = document.createElement('div');
+    actions.style.display = 'flex';
+    actions.style.gap = '8px';
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'btn btn-primary';
+    retry.textContent = '다시 시도';
+    retry.addEventListener('click', () => { if (state.currentPostId != null) openDetail(state.currentPostId); });
+    const back = document.createElement('button');
+    back.type = 'button';
+    back.className = 'btn btn-quiet';
+    back.textContent = '목록으로';
+    back.addEventListener('click', goBackToFeed);
+    actions.append(retry, back);
+    box.append(h, p, actions);
+    wrap.append(box);
+  }
+
+  function renderDetailNotFound() {
+    const wrap = $('detailContent');
+    wrap.textContent = '';
+    $('deletePostBtn').hidden = true;
+    const box = div('detail-error');
+    const h = document.createElement('h2');
+    h.textContent = '글을 찾을 수 없어요';
+    const p = document.createElement('p');
+    p.textContent = '삭제되었거나 없는 글이에요.';
+    const back = document.createElement('button');
+    back.type = 'button';
+    back.className = 'btn btn-primary';
+    back.textContent = '목록으로';
+    back.addEventListener('click', goBackToFeed);
+    box.append(h, p, back);
+    wrap.append(box);
+  }
+
+  async function openDetail(id) {
+    const wasDetail = !$('detailView').hidden;
+    if (!wasDetail) state.feedScrollY = window.scrollY;
+    state.currentPostId = id;
+    state.detail = null;
+    document.body.classList.add('view-detail');
+    $('feedView').hidden = true;
+    $('detailView').hidden = false;
+    $('deletePostBtn').hidden = true;
+    renderDetailLoading();
+    window.scrollTo(0, 0);
+
+    try {
+      const data = await api.getPost(id, clientId);
+      if (state.currentPostId !== id) return; // 그 사이 다른 글로 이동
+      if (!data) {
+        renderDetailNotFound();
+        return;
+      }
+      data.post.commentCount = data.comments.length;
+      state.detail = data;
+
+      const listPost = state.posts.find((p) => p.id === id);
+      if (listPost) {
+        listPost.likeCount = data.post.likeCount;
+        listPost.liked = data.post.liked;
+        listPost.commentCount = data.comments.length;
+      }
+
+      document.title = `${data.post.title} · 김경영 요리연구소`;
+      renderDetail();
+      syncPostDom(data.post);
+    } catch (err) {
+      console.error('[사장님 톡] 글을 불러오지 못했어요', err);
+      if (state.currentPostId === id) renderDetailError();
+    }
+  }
+
+  function buildCommentForm(draft) {
+    const form = document.createElement('form');
+    form.className = 'comment-form';
+    form.id = 'commentForm';
+    form.noValidate = true;
+    form.innerHTML =
+      '<label class="sr-only" for="commentBody">댓글 내용</label>' +
+      '<textarea id="commentBody" class="input textarea comment-textarea" rows="3" maxlength="500" placeholder="따뜻한 댓글을 남겨주세요."></textarea>' +
+      '<div class="comment-form-foot">' +
+        '<span class="comment-writer"></span>' +
+        '<button class="btn btn-primary comment-submit" type="submit">등록</button>' +
+      '</div>' +
+      '<p class="field-error comment-error" id="commentFormError" role="alert"></p>';
+
+    const bodyEl = form.querySelector('#commentBody');
+    const errEl = form.querySelector('#commentFormError');
+    const writerEl = form.querySelector('.comment-writer');
+
+    if (state.session) {
+      const strong = document.createElement('strong');
+      strong.textContent = state.session.nickname;
+      writerEl.append(strong, document.createTextNode(' 님으로 작성돼요'));
+    }
+    if (draft && draft.body) bodyEl.value = draft.body;
+
+    bodyEl.addEventListener('input', () => {
+      bodyEl.classList.remove('invalid');
+      errEl.textContent = '';
+    });
+    bodyEl.addEventListener('keydown', (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+        event.preventDefault();
+        form.requestSubmit();
+      }
+    });
+    form.addEventListener('submit', handleCommentSubmit);
+    return form;
+  }
+
+  function buildCommentLoginPrompt() {
+    const box = div('comment-login-prompt');
+    const p = document.createElement('p');
+    p.textContent = '댓글을 남기려면 로그인이 필요해요.';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-primary';
+    btn.textContent = '로그인하고 댓글 쓰기';
+    btn.addEventListener('click', () => {
+      requireLogin(() => {
+        const ta = document.getElementById('commentBody');
+        if (ta) ta.focus({ preventScroll: true });
+      });
+    });
+    box.append(p, btn);
+    return box;
+  }
+
+  function buildCommentNode(comment) {
+    const item = div('comment');
+    item.dataset.commentId = String(comment.id);
+    item.append(avatarEl(comment.nickname, 30));
+
+    const main = div('comment-main');
+    const head = div('comment-head');
+    head.append(span('comment-author', comment.nickname));
+    if (comment.author_id === ADMIN_ID) head.append(span('author-badge', '관리자'));
+    head.append(timeEl(comment.created_at));
+
+    if (canDelete(comment)) {
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'comment-delete';
+      del.textContent = '삭제';
+      del.setAttribute('aria-label', `${comment.nickname}님의 댓글 삭제`);
+      del.addEventListener('click', () => requestDeleteComment(comment));
+      head.append(del);
+    }
+
+    const body = div('comment-body', comment.body);
+    main.append(head, body);
+    item.append(main);
+    return item;
+  }
+
+  function renderDetail(options) {
+    const opts = options || {};
+    const d = state.detail;
+    if (!d) return;
+    const wrap = $('detailContent');
+
+    const prevScroll = window.scrollY;
+    const oldBody = document.getElementById('commentBody');
+    const draft = oldBody && opts.keepDraft ? { body: oldBody.value } : null;
+
+    wrap.textContent = '';
+    const post = d.post;
+    const comments = d.comments;
+
+    /* ----- 글 본문 ----- */
+    const article = document.createElement('article');
+    article.className = 'post-full';
+
+    const top = div('card-top');
+    top.append(catBadge(post.category), timeEl(post.created_at));
+
+    const title = document.createElement('h1');
+    title.className = 'post-title';
+    title.textContent = post.title;
+
+    const meta = div('post-meta');
+    meta.append(avatarEl(post.nickname, 28), span('post-author', post.nickname));
+    if (post.author_id === ADMIN_ID) meta.append(span('author-badge', '관리자'));
+
+    const body = div('post-body', post.body);
+
+    article.append(top, title, meta, body);
+
+    if (post.file) article.append(buildAttachmentCard(post.file));
+
+    const actions = div('post-actions');
+    actions.append(buildLikeButton(post));
+    const info = span('detail-comment-info', `댓글 ${post.commentCount}개`);
+    info.id = 'detailCommentInfo';
+    actions.append(info);
+    article.append(actions);
+
+    /* ----- 댓글 ----- */
+    const section = document.createElement('section');
+    section.className = 'comments';
+    section.setAttribute('aria-label', '댓글');
+
+    const heading = document.createElement('h2');
+    heading.className = 'comments-title';
+    heading.append(document.createTextNode('댓글 '));
+    const total = span('comment-total', String(comments.length));
+    total.id = 'commentTotal';
+    heading.append(total);
+    section.append(heading);
+
+    const list = div('comment-list');
+    if (!comments.length) {
+      list.append(div('comment-empty', '아직 댓글이 없어요. 첫 댓글을 남겨보세요.'));
+    } else {
+      comments.forEach((c) => list.append(buildCommentNode(c)));
+    }
+    section.append(list);
+
+    if (state.session) section.append(buildCommentForm(draft));
+    else section.append(buildCommentLoginPrompt());
+
+    wrap.append(article, section);
+
+    $('deletePostBtn').hidden = !canDelete(post);
+
+    if (opts.keepScroll) window.scrollTo(0, prevScroll);
+    if (opts.focusComment) {
+      const ta = document.getElementById('commentBody');
+      if (ta) ta.focus({ preventScroll: true });
+    }
+  }
+
+  /* ===================== 댓글 등록 ===================== */
+  async function handleCommentSubmit(event) {
+    event.preventDefault();
+    if (state.commenting || !state.detail || !state.session) return;
+
+    const post = state.detail.post;
+    const form = event.currentTarget;
+    const bodyEl = form.querySelector('#commentBody');
+    const errEl = form.querySelector('#commentFormError');
+    const submitBtn = form.querySelector('.comment-submit');
+    const body = bodyEl.value.trim();
+
+    errEl.textContent = '';
+    bodyEl.classList.remove('invalid');
+    if (!body) {
+      errEl.textContent = '댓글 내용을 입력해 주세요.';
+      bodyEl.classList.add('invalid');
+      bodyEl.focus();
+      return;
+    }
+
+    state.commenting = true;
+    submitBtn.disabled = true;
+    submitBtn.textContent = '등록 중';
+    try {
+      const created = await api.createComment({
+        post_id: post.id,
+        body,
+        nickname: state.session.nickname,
+        author_id: state.session.userId
+      });
+      state.detail.comments.push(created);
+      post.commentCount = state.detail.comments.length;
+      syncPostInState(post);
+      state.commenting = false;
+      renderDetail({ keepScroll: true, focusComment: true });
+      syncPostDom(post);
+      toast('댓글을 등록했어요');
+      refreshPosts({ silent: true });
+    } catch (err) {
+      console.error('[사장님 톡] 댓글 등록 실패', err);
+      state.commenting = false;
+      submitBtn.disabled = false;
+      submitBtn.textContent = '등록';
+      errEl.textContent = '댓글을 등록하지 못했어요. 잠시 후 다시 시도해 주세요.';
+    }
+  }
+
+  /* ===================== 삭제 확인 / 삭제 ===================== */
+  function openConfirm(opts) {
+    $('confirmTitle').textContent = opts.title || '삭제할까요?';
+    $('confirmDesc').textContent = opts.desc || '삭제한 내용은 되돌릴 수 없어요.';
+    $('confirmOk').textContent = opts.okText || '삭제하기';
+    $('confirmOk').disabled = false;
+    state.confirmAction = opts.onOk || null;
+    openOverlay($('confirmOverlay'));
+    setTimeout(() => {
+      if (!$('confirmOverlay').hidden) $('confirmOk').focus({ preventScroll: true });
+    }, 140);
+  }
+
+  function closeConfirm() {
+    closeOverlay($('confirmOverlay'));
+    state.confirmAction = null;
+  }
+
+  async function runConfirmAction() {
+    const action = state.confirmAction;
+    if (typeof action !== 'function') return;
+    const btn = $('confirmOk');
+    btn.disabled = true;
+    try {
+      await action();
+    } catch (err) {
+      console.error('[사장님 톡] 삭제 실패', err);
+      toast('삭제하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+    } finally {
+      btn.disabled = false;
+      closeConfirm();
+    }
+  }
+
+  function requestDeletePost() {
+    const d = state.detail;
+    if (!d) return;
+    if (!state.session) {
+      requireLogin(() => requestDeletePost());
+      return;
+    }
+    if (!canDelete(d.post)) {
+      toast('작성자만 삭제할 수 있어요.', 'error');
+      return;
+    }
+    const postId = d.post.id;
+    openConfirm({
+      title: '글을 삭제할까요?',
+      desc: '이 글에 달린 댓글과 첨부 파일도 함께 삭제되며 되돌릴 수 없어요.',
+      okText: '글 삭제',
+      onOk: async () => {
+        const res = await api.deletePost(postId, state.session);
+        if (!res.ok) {
+          if (res.reason === 'forbidden') toast('작성자만 삭제할 수 있어요.', 'error');
+          else if (res.reason === 'not_found') toast('이미 삭제된 글이에요.', 'error');
+          else toast('삭제하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+          return;
+        }
+        state.posts = state.posts.filter((p) => p.id !== postId);
+        state.detail = null;
+        state.currentPostId = null;
+        renderFeed();
+        toast('글을 삭제했어요');
+        goBackToFeed();
+        refreshPosts({ silent: true });
+      }
+    });
+  }
+
+  function requestDeleteComment(comment) {
+    if (!state.session) {
+      requireLogin(() => requestDeleteComment(comment));
+      return;
+    }
+    if (!canDelete(comment)) {
+      toast('작성자만 삭제할 수 있어요.', 'error');
+      return;
+    }
+    openConfirm({
+      title: '댓글을 삭제할까요?',
+      desc: '삭제한 댓글은 되돌릴 수 없어요.',
+      okText: '댓글 삭제',
+      onOk: async () => {
+        const res = await api.deleteComment(comment.id, state.session);
+        if (!res.ok) {
+          if (res.reason === 'forbidden') toast('작성자만 삭제할 수 있어요.', 'error');
+          else if (res.reason === 'not_found') toast('이미 삭제된 댓글이에요.', 'error');
+          else toast('삭제하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+          return;
+        }
+        if (state.detail) {
+          state.detail.comments = state.detail.comments.filter((c) => c.id !== comment.id);
+          state.detail.post.commentCount = state.detail.comments.length;
+          syncPostInState(state.detail.post);
+          renderDetail({ keepScroll: true, keepDraft: true });
+          syncPostDom(state.detail.post);
+        }
+        toast('댓글을 삭제했어요');
+        refreshPosts({ silent: true });
+      }
+    });
+  }
+
+  /* ===================== 파일 선택 UI ===================== */
+  function renderSelectedFile(kind) {
+    const picked = kind === 'resource' ? state.resourceFile : state.composeFile;
+    const box = $(kind === 'resource' ? 'resourceFileSelected' : 'composeFileSelected');
+    box.textContent = '';
+    if (!picked) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+
+    if (String(picked.mime || '').startsWith('image/') || IMAGE_EXTS.has(picked.ext)) {
+      const img = document.createElement('img');
+      img.className = 'file-thumb';
+      img.src = picked.dataUrl;
+      img.alt = picked.name;
+      box.append(img);
+    } else {
+      box.append(extBadge(picked.ext));
+    }
+
+    const info = div('file-info');
+    info.append(
+      span('file-name', picked.name),
+      span('file-sub', `${(picked.ext || 'file').toUpperCase()} · ${formatBytes(picked.size)}`)
+    );
+
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'file-remove';
+    remove.setAttribute('aria-label', '첨부 파일 제거');
+    remove.innerHTML = ICONS.x; // 정적 상수
+    remove.addEventListener('click', () => {
+      if (kind === 'resource') {
+        state.resourceFile = null;
+        $('resourceFileInput').value = '';
+        $('resourceFileError').textContent = '';
+      } else {
+        state.composeFile = null;
+        $('composeFileInput').value = '';
+        $('postFileError').textContent = '';
+      }
+      renderSelectedFile(kind);
+    });
+
+    box.append(info, remove);
+  }
+
+  async function handleFilePicked(kind, fileList) {
+    const file = fileList && fileList[0];
+    if (!file) return;
+    const errId = kind === 'resource' ? 'resourceFileError' : 'postFileError';
+    $(errId).textContent = '';
+
+    const msg = validatePickedFile(file);
+    if (msg) {
+      $(errId).textContent = msg;
+      if (kind === 'resource') $('resourceFileInput').value = '';
+      else $('composeFileInput').value = '';
+      return;
+    }
+
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      const picked = {
+        file,
+        name: file.name,
+        size: file.size,
+        mime: file.type || guessMime(file.name),
+        ext: fileExt(file.name),
+        dataUrl
+      };
+      if (kind === 'resource') state.resourceFile = picked;
+      else state.composeFile = picked;
+      renderSelectedFile(kind);
+    } catch (err) {
+      $(errId).textContent = '파일을 읽지 못했어요. 다른 파일로 시도해 주세요.';
+    }
+  }
+
+  function pickedToApiFile(picked) {
+    if (!picked) return null;
+    return {
+      name: picked.name,
+      size: picked.size,
+      mime: picked.mime,
+      ext: picked.ext,
+      dataUrl: picked.dataUrl,
+      blob: picked.file
+    };
+  }
+
+  /* ===================== 카테고리 선택 UI ===================== */
+  function renderCategoryPicker(boxId, selected, onSelect) {
+    const box = $(boxId);
+    box.textContent = '';
+    writeCategories().forEach((cat) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cat-option';
+      btn.setAttribute('role', 'radio');
+      btn.setAttribute('aria-checked', String(selected === cat));
+      btn.textContent = cat;
+      btn.addEventListener('click', () => onSelect(cat));
+      box.append(btn);
+    });
+  }
+
+  function renderComposeCategories() {
+    renderCategoryPicker('composeCategories', state.composeCategory, (cat) => {
+      state.composeCategory = cat;
+      $('postCategoryError').textContent = '';
+      renderComposeCategories();
+    });
+  }
+
+  function renderResourceCategories() {
+    renderCategoryPicker('resourceCategories', state.resourceCategory, (cat) => {
+      state.resourceCategory = cat;
+      $('resourceCategoryError').textContent = '';
+      renderResourceCategories();
+    });
+  }
+
+  /* ===================== 글쓰기 시트 ===================== */
+  function updateCounters() {
+    $('postTitleCount').textContent = `${$('postTitle').value.length}/80`;
+    $('postBodyCount').textContent = `${$('postBody').value.length}/5000`;
+  }
+
+  function clearComposeErrors() {
+    ['postTitle', 'postBody'].forEach((id) => {
+      const err = $(`${id}Error`);
+      if (err) err.textContent = '';
+      const input = $(id);
+      if (input) input.classList.remove('invalid');
+    });
+    $('postCategoryError').textContent = '';
+    $('postFileError').textContent = '';
+  }
+
+  function openCompose(draft) {
+    const d = draft && typeof draft === 'object' ? draft : null;
+    if (!state.session) {
+      requireLogin(() => openCompose(d));
+      return;
+    }
+    clearComposeErrors();
+    $('postTitle').value = d && d.title ? String(d.title).slice(0, 80) : '';
+    $('postBody').value = d && d.body ? String(d.body).slice(0, 5000) : '';
+    $('composeFileInput').value = '';
+    state.composeFile = null;
+    renderSelectedFile('compose');
+    if (d && writeCategories().includes(d.category)) {
+      state.composeCategory = d.category;
+    } else if (state.category !== '전체' && state.category !== '자료실' && writeCategories().includes(state.category)) {
+      state.composeCategory = state.category;
+    } else {
+      state.composeCategory = defaultWriteCategory();
+    }
+    renderComposeCategories();
+    updateCounters();
+    $('composeWriter').textContent = `${state.session.nickname}(${state.session.userId}) 님으로 작성돼요.`;
+    openOverlay($('composeOverlay'));
+    setTimeout(() => {
+      if (!$('composeOverlay').hidden) $('postTitle').focus({ preventScroll: true });
+    }, 150);
+  }
+
+  function closeCompose() {
+    closeOverlay($('composeOverlay'));
+  }
+
+  async function handleComposeSubmit(event) {
+    event.preventDefault();
+    if (state.composing) return;
+    if (!state.session) {
+      closeCompose();
+      requireLogin(() => openCompose());
+      return;
+    }
+
+    clearComposeErrors();
+    const category = state.composeCategory;
+    const title = $('postTitle').value.trim();
+    const body = $('postBody').value.trim();
+
+    let firstInvalid = null;
+    const fail = (inputId, errorId, message) => {
+      $(errorId).textContent = message;
+      if (inputId) {
+        $(inputId).classList.add('invalid');
+        if (!firstInvalid) firstInvalid = $(inputId);
+      }
+    };
+
+    if (!writeCategories().includes(category)) {
+      fail(null, 'postCategoryError', isWriteBlocked(category)
+        ? '이 게시판은 읽기 전용이에요. 글쓰기가 허용된 게시판을 선택해 주세요.'
+        : '카테고리를 선택해 주세요.');
+    }
+    if (title.length < 2) fail('postTitle', 'postTitleError', '제목은 2자 이상 입력해 주세요.');
+    else if (title.length > 80) fail('postTitle', 'postTitleError', '제목은 80자까지 입력할 수 있어요.');
+    if (body.length < 2) fail('postBody', 'postBodyError', '본문을 입력해 주세요.');
+
+    if (firstInvalid) {
+      firstInvalid.focus();
+      return;
+    }
+
+    state.composing = true;
+    const btn = $('composeSubmit');
+    const prevLabel = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '등록 중…';
+
+    try {
+      const created = await api.createPost({
+        category,
+        title,
+        body,
+        nickname: state.session.nickname,
+        author_id: state.session.userId,
+        file: pickedToApiFile(state.composeFile)
+      });
+
+      state.posts = [created, ...state.posts.filter((p) => p.id !== created.id)];
+      state.category = '전체';
+      state.query = '';
+      $('searchInput').value = '';
+      $('searchClear').hidden = true;
+
+      $('postTitle').value = '';
+      $('postBody').value = '';
+      $('composeFileInput').value = '';
+      state.composeFile = null;
+      renderSelectedFile('compose');
+      updateCounters();
+
+      state.composing = false;
+      btn.disabled = false;
+      btn.textContent = prevLabel;
+      closeCompose();
+      renderChips();
+      renderFeed();
+      toast('글을 등록했어요');
+      requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'smooth' }));
+      refreshPosts({ silent: true });
+    } catch (err) {
+      console.error('[사장님 톡] 글 등록 실패', err);
+      state.composing = false;
+      btn.disabled = false;
+      btn.textContent = prevLabel;
+      if (err && err.code === 'QUOTA') {
+        toast('브라우저 저장 공간이 부족해요. 더 작은 파일로 다시 시도해 주세요.', 'error');
+      } else {
+        toast('글을 등록하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+      }
+    }
+  }
+
+  /* ===================== 자료실 전용 업로드 시트 ===================== */
+  function updateResourceCounters() {
+    $('resourceTitleCount').textContent = `${$('resourceTitleInput').value.length}/80`;
+    $('resourceDescCount').textContent = `${$('resourceDesc').value.length}/500`;
+  }
+
+  function clearResourceErrors() {
+    $('resourceTitleError').textContent = '';
+    $('resourceDescError').textContent = '';
+    $('resourceFileError').textContent = '';
+    $('resourceCategoryError').textContent = '';
+    $('resourceTitleInput').classList.remove('invalid');
+    $('resourceDesc').classList.remove('invalid');
+  }
+
+  function openResourceCompose() {
+    if (!state.session) {
+      requireLogin(() => openResourceCompose());
+      return;
+    }
+    clearResourceErrors();
+    $('resourceTitleInput').value = '';
+    $('resourceDesc').value = '';
+    $('resourceFileInput').value = '';
+    state.resourceFile = null;
+    renderSelectedFile('resource');
+    state.resourceCategory = writeCategories().includes(state.category) ? state.category : defaultWriteCategory();
+    renderResourceCategories();
+    updateResourceCounters();
+    $('resourceWriter').textContent = `${state.session.nickname}(${state.session.userId}) 님으로 올라가요.`;
+    openOverlay($('resourceOverlay'));
+  }
+
+  function closeResource() {
+    closeOverlay($('resourceOverlay'));
+  }
+
+  async function handleResourceSubmit(event) {
+    event.preventDefault();
+    if (state.resourcing) return;
+    if (!state.session) {
+      closeResource();
+      requireLogin(() => openResourceCompose());
+      return;
+    }
+
+    clearResourceErrors();
+    const title = $('resourceTitleInput').value.trim();
+    const desc = $('resourceDesc').value.trim();
+    const category = state.resourceCategory;
+
+    let firstInvalid = null;
+    const fail = (inputId, errorId, message) => {
+      $(errorId).textContent = message;
+      if (inputId) {
+        $(inputId).classList.add('invalid');
+        if (!firstInvalid) firstInvalid = $(inputId);
+      }
+    };
+
+    if (!state.resourceFile) fail(null, 'resourceFileError', '올릴 파일을 선택해 주세요.');
+    if (title.length < 2) fail('resourceTitleInput', 'resourceTitleError', '제목은 2자 이상 입력해 주세요.');
+    else if (title.length > 80) fail('resourceTitleInput', 'resourceTitleError', '제목은 80자까지 입력할 수 있어요.');
+    if (desc.length < 2) fail('resourceDesc', 'resourceDescError', '설명을 2자 이상 입력해 주세요.');
+    else if (desc.length > 500) fail('resourceDesc', 'resourceDescError', '설명은 500자까지 입력할 수 있어요.');
+    if (!writeCategories().includes(category)) fail(null, 'resourceCategoryError', '카테고리를 선택해 주세요.');
+
+    if (firstInvalid) {
+      firstInvalid.focus();
+      return;
+    }
+
+    state.resourcing = true;
+    const btn = $('resourceSubmit');
+    const prevLabel = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '올리는 중…';
+
+    try {
+      const created = await api.createPost({
+        category,
+        title,
+        body: desc,
+        nickname: state.session.nickname,
+        author_id: state.session.userId,
+        file: pickedToApiFile(state.resourceFile)
+      });
+
+      state.posts = [created, ...state.posts.filter((p) => p.id !== created.id)];
+      state.category = '자료실';
+      state.query = '';
+      $('searchInput').value = '';
+      $('searchClear').hidden = true;
+
+      $('resourceTitleInput').value = '';
+      $('resourceDesc').value = '';
+      $('resourceFileInput').value = '';
+      state.resourceFile = null;
+      renderSelectedFile('resource');
+      updateResourceCounters();
+
+      state.resourcing = false;
+      btn.disabled = false;
+      btn.textContent = prevLabel;
+      closeResource();
+      renderChips();
+      renderFeed();
+      toast('자료를 올렸어요');
+      requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'smooth' }));
+      refreshPosts({ silent: true });
+    } catch (err) {
+      console.error('[사장님 톡] 자료 업로드 실패', err);
+      state.resourcing = false;
+      btn.disabled = false;
+      btn.textContent = prevLabel;
+      if (err && err.code === 'QUOTA') {
+        toast('브라우저 저장 공간이 부족해요. 더 작은 파일로 다시 시도해 주세요.', 'error');
+      } else {
+        toast('자료를 올리지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+      }
+    }
+  }
+
+  function primaryWriteAction() {
+    if (isWriteBlocked(state.category)) {
+      toast('이 게시판은 읽기 전용이에요. 글쓰기가 허용된 게시판에 글을 써 주세요.', 'error');
+      return;
+    }
+    if (state.category === '자료실') openResourceCompose();
+    else openCompose();
+  }
+
+  /* ===================== 원가율 계산기 ===================== */
+  function formatWon(value) {
+    const n = Math.round(Number(value) || 0);
+    return `${n.toLocaleString('ko-KR')}원`;
+  }
+
+  // 원가율 계산기 — 플랫폼별 수수료 반영(체크한 플랫폼만 표시·계산)
+  const CALC_PLATFORMS = [
+    {
+      key: 'baemin',
+      name: '배민',
+      toggleId: 'calcPlatBaemin',
+      cardId: 'calcBaeminCard',
+      feeId: 'calcBaeminFee',
+      discountId: 'calcBaeminDiscount',
+      deliveryId: 'calcBaeminDelivery',
+      resultId: 'calcBaeminResult',
+      marginId: 'calcBaeminMargin',
+      noteId: 'calcBaeminNote',
+      netId: 'calcBaeminNet',
+      commissionId: 'calcBaeminCommission',
+      deductId: 'calcBaeminDeduct',
+      formulaId: 'calcBaeminFormula',
+      defaults: { fee: 7.8, discount: 0, delivery: 3400 }
+    },
+    {
+      key: 'coupang',
+      name: '쿠팡이츠',
+      toggleId: 'calcPlatCoupang',
+      cardId: 'calcCoupangCard',
+      feeId: 'calcCoupangFee',
+      discountId: 'calcCoupangDiscount',
+      deliveryId: 'calcCoupangDelivery',
+      resultId: 'calcCoupangResult',
+      marginId: 'calcCoupangMargin',
+      noteId: 'calcCoupangNote',
+      netId: 'calcCoupangNet',
+      commissionId: 'calcCoupangCommission',
+      deductId: 'calcCoupangDeduct',
+      formulaId: 'calcCoupangFormula',
+      defaults: { fee: 7.8, discount: 0, delivery: 3400 }
+    }
+  ];
+
+  function createCalcRow() {
+    const row = document.createElement('div');
+    row.className = 'calc-row';
+    row.innerHTML =
+      '<label class="calc-cell calc-cell-name"><span>재료명</span>' +
+        '<input class="input calc-input calc-name" type="text" maxlength="30" placeholder="예: 닭다리살" autocomplete="off">' +
+      '</label>' +
+      '<label class="calc-cell"><span>100g당 가격(원)</span>' +
+        '<input class="input calc-input calc-price" type="number" inputmode="numeric" min="0" step="any" placeholder="예: 1200">' +
+      '</label>' +
+      '<label class="calc-cell"><span>사용량(g)</span>' +
+        '<input class="input calc-input calc-usage" type="number" inputmode="decimal" min="0" step="any" value="100" placeholder="100">' +
+      '</label>' +
+      '<div class="calc-cell calc-cell-cost"><span>원가(원)</span><strong class="calc-cost-val">0원</strong></div>' +
+      '<button type="button" class="calc-row-del" aria-label="재료 삭제" title="재료 삭제"></button>';
+    row.querySelector('.calc-row-del').innerHTML = ICONS.x; // 정적 상수
+    return row;
+  }
+
+  function addCalcRow(focusName) {
+    const row = createCalcRow();
+    $('calcRows').append(row);
+    recalcCalc();
+    if (focusName) {
+      const input = row.querySelector('.calc-name');
+      if (input) input.focus({ preventScroll: true });
+    }
+  }
+
+  function readCalcSummary() {
+    const rows = Array.from($('calcRows').children);
+    let ingredientTotal = 0;
+    const items = [];
+    rows.forEach((row) => {
+      const name = row.querySelector('.calc-name').value.trim();
+      const priceRaw = parseFloat(row.querySelector('.calc-price').value);
+      const usageRaw = parseFloat(row.querySelector('.calc-usage').value);
+      const price = isFinite(priceRaw) && priceRaw > 0 ? priceRaw : 0;
+      const usage = isFinite(usageRaw) && usageRaw > 0 ? usageRaw : 0;
+      const cost = price > 0 && usage > 0 ? Math.round((price / 100) * usage) : 0;
+      row.querySelector('.calc-cost-val').textContent = formatWon(cost);
+      ingredientTotal += cost;
+      items.push({ name, price, usage, cost });
+    });
+    const extraRaw = parseFloat($('calcExtraCost').value);
+    const extra = isFinite(extraRaw) && extraRaw > 0 ? Math.round(extraRaw) : 0;
+    const totalCost = ingredientTotal + extra;
+    const saleRaw = parseFloat($('calcSalePrice').value);
+    const sale = isFinite(saleRaw) && saleRaw > 0 ? Math.round(saleRaw) : 0;
+    const rate = sale > 0 ? (totalCost / sale) * 100 : null;
+    const net = sale > 0 ? sale - totalCost : null;
+    return { items, ingredientTotal, extra, totalCost, sale, rate, net };
+  }
+
+  function calcLevel(rate) {
+    if (rate == null) return { level: 'none', note: '판매가를 입력하면 원가율이 나와요' };
+    if (rate <= 30) return { level: 'good', note: '30% 이하 · 여유 있어요' };
+    if (rate <= 40) return { level: 'warn', note: '30~40% · 조금 빠듯해요' };
+    return { level: 'high', note: '40% 초과 · 원가 점검이 필요해요' };
+  }
+
+  function calcMarginLevel(margin) {
+    if (margin == null) return { level: 'none', note: '판매가를 입력하면 마진율이 나와요' };
+    if (margin >= 25) return { level: 'good', note: '25% 이상 · 여유 있어요' };
+    if (margin >= 10) return { level: 'warn', note: '10~25% · 조금 빠듯해요' };
+    return { level: 'high', note: '10% 미만 · 수수료·원가 점검이 필요해요' };
+  }
+
+  function readPlatformCalc(p, sale, totalCost) {
+    const feeRaw = parseFloat($(p.feeId).value);
+    const feePct = isFinite(feeRaw) && feeRaw > 0 ? Math.min(feeRaw, 100) : 0;
+    const discountRaw = parseFloat($(p.discountId).value);
+    const discount = isFinite(discountRaw) && discountRaw > 0 ? Math.round(discountRaw) : 0;
+    const deliveryRaw = parseFloat($(p.deliveryId).value);
+    const delivery = isFinite(deliveryRaw) && deliveryRaw > 0 ? Math.round(deliveryRaw) : 0;
+    const commission = sale > 0 ? Math.round(sale * (feePct / 100)) : 0;
+    const deduct = commission + discount + delivery;
+    const net = sale > 0 ? sale - totalCost - deduct : null;
+    const margin = sale > 0 ? (net / sale) * 100 : null;
+    return { feePct, discount, delivery, commission, deduct, net, margin };
+  }
+
+  function getPlatformCalcRows(s) {
+    return CALC_PLATFORMS.map((p) => {
+      const toggle = $(p.toggleId);
+      const checked = Boolean(toggle && toggle.checked);
+      return Object.assign({ platform: p, checked }, readPlatformCalc(p, s.sale, s.totalCost));
+    });
+  }
+
+  function updatePlatformCalc(s) {
+    CALC_PLATFORMS.forEach((p) => {
+      const toggle = $(p.toggleId);
+      const checked = Boolean(toggle && toggle.checked);
+      const label = toggle ? toggle.closest('.plat-toggle') : null;
+      if (label) label.classList.toggle('is-on', checked);
+      const card = $(p.cardId);
+      if (card) card.hidden = !checked;
+      if (!checked) return;
+      const r = readPlatformCalc(p, s.sale, s.totalCost);
+      const info = calcMarginLevel(r.margin);
+      const res = $(p.resultId);
+      if (res) res.dataset.level = info.level;
+      $(p.commissionId).textContent = formatWon(r.commission);
+      $(p.deductId).textContent = formatWon(r.deduct);
+      $(p.noteId).textContent = info.note;
+      if (r.margin == null) {
+        $(p.marginId).textContent = '-';
+        $(p.netId).textContent = '-';
+        $(p.formulaId).textContent = '판매가를 입력하면 계산돼요';
+      } else {
+        const netText = r.net < 0 ? `-${formatWon(Math.abs(r.net))}` : formatWon(r.net);
+        $(p.marginId).textContent = `${r.margin.toFixed(1)}%`;
+        $(p.netId).textContent = netText;
+        $(p.formulaId).textContent = `${formatWon(s.sale)} − 재료·포장 ${formatWon(s.totalCost)} − 공제 ${formatWon(r.deduct)} = ${netText}`;
+      }
+    });
+  }
+
+  function resetPlatformCalc() {
+    CALC_PLATFORMS.forEach((p) => {
+      const toggle = $(p.toggleId);
+      if (toggle) toggle.checked = false;
+      $(p.feeId).value = String(p.defaults.fee);
+      $(p.discountId).value = String(p.defaults.discount);
+      $(p.deliveryId).value = String(p.defaults.delivery);
+    });
+  }
+
+  function recalcCalc() {
+    const s = readCalcSummary();
+    $('calcTotalCost').textContent = formatWon(s.totalCost);
+    const info = calcLevel(s.rate);
+    $('calcResult').dataset.level = info.level;
+    if (s.rate == null) {
+      $('calcRate').textContent = '-';
+      $('calcNet').textContent = '-';
+    } else {
+      $('calcRate').textContent = `${s.rate.toFixed(1)}%`;
+      $('calcNet').textContent = s.net < 0 ? `-${formatWon(Math.abs(s.net))}` : formatWon(s.net);
+    }
+    $('calcRateNote').textContent = info.note;
+    updatePlatformCalc(s);
+    return s;
+  }
+
+  function resetCalc() {
+    $('calcRows').textContent = '';
+    addCalcRow(false);
+    $('calcSalePrice').value = '';
+    $('calcExtraCost').value = '';
+    resetPlatformCalc();
+    recalcCalc();
+  }
+
+  function buildCalcDraft() {
+    const s = recalcCalc();
+    const rateNote = calcLevel(s.rate).note;
+    const lines = [];
+    lines.push('🧮 원가율 계산 결과');
+    lines.push('');
+    lines.push('[재료]');
+    s.items.forEach((item, i) => {
+      const label = item.name || `재료 ${i + 1}`;
+      const priceText = item.price > 0 ? formatWon(item.price) : '미입력';
+      const usageText = item.usage > 0 ? `${item.usage}g` : '0g';
+      lines.push(`• ${label} — 100g당 ${priceText} × ${usageText} = ${formatWon(item.cost)}`);
+    });
+    lines.push('');
+    lines.push('[원가]');
+    lines.push(`• 재료 원가 합계: ${formatWon(s.ingredientTotal)}`);
+    lines.push(`• 포장/기타 비용: ${formatWon(s.extra)}`);
+    lines.push(`• 총 원가: ${formatWon(s.totalCost)}`);
+    lines.push('');
+    if (s.sale > 0) {
+      lines.push('[판매]');
+      lines.push(`• 메뉴 판매가: ${formatWon(s.sale)}`);
+      lines.push(`• 원가율: ${s.rate.toFixed(1)}% (${rateNote})`);
+      lines.push(`• 남는 금액: ${s.net < 0 ? `-${formatWon(Math.abs(s.net))}` : formatWon(s.net)}`);
+      lines.push('');
+    }
+    const checkedPlatforms = getPlatformCalcRows(s).filter((r) => r.checked);
+    checkedPlatforms.forEach((r) => {
+      lines.push(`[${r.platform.name} 수수료 반영]`);
+      if (r.margin == null) {
+        lines.push('• 판매가를 입력하면 수수료 반영 마진율이 계산돼요.');
+        lines.push('');
+        return;
+      }
+      const pInfo = calcMarginLevel(r.margin);
+      const pNetText = r.net < 0 ? `-${formatWon(Math.abs(r.net))}` : formatWon(r.net);
+      lines.push(`• 중개수수료(${r.feePct}%): ${formatWon(r.commission)}`);
+      lines.push(`• 즉시할인: ${formatWon(r.discount)}`);
+      lines.push(`• 배달비 부담: ${formatWon(r.delivery)}`);
+      lines.push(`• 총 플랫폼 공제: ${formatWon(r.deduct)}`);
+      lines.push(`• 최종 남는 금액: ${pNetText}`);
+      lines.push(`• 최종 마진율: ${r.margin.toFixed(1)}% (${pInfo.note})`);
+      lines.push('');
+    });
+    lines.push(checkedPlatforms.length
+      ? '※ 플랫폼 수수료·즉시할인·배달비는 입력한 기준값으로 계산한 예상치예요. 실제 정산 금액과 다를 수 있어요.'
+      : '※ 재료 원가 기준 단순 계산이에요. 배민·쿠팡 수수료, 배달비, 인건비 등은 따로 확인해 주세요.');
+    const baseTitle = s.sale > 0
+      ? `메뉴 원가율 ${s.rate.toFixed(1)}% · 총 원가 ${formatWon(s.totalCost)}`
+      : `재료 원가 계산 · 총 원가 ${formatWon(s.totalCost)}`;
+    const platformTitle = checkedPlatforms
+      .filter((r) => r.margin != null)
+      .map((r) => `${r.platform.name} 마진 ${r.margin.toFixed(1)}%`)
+      .join(' · ');
+    const title = platformTitle ? `${baseTitle} · ${platformTitle}` : baseTitle;
+    return { category: '원가율 계산', title, body: lines.join('\n') };
+  }
+
+  function handleCalcPost() {
+    const s = readCalcSummary();
+    if (s.totalCost <= 0 && s.sale <= 0) {
+      toast('재료 가격이나 판매가를 먼저 입력해 주세요.', 'error');
+      return;
+    }
+    const openDraft = () => openCompose(buildCalcDraft());
+    if (!state.session) {
+      requireLogin(openDraft);
+      return;
+    }
+    openDraft();
+  }
+
+  function initCalc() {
+    if (!$('calcPanel')) return;
+    addCalcRow(false);
+    $('calcAddBtn').addEventListener('click', () => addCalcRow(true));
+    $('calcRows').addEventListener('input', recalcCalc);
+    $('calcRows').addEventListener('click', (event) => {
+      const del = event.target.closest('.calc-row-del');
+      if (!del) return;
+      const row = del.closest('.calc-row');
+      if (!row) return;
+      if ($('calcRows').children.length <= 1) {
+        // 마지막 한 줄은 지우지 않고 빈 값으로 되돌린다
+        row.querySelector('.calc-name').value = '';
+        row.querySelector('.calc-price').value = '';
+        row.querySelector('.calc-usage').value = '100';
+      } else {
+        row.remove();
+      }
+      recalcCalc();
+    });
+    $('calcSalePrice').addEventListener('input', recalcCalc);
+    $('calcExtraCost').addEventListener('input', recalcCalc);
+    $('calcPlatform').addEventListener('input', recalcCalc);
+    $('calcPlatform').addEventListener('change', recalcCalc);
+    $('calcResetBtn').addEventListener('click', resetCalc);
+    $('calcPostBtn').addEventListener('click', handleCalcPost);
+    recalcCalc();
+  }
+
+  /* ===================== 이벤트 연결 ===================== */
+  function wireEvents() {
+    /* 테마 */
+    $('themeToggle').addEventListener('click', toggleTheme);
+
+    /* 인증 */
+    $('authBtn').addEventListener('click', () => openAuth('login'));
+    $('userChip').addEventListener('click', openAccount);
+    $('authClose').addEventListener('click', closeAuth);
+    $('authTabLogin').addEventListener('click', () => setAuthMode('login'));
+    $('authTabSignup').addEventListener('click', () => setAuthMode('signup'));
+    $('goSignup').addEventListener('click', () => setAuthMode('signup'));
+    $('goLogin').addEventListener('click', () => setAuthMode('login'));
+    $('loginForm').addEventListener('submit', handleLoginSubmit);
+    $('signupForm').addEventListener('submit', handleSignupSubmit);
+    $('loginId').addEventListener('input', () => { $('loginError').textContent = ''; $('loginId').classList.remove('invalid'); });
+    $('loginPassword').addEventListener('input', () => { $('loginError').textContent = ''; $('loginPassword').classList.remove('invalid'); });
+    ['signupId', 'signupNickname', 'signupPassword', 'signupPasswordConfirm'].forEach((id) => {
+      $(id).addEventListener('input', () => { $(id).classList.remove('invalid'); });
+    });
+    $('accountClose').addEventListener('click', () => closeOverlay($('accountOverlay')));
+    $('accountLogout').addEventListener('click', logout);
+
+    /* 회원 · 권한 관리 */
+    $('roleManageBtn').addEventListener('click', openRoleModal);
+    const adminBarBtn = $('adminBarBtn');
+    if (adminBarBtn) adminBarBtn.addEventListener('click', openRoleModal);
+    $('accountRoleBtn').addEventListener('click', () => {
+      closeOverlay($('accountOverlay'));
+      openRoleModal();
+    });
+    $('roleClose').addEventListener('click', () => closeOverlay($('roleOverlay')));
+    const roleRefreshBtn = $('roleRefreshBtn');
+    if (roleRefreshBtn) {
+      roleRefreshBtn.addEventListener('click', () => {
+        if (PREVIEW_MODE) renderRoleList();
+        else loadAccountsFromServer();
+      });
+    }
+    const roleSearchInput = $('roleSearchInput');
+    if (roleSearchInput) {
+      roleSearchInput.addEventListener('input', (event) => {
+        state.roleQuery = event.target.value || '';
+        renderRoleList();
+      });
+    }
+    $('roleAddForm').addEventListener('submit', handleRoleAddSubmit);
+    $('roleAddInput').addEventListener('input', () => {
+      $('roleAddError').textContent = '';
+      $('roleAddInput').classList.remove('invalid');
+    });
+    $('roleList').addEventListener('click', async (event) => {
+      const btn = event.target.closest('button[data-role-action]');
+      if (!btn || btn.disabled) return;
+      const userId = btn.dataset.userId;
+      btn.disabled = true;
+      try {
+        if (btn.dataset.roleAction === 'grant') {
+          const res = await grantAdminRole(userId);
+          if (!res.ok) toast(roleFailureMessage(res.reason), 'error');
+        } else if (btn.dataset.roleAction === 'revoke') {
+          const res = await revokeAdminRole(userId);
+          if (!res.ok) toast(roleFailureMessage(res.reason), 'error');
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    $('baeminLockLogin').addEventListener('click', () => openAuth('login'));
+    $('coupangLockLogin').addEventListener('click', () => openAuth('login'));
+
+    /* 게시판 관리 (관리자) */
+    const boardManageBtn = $('boardManageBtn');
+    if (boardManageBtn) boardManageBtn.addEventListener('click', openBoardModal);
+    const adminBarBoardBtn = $('adminBarBoardBtn');
+    if (adminBarBoardBtn) adminBarBoardBtn.addEventListener('click', openBoardModal);
+    $('boardClose').addEventListener('click', () => closeOverlay($('boardOverlay')));
+    $('boardRefreshBtn').addEventListener('click', () => loadBoards({ spinner: true }));
+    $('boardAddForm').addEventListener('submit', handleBoardAddSubmit);
+    $('boardNameInput').addEventListener('input', () => {
+      $('boardAddError').textContent = '';
+      $('boardNameInput').classList.remove('invalid');
+    });
+    $('boardDescInput').addEventListener('input', () => {
+      $('boardAddError').textContent = '';
+    });
+    $('boardList').addEventListener('click', (event) => {
+      const btn = event.target.closest('button[data-board-action="delete"]');
+      if (!btn || btn.disabled) return;
+      requestDeleteBoard(btn.dataset.boardName);
+    });
+
+    /* 검색 */
+    let searchTimer = null;
+    $('searchInput').addEventListener('input', (event) => {
+      const value = event.target.value;
+      $('searchClear').hidden = !value;
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => {
+        state.query = value;
+        renderFeed({ animate: false });
+      }, 110);
+    });
+    $('searchClear').addEventListener('click', () => {
+      const input = $('searchInput');
+      input.value = '';
+      state.query = '';
+      $('searchClear').hidden = true;
+      renderFeed({ animate: false });
+      input.focus();
+    });
+
+    /* 글쓰기 / 자료실 진입 */
+    $('headerWriteBtn').addEventListener('click', primaryWriteAction);
+    $('fabWrite').addEventListener('click', primaryWriteAction);
+    $('emptyWriteBtn').addEventListener('click', primaryWriteAction);
+    $('resourceOpenBtn').addEventListener('click', openResourceCompose);
+
+    /* 글쓰기 시트 */
+    $('composeClose').addEventListener('click', closeCompose);
+    $('composeCancel').addEventListener('click', closeCompose);
+    $('composeForm').addEventListener('submit', handleComposeSubmit);
+    $('composeFileInput').addEventListener('change', (event) => handleFilePicked('compose', event.target.files));
+    $('postTitle').addEventListener('input', () => {
+      $('postTitle').classList.remove('invalid');
+      $('postTitleError').textContent = '';
+      updateCounters();
+    });
+    $('postBody').addEventListener('input', () => {
+      $('postBody').classList.remove('invalid');
+      $('postBodyError').textContent = '';
+      updateCounters();
+    });
+
+    /* 자료실 업로드 시트 */
+    $('resourceClose').addEventListener('click', closeResource);
+    $('resourceCancel').addEventListener('click', closeResource);
+    $('resourceForm').addEventListener('submit', handleResourceSubmit);
+    $('resourceFileInput').addEventListener('change', (event) => handleFilePicked('resource', event.target.files));
+    $('resourceTitleInput').addEventListener('input', () => {
+      $('resourceTitleInput').classList.remove('invalid');
+      $('resourceTitleError').textContent = '';
+      updateResourceCounters();
+    });
+    $('resourceDesc').addEventListener('input', () => {
+      $('resourceDesc').classList.remove('invalid');
+      $('resourceDescError').textContent = '';
+      updateResourceCounters();
+    });
+
+    /* 상세 화면 */
+    $('backBtn').addEventListener('click', goBackToFeed);
+    $('deletePostBtn').addEventListener('click', requestDeletePost);
+
+    /* 삭제 확인 */
+    $('confirmCancel').addEventListener('click', closeConfirm);
+    $('confirmOk').addEventListener('click', runConfirmAction);
+
+    /* 오버레이 바깥 클릭 */
+    [
+      ['composeOverlay', closeCompose],
+      ['resourceOverlay', closeResource],
+      ['authOverlay', closeAuth],
+      ['accountOverlay', () => closeOverlay($('accountOverlay'))],
+      ['roleOverlay', () => closeOverlay($('roleOverlay'))],
+      ['boardOverlay', () => closeOverlay($('boardOverlay'))],
+      ['confirmOverlay', closeConfirm]
+    ].forEach(([id, fn]) => {
+      $(id).addEventListener('click', (event) => {
+        if (event.target === $(id)) fn();
+      });
+    });
+
+    /* 브랜드 홈 / 해시 이동 / ESC */
+    $('brandHome').addEventListener('click', (event) => {
+      event.preventDefault();
+      if (!$('detailView').hidden) goBackToFeed();
+      else window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+
+    window.addEventListener('popstate', () => {
+      const id = parsePostHash();
+      if (id != null) openDetail(id);
+      else showFeedView();
+    });
+
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      if (!$('confirmOverlay').hidden) closeConfirm();
+      else if (!$('boardOverlay').hidden) closeOverlay($('boardOverlay'));
+      else if (!$('roleOverlay').hidden) closeOverlay($('roleOverlay'));
+      else if (!$('accountOverlay').hidden) closeOverlay($('accountOverlay'));
+      else if (!$('authOverlay').hidden) closeAuth();
+      else if (!$('resourceOverlay').hidden) closeResource();
+      else if (!$('composeOverlay').hidden) closeCompose();
+    });
+
+    /* 미리보기 초기화 */
+    $('resetPreviewBtn').addEventListener('click', () => {
+      if (!PREVIEW_MODE) return;
+      if (!window.confirm('예시 데이터를 처음 상태로 되돌릴까요? 지금까지 쓴 글·댓글·파일은 사라지고, 가입한 계정과 로그인 상태는 유지돼요.')) return;
+      try { previewDb.reset(); } catch (e) { toast('초기화하지 못했어요.', 'error'); return; }
+      state.category = '전체';
+      state.query = '';
+      $('searchInput').value = '';
+      $('searchClear').hidden = true;
+      loadBoards();
+      renderChips();
+      refreshPosts().then(() => toast('예시 데이터를 초기화했어요'));
+    });
+  }
+
+  /* ===================== 초기화 ===================== */
+  async function init() {
+    state.session = loadStoredSession();
+    if (window.BOSS_STORE_CONTROL) {
+      window.BOSS_STORE_CONTROL.mount({
+        getSession: () => state.session,
+        isAdmin: () => isAdminUser(),
+        isPreview: () => PREVIEW_MODE,
+        supabaseUrl: SUPABASE_URL,
+        supabaseKey: SUPABASE_KEY,
+        toast: toast
+      });
+    }
+    applyStoredTheme();
+    updateAuthUI();
+    setupModeUI();
+    renderChips();
+    renderComposeCategories();
+    renderResourceCategories();
+    updateCounters();
+    updateResourceCounters();
+    initCalc();
+    wireEvents();
+    state.loading = true;
+    renderFeed();
+
+    // Supabase 모드: 저장된 세션이 일반 회원이면 서버 기준으로 관리자 승격 여부 확인
+    if (state.session && state.session.role !== 'admin') {
+      refreshSessionRoleFromServer();
+    }
+
+    await loadBoards();
+    await refreshPosts();
+
+    const initialId = parsePostHash();
+    if (initialId != null) openDetail(initialId);
+  }
+
+  // 디버그/테스트용 핸들 (앱 동작에는 영향 없음, 민감 정보 없음)
+  window.__BOSS_TALK__ = {
+    mode: PREVIEW_MODE ? 'preview' : 'supabase',
+    errors: runtimeErrors,
+    sha256Hex,
+    sha256Fallback,
+    makePasswordHash,
+    getSession: () => state.session,
+    boards: () => state.boards.map((b) => Object.assign({}, b)),
+    boardFallback: () => state.boardFallback,
+    loadBoards: () => loadBoards({ spinner: true }),
+    dashboardStatus: () => state.dashboardStatus,
+    hasDashboardData: () => Boolean(state.dashboardData),
+    reloadDashboard: () => loadDashboardData(true),
+    version: '2.4.0'
+  };
+
+  init().catch((err) => {
+    console.error('[사장님 톡] 초기화 실패', err);
+    runtimeErrors.push(String(err));
+    state.loading = false;
+    state.loadError = true;
+    renderFeed();
+  });
+})();
