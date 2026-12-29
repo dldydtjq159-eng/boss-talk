@@ -18,10 +18,11 @@
 --    이름 'boss-talk-files', Public bucket 체크 후 Create 해 주세요.
 --    (아래 7)번 SQL이 자동 생성도 시도합니다. 실패해도 위 방법으로 만들면 됩니다.)
 --
--- ▶ 관리자 계정: dldydtjq159 (role=admin).
+-- ▶ 관리자 계정: dldydtjq159 (role=admin, 최고 관리자).
 --    비밀번호는 평문으로 저장하지 않으며, config.js 의 adminAccount 와
 --    같은 랜덤 솔트 + SHA-256 해시가 아래 accounts 시드에 들어갑니다.
 --    비밀번호를 바꾸면 config.js 와 이 accounts 행을 함께 갱신하세요.
+--    추가 관리자 권한은 accounts.role = 'admin' 으로 부여합니다(아래 안내 참고).
 -- =========================================================
 
 -- ---------------------------------------------------------
@@ -74,6 +75,15 @@ create table if not exists public.files (
 
 -- 회원 계정 (랜덤 솔트 + SHA-256 해시, 세션 토큰)
 -- ※ 비밀번호 평문은 어디에도 저장하지 않습니다.
+-- [관리자 권한 role] member(기본값) | admin
+--   · 최고 관리자 dldydtjq159 는 항상 admin 이며 본인 권한을 회수할 수 없습니다.
+--   · 다른 계정에 관리자 권한을 줄 때(DB 모드 SQL 예시):
+--       update public.accounts set role = 'admin'  where user_id = '아이디';
+--       update public.accounts set role = 'member' where user_id = '아이디';
+--   · 브라우저 미리보기 모드(또는 DB 연결 전)에서는 같은 목록을
+--     localStorage 'bossTalk.adminGrants.v1' 에 저장하며, 화면의
+--     '관리자 권한 관리' 모달에서 부여·회수할 수 있습니다.
+--   · 배민·쿠팡 정산 대시보드는 role 이 admin 인 계정에만 보입니다.
 create table if not exists public.accounts (
   user_id text primary key check (user_id ~ '^[a-z0-9_]{4,20}$'),
   nickname text not null check (char_length(btrim(nickname)) between 2 and 12),

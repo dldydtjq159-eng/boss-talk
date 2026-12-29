@@ -71,7 +71,8 @@
     accounts: 'bossTalk.accounts.v1',
     session: 'bossTalk.session.v1',
     clientId: 'bossTalk.clientId',
-    theme: 'bossTalk.theme'
+    theme: 'bossTalk.theme',
+    adminGrants: 'bossTalk.adminGrants.v1'
   };
 
   /* ===================== DOM 헬퍼 ===================== */
@@ -114,6 +115,40 @@
   /* ===================== 유틸 ===================== */
   function normalizeUserId(value) {
     return String(value || '').trim().toLowerCase();
+  }
+
+  /* ===================== 관리자 권한(role) =====================
+     · 최고 관리자(owner) = ADMIN_ID (항상 관리자, 자기 권한 회수 불가)
+     · 관리자 권한 부여 목록은 localStorage 'bossTalk.adminGrants.v1' 에 저장
+       (미리보기 모드에서는 가입 계정의 role 값도 함께 맞춤)
+     · Supabase 모드에서는 같은 역할을 accounts.role 컬럼이 담당함       */
+  function isOwnerId(userId) {
+    return normalizeUserId(userId) === ADMIN_ID;
+  }
+
+  function readAdminGrants() {
+    try {
+      const raw = localStorage.getItem(LS.adminGrants);
+      const parsed = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(parsed)) return [];
+      return Array.from(new Set(parsed.map(normalizeUserId).filter((id) => id && id !== ADMIN_ID)));
+    } catch (e) { return []; }
+  }
+
+  function writeAdminGrants(list) {
+    const clean = Array.from(new Set(
+      (list || []).map(normalizeUserId).filter((id) => id && id !== ADMIN_ID)
+    ));
+    try { localStorage.setItem(LS.adminGrants, JSON.stringify(clean)); } catch (e) { /* 무시 */ }
+    return clean;
+  }
+
+  function isAdminUser(session) {
+    const s = session === undefined ? state.session : session;
+    if (!s || !s.userId) return false;
+    if (isOwnerId(s.userId)) return true;
+    if (s.role === 'admin') return true;
+    return readAdminGrants().includes(normalizeUserId(s.userId));
   }
 
   function maxFileMB() {
@@ -759,7 +794,7 @@
         session: {
           userId: acc.userId,
           nickname: acc.nickname,
-          role: acc.role || 'member',
+          role: (acc.role === 'admin' || readAdminGrants().includes(acc.userId)) ? 'admin' : 'member',
           token: acc.token || `local-${acc.userId}`
         }
       };
@@ -1153,12 +1188,13 @@
       if (PREVIEW_MODE) {
         const acc = previewAccounts.read().find((a) => a.userId === userId);
         if (!acc) return null;
-        return { userId: acc.userId, nickname: acc.nickname, role: acc.role || 'member', token: s.token || acc.token || null };
+        const admin = acc.role === 'admin' || readAdminGrants().includes(acc.userId);
+        return { userId: acc.userId, nickname: acc.nickname, role: admin ? 'admin' : 'member', token: s.token || acc.token || null };
       }
       return {
         userId,
         nickname: s.nickname || userId,
-        role: s.role || 'member',
+        role: (s.role === 'admin' || readAdminGrants().includes(userId)) ? 'admin' : 'member',
         token: s.token || null
       };
     } catch (e) {
@@ -1181,23 +1217,30 @@
 
   function canDelete(item) {
     if (!state.session || !item) return false;
-    if (state.session.role === 'admin') return true;
+    if (isAdminUser()) return true;
     return item.author_id === state.session.userId;
   }
 
   function updateAuthUI() {
     const loggedIn = Boolean(state.session);
+    const admin = isAdminUser();
     $('authBtn').hidden = loggedIn;
     $('userChip').hidden = !loggedIn;
+    const roleManageBtn = $('roleManageBtn');
+    if (roleManageBtn) roleManageBtn.hidden = !admin;
+    const accountRoleBtn = $('accountRoleBtn');
+    if (accountRoleBtn) accountRoleBtn.hidden = !admin;
     if (loggedIn) {
       const name = state.session.nickname || state.session.userId;
       $('userChipName').textContent = name;
       $('userChipAvatar').textContent = name.trim().charAt(0) || '?';
-      $('userChipAvatar').style.background = state.session.role === 'admin'
+      $('userChipAvatar').style.background = admin
         ? 'linear-gradient(140deg, #F5C76A, #E23744)'
         : `linear-gradient(140deg, ${avatarColor(name)}, ${avatarColor(name + 'x')})`;
       $('userChip').setAttribute('aria-label', `${name}님 계정 열기`);
     }
+    if (!admin && $('roleOverlay') && !$('roleOverlay').hidden) closeOverlay($('roleOverlay'));
+    updateDashAccess();
     if (!$('detailView').hidden && state.detail) {
       renderDetail({ keepScroll: true, keepDraft: true });
     }
@@ -1432,12 +1475,157 @@
     const s = state.session;
     if (!s) return;
     const name = s.nickname || s.userId;
+    const admin = isAdminUser(s);
     $('accountAvatar').textContent = name.trim().charAt(0) || '?';
     $('accountNickname').textContent = name;
-    $('accountRole').textContent = s.role === 'admin' ? '관리자' : '회원';
-    $('accountRole').classList.toggle('admin', s.role === 'admin');
+    $('accountRole').textContent = isOwnerId(s.userId) ? '최고 관리자' : (admin ? '관리자' : '일반 회원');
+    $('accountRole').classList.toggle('admin', admin);
+    $('accountRole').classList.toggle('owner', isOwnerId(s.userId));
     $('accountUserId').textContent = `@${s.userId}`;
+    const accountRoleBtn = $('accountRoleBtn');
+    if (accountRoleBtn) accountRoleBtn.hidden = !admin;
     openOverlay($('accountOverlay'));
+  }
+
+  /* ===================== 관리자 권한 관리 ===================== */
+  function getRegisteredMembers() {
+    return PREVIEW_MODE ? previewAccounts.read() : [];
+  }
+
+  function collectRoleRows() {
+    const rows = [];
+    const seen = new Set([ADMIN_ID]);
+    rows.push({ userId: ADMIN_ID, nickname: ADMIN_NICKNAME, level: 'owner', registered: true });
+    const grants = readAdminGrants();
+    getRegisteredMembers().forEach((acc) => {
+      const id = normalizeUserId(acc.userId);
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      const admin = acc.role === 'admin' || grants.includes(id);
+      rows.push({ userId: id, nickname: acc.nickname || id, level: admin ? 'admin' : 'member', registered: true });
+    });
+    grants.forEach((id) => {
+      if (seen.has(id)) return;
+      seen.add(id);
+      rows.push({ userId: id, nickname: id, level: 'admin', registered: false });
+    });
+    return rows;
+  }
+
+  function renderRoleList() {
+    const list = $('roleList');
+    if (!list) return;
+    list.textContent = '';
+    collectRoleRows().forEach((row) => {
+      const li = document.createElement('li');
+      li.className = 'role-row';
+
+      const info = div('role-row-info');
+      const nameRow = div('role-row-name');
+      nameRow.append(span('role-row-nick', row.nickname));
+      const badge = span(
+        'role-badge' + (row.level === 'owner' ? ' admin owner' : row.level === 'admin' ? ' admin' : ''),
+        row.level === 'owner' ? '최고 관리자' : row.level === 'admin' ? '관리자' : '일반 회원'
+      );
+      nameRow.append(badge);
+      if (!row.registered) nameRow.append(span('role-badge pre', '사전 지정'));
+      info.append(nameRow, span('role-row-id', `@${row.userId}${row.registered ? '' : ' · 아직 가입 전'}`));
+
+      const actionBox = div('role-row-action');
+      if (row.level === 'owner') {
+        actionBox.append(span('role-self-note', '본인 권한은 회수 불가'));
+      } else {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-sm ' + (row.level === 'admin' ? 'btn-role-revoke' : 'btn-role-grant');
+        btn.textContent = row.level === 'admin' ? '권한 회수' : '관리자 부여';
+        btn.dataset.roleAction = row.level === 'admin' ? 'revoke' : 'grant';
+        btn.dataset.userId = row.userId;
+        actionBox.append(btn);
+      }
+      li.append(info, actionBox);
+      list.append(li);
+    });
+
+    if (!PREVIEW_MODE) {
+      const li = document.createElement('li');
+      li.className = 'role-empty';
+      li.textContent = 'DB 모드에서는 이 브라우저에서 지정한 아이디만 표시돼요. 다른 계정 권한은 accounts.role 값을 admin/member로 바꿔 주세요.';
+      list.append(li);
+    }
+  }
+
+  function applyRoleToPreviewAccount(userId, role) {
+    if (!PREVIEW_MODE) return;
+    const list = previewAccounts.read();
+    const acc = list.find((a) => a.userId === userId);
+    if (!acc || acc.role === role) return;
+    acc.role = role;
+    try { previewAccounts.write(list); } catch (e) { /* 무시 */ }
+  }
+
+  function grantAdminRole(userId) {
+    const id = normalizeUserId(userId);
+    if (!id || isOwnerId(id)) return false;
+    const grants = readAdminGrants();
+    if (!grants.includes(id)) writeAdminGrants(grants.concat(id));
+    applyRoleToPreviewAccount(id, 'admin');
+    if (state.session && normalizeUserId(state.session.userId) === id && state.session.role !== 'admin') {
+      setSession(Object.assign({}, state.session, { role: 'admin' }));
+    }
+    renderRoleList();
+    updateDashAccess();
+    toast(`${id} 계정에 관리자 권한을 줬어요`);
+    return true;
+  }
+
+  function revokeAdminRole(userId) {
+    const id = normalizeUserId(userId);
+    if (isOwnerId(id)) {
+      toast('최고 관리자의 권한은 회수할 수 없어요', 'error');
+      return false;
+    }
+    writeAdminGrants(readAdminGrants().filter((x) => x !== id));
+    applyRoleToPreviewAccount(id, 'member');
+    if (state.session && normalizeUserId(state.session.userId) === id) {
+      setSession(Object.assign({}, state.session, { role: 'member' }));
+    }
+    renderRoleList();
+    updateDashAccess();
+    toast(`${id} 계정의 관리자 권한을 회수했어요`);
+    return true;
+  }
+
+  function openRoleModal() {
+    if (!isAdminUser()) {
+      toast('관리자 권한이 있는 계정만 열 수 있어요', 'error');
+      return;
+    }
+    $('roleAddError').textContent = '';
+    $('roleAddInput').classList.remove('invalid');
+    renderRoleList();
+    openOverlay($('roleOverlay'));
+  }
+
+  function handleRoleAddSubmit(event) {
+    event.preventDefault();
+    const input = $('roleAddInput');
+    const err = $('roleAddError');
+    const id = normalizeUserId(input.value);
+    err.textContent = '';
+    input.classList.remove('invalid');
+    const invalid = (msg) => {
+      err.textContent = msg;
+      input.classList.add('invalid');
+      input.focus();
+    };
+    if (!id) return invalid('아이디를 입력해 주세요.');
+    if (!/^[a-z0-9_]{4,20}$/.test(id)) return invalid('아이디는 영문 소문자·숫자·밑줄(_) 4~20자예요.');
+    if (isOwnerId(id)) return invalid('최고 관리자 아이디는 이미 관리자예요.');
+    if (readAdminGrants().includes(id)) return invalid('이미 관리자로 지정된 아이디예요.');
+    grantAdminRole(id);
+    input.value = '';
+    return undefined;
   }
 
   function logout() {
@@ -1465,7 +1653,7 @@
     const timer = setTimeout(() => {
       overlay.hidden = true;
       if ($('composeOverlay').hidden && $('resourceOverlay').hidden && $('authOverlay').hidden &&
-          $('accountOverlay').hidden && $('confirmOverlay').hidden) {
+          $('accountOverlay').hidden && $('confirmOverlay').hidden && $('roleOverlay').hidden) {
         document.body.classList.remove('modal-open');
       }
     }, 260);
@@ -1703,10 +1891,7 @@
     if (baeminBanner) baeminBanner.hidden = state.category !== '배민';
     const coupangBanner = $('coupangBanner');
     if (coupangBanner) coupangBanner.hidden = state.category !== '쿠팡';
-    const baeminDashCard = $('baeminDashCard');
-    if (baeminDashCard) baeminDashCard.hidden = state.category !== '배민';
-    const coupangDashCard = $('coupangDashCard');
-    if (coupangDashCard) coupangDashCard.hidden = state.category !== '쿠팡';
+    updateDashAccess();
 
     const listBox = $('feedList');
     const empty = $('feedEmpty');
@@ -1770,6 +1955,31 @@
     const fragment = document.createDocumentFragment();
     list.forEach((post, i) => fragment.append(buildPostCard(post, i, animate)));
     listBox.append(fragment);
+  }
+
+  /* 배민·쿠팡 인라인 대시보드는 관리자 권한이 있는 계정에만 노출하고,
+     비로그인·일반 회원에게는 잠금 카드를 보여 줍니다. */
+  function updateDashAccess() {
+    const admin = isAdminUser();
+    const loggedIn = Boolean(state.session);
+    const onBaemin = state.category === '배민';
+    const onCoupang = state.category === '쿠팡';
+
+    const baeminDash = $('baeminDashCard');
+    if (baeminDash) baeminDash.hidden = !(onBaemin && admin);
+    const coupangDash = $('coupangDashCard');
+    if (coupangDash) coupangDash.hidden = !(onCoupang && admin);
+    const baeminLock = $('baeminDashLock');
+    if (baeminLock) baeminLock.hidden = !(onBaemin && !admin);
+    const coupangLock = $('coupangDashLock');
+    if (coupangLock) coupangLock.hidden = !(onCoupang && !admin);
+
+    ['baemin', 'coupang'].forEach((key) => {
+      const loginBtn = $(`${key}LockLogin`);
+      const memberMsg = $(`${key}LockMember`);
+      if (loginBtn) loginBtn.hidden = loggedIn;
+      if (memberMsg) memberMsg.hidden = !loggedIn;
+    });
   }
 
   function renderChips() {
@@ -3112,6 +3322,28 @@
     $('accountClose').addEventListener('click', () => closeOverlay($('accountOverlay')));
     $('accountLogout').addEventListener('click', logout);
 
+    /* 관리자 권한 관리 */
+    $('roleManageBtn').addEventListener('click', openRoleModal);
+    $('accountRoleBtn').addEventListener('click', () => {
+      closeOverlay($('accountOverlay'));
+      openRoleModal();
+    });
+    $('roleClose').addEventListener('click', () => closeOverlay($('roleOverlay')));
+    $('roleAddForm').addEventListener('submit', handleRoleAddSubmit);
+    $('roleAddInput').addEventListener('input', () => {
+      $('roleAddError').textContent = '';
+      $('roleAddInput').classList.remove('invalid');
+    });
+    $('roleList').addEventListener('click', (event) => {
+      const btn = event.target.closest('button[data-role-action]');
+      if (!btn) return;
+      const userId = btn.dataset.userId;
+      if (btn.dataset.roleAction === 'grant') grantAdminRole(userId);
+      else if (btn.dataset.roleAction === 'revoke') revokeAdminRole(userId);
+    });
+    $('baeminLockLogin').addEventListener('click', () => openAuth('login'));
+    $('coupangLockLogin').addEventListener('click', () => openAuth('login'));
+
     /* 검색 */
     let searchTimer = null;
     $('searchInput').addEventListener('input', (event) => {
@@ -3184,6 +3416,7 @@
       ['resourceOverlay', closeResource],
       ['authOverlay', closeAuth],
       ['accountOverlay', () => closeOverlay($('accountOverlay'))],
+      ['roleOverlay', () => closeOverlay($('roleOverlay'))],
       ['confirmOverlay', closeConfirm]
     ].forEach(([id, fn]) => {
       $(id).addEventListener('click', (event) => {
@@ -3207,6 +3440,7 @@
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape') return;
       if (!$('confirmOverlay').hidden) closeConfirm();
+      else if (!$('roleOverlay').hidden) closeOverlay($('roleOverlay'));
       else if (!$('accountOverlay').hidden) closeOverlay($('accountOverlay'));
       else if (!$('authOverlay').hidden) closeAuth();
       else if (!$('resourceOverlay').hidden) closeResource();

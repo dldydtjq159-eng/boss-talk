@@ -30,6 +30,10 @@
       <button class="icon-btn" id="themeToggle" type="button" aria-label="라이트 모드로 전환">
         <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
       </button>
+      <button class="role-manage-btn" id="roleManageBtn" type="button" hidden aria-label="관리자 권한 관리" title="권한 관리">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.4-2.9 8.2-7 9.6-4.1-1.4-7-5.2-7-9.6V6z"/><path d="M9 12l2 2 4-4"/></svg>
+        <span class="role-manage-text">권한 관리</span>
+      </button>
       <button class="auth-btn" id="authBtn" type="button">로그인</button>
       <button class="user-chip" id="userChip" type="button" hidden aria-label="내 계정">
         <span class="user-chip-avatar" id="userChipAvatar" aria-hidden="true">?</span>
@@ -261,52 +265,32 @@
       </div>
     </div>
 
-    <!-- ================= 배민 정산 대시보드 카드 (배민 탭에서만 표시) ================= -->
-    <section class="dash-card dash-card--baemin" id="baeminDashCard" hidden aria-label="배민 정산·일일 판매 대시보드">
-      <div class="dash-head">
-        <h2 class="dash-title"><span class="dash-emoji" aria-hidden="true">📊</span> 배민 정산·일일 판매 대시보드</h2>
-        <span class="dash-tag">비공개</span>
-      </div>
-      <p class="dash-sub">배민 매장의 정산 예정 금액과 최근 7일 판매 흐름을 한 번에 확인하세요.</p>
-      <ul class="dash-items">
-        <li><span class="dash-check" aria-hidden="true">✓</span>정산 예정 금액</li>
-        <li><span class="dash-check" aria-hidden="true">✓</span>최근 7일 일일 판매금액 (오픈~마감)</li>
-        <li><span class="dash-check" aria-hidden="true">✓</span>매장별 7일 주문 내역</li>
-        <li><span class="dash-check" aria-hidden="true">✓</span>14일 입금 완료 내역</li>
-      </ul>
-      <a class="dash-open" href="pickle://mini-app?id=1005e345-28b3-47fd-af44-988441c7b2f5">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="M7 16v-5M12 16V8M17 16v-8"/></svg>
-        <span>배민 대시보드 열기</span>
-        <svg class="dash-open-arrow" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
-      </a>
-      <p class="dash-note">
-        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
-        <span>실제 금액은 공개 페이지 노출 방지를 위해 사장님 비공개 미니앱에서만 열립니다.</span>
-      </p>
+    <!-- ================= 배민 정산 대시보드 (관리자 + 배민 탭에서만 표시 · dashboard.js가 내용을 채움) ================= -->
+    <section class="dash-card dash-card--baemin" id="baeminDashCard" hidden aria-label="배민 정산·일일 판매 대시보드"></section>
+
+    <!-- ================= 배민 대시보드 잠금 카드 (비로그인·일반 회원 + 배민 탭에서만 표시) ================= -->
+    <section class="dash-lock dash-lock--baemin" id="baeminDashLock" hidden aria-label="배민 관리자 전용 대시보드 잠금">
+      <span class="dash-lock-ic" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10.5" width="16" height="11" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.5" r="1.4"/><path d="M12 16.9v2.2"/></svg>
+      </span>
+      <h2 class="dash-lock-title">🔒 관리자 전용 대시보드</h2>
+      <p class="dash-lock-desc">정산 예정 금액과 최근 7일 일일 판매금액은 관리자 권한이 있는 계정만 확인할 수 있습니다.</p>
+      <p class="dash-lock-member" id="baeminLockMember" hidden>현재 계정은 일반 회원입니다. 최고 관리자에게 권한을 요청하세요.</p>
+      <button class="dash-lock-btn" id="baeminLockLogin" type="button">로그인</button>
     </section>
 
-    <!-- ================= 쿠팡 정산 대시보드 카드 (쿠팡 탭에서만 표시) ================= -->
-    <section class="dash-card dash-card--coupang" id="coupangDashCard" hidden aria-label="쿠팡 정산·일일 판매 대시보드">
-      <div class="dash-head">
-        <h2 class="dash-title"><span class="dash-emoji" aria-hidden="true">📊</span> 쿠팡 정산·일일 판매 대시보드</h2>
-        <span class="dash-tag">비공개</span>
-      </div>
-      <p class="dash-sub">쿠팡이츠 매장의 정산 예정 금액과 최근 7일 판매 흐름을 한 번에 확인하세요.</p>
-      <ul class="dash-items">
-        <li><span class="dash-check" aria-hidden="true">✓</span>매장별 정산 예정 금액</li>
-        <li><span class="dash-check" aria-hidden="true">✓</span>최근 7일 일일 판매금액 (오픈~마감)</li>
-        <li><span class="dash-check" aria-hidden="true">✓</span>14일 입금 완료 내역</li>
-        <li><span class="dash-check" aria-hidden="true">✓</span>미승인 매장 상태</li>
-      </ul>
-      <a class="dash-open" href="pickle://mini-app?id=1005e345-28b3-47fd-af44-988441c7b2f5">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="M7 16v-5M12 16V8M17 16v-8"/></svg>
-        <span>쿠팡 대시보드 열기</span>
-        <svg class="dash-open-arrow" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
-      </a>
-      <p class="dash-note">
-        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
-        <span>실제 금액은 공개 페이지 노출 방지를 위해 사장님 비공개 미니앱에서만 열립니다.</span>
-      </p>
+    <!-- ================= 쿠팡 정산 대시보드 (관리자 + 쿠팡 탭에서만 표시 · dashboard.js가 내용을 채움) ================= -->
+    <section class="dash-card dash-card--coupang" id="coupangDashCard" hidden aria-label="쿠팡 정산·일일 판매 대시보드"></section>
+
+    <!-- ================= 쿠팡 대시보드 잠금 카드 (비로그인·일반 회원 + 쿠팡 탭에서만 표시) ================= -->
+    <section class="dash-lock dash-lock--coupang" id="coupangDashLock" hidden aria-label="쿠팡 관리자 전용 대시보드 잠금">
+      <span class="dash-lock-ic" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10.5" width="16" height="11" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.5" r="1.4"/><path d="M12 16.9v2.2"/></svg>
+      </span>
+      <h2 class="dash-lock-title">🔒 관리자 전용 대시보드</h2>
+      <p class="dash-lock-desc">정산 예정 금액과 최근 7일 일일 판매금액은 관리자 권한이 있는 계정만 확인할 수 있습니다.</p>
+      <p class="dash-lock-member" id="coupangLockMember" hidden>현재 계정은 일반 회원입니다. 최고 관리자에게 권한을 요청하세요.</p>
+      <button class="dash-lock-btn" id="coupangLockLogin" type="button">로그인</button>
     </section>
 
     <div class="resource-banner" id="resourceBanner" hidden>
@@ -438,10 +422,39 @@
       </div>
     </div>
     <p class="dialog-desc account-note">로그인한 계정으로 글·댓글·자료실 업로드가 가능해요. 비밀번호는 해시로만 보관됩니다.</p>
+    <button class="btn btn-role" id="accountRoleBtn" type="button" hidden>
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.4-2.9 8.2-7 9.6-4.1-1.4-7-5.2-7-9.6V6z"/><path d="M9 12l2 2 4-4"/></svg>
+      <span>관리자 권한 관리</span>
+    </button>
     <div class="dialog-actions">
       <button class="btn btn-quiet" id="accountLogout" type="button">로그아웃</button>
       <button class="btn btn-primary" id="accountClose" type="button">닫기</button>
     </div>
+  </div>
+</div>
+
+<!-- ================= 관리자 권한 관리 다이얼로그 ================= -->
+<div class="overlay overlay-center" id="roleOverlay" hidden>
+  <div class="dialog role-dialog" role="dialog" aria-modal="true" aria-labelledby="roleTitle">
+    <div class="role-head">
+      <div>
+        <h2 id="roleTitle">관리자 권한 관리</h2>
+        <p class="dialog-desc role-desc">관리자 권한이 있는 계정만 배민·쿠팡 정산 대시보드를 볼 수 있어요. 최고 관리자는 본인 권한을 회수할 수 없어요.</p>
+      </div>
+      <button class="icon-btn" id="roleClose" type="button" aria-label="권한 관리 닫기">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <ul class="role-list" id="roleList" aria-live="polite"></ul>
+    <form class="role-add" id="roleAddForm" novalidate>
+      <label class="label" for="roleAddInput">아이디로 관리자 사전 지정</label>
+      <div class="role-add-row">
+        <input id="roleAddInput" class="input" type="text" maxlength="20" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="아이디 입력 (예: boss_kim)">
+        <button class="btn btn-primary role-add-btn" id="roleAddBtn" type="submit">관리자 추가</button>
+      </div>
+      <p class="field-error" id="roleAddError" role="alert"></p>
+      <p class="role-hint">아직 가입하지 않은 아이디도 미리 지정할 수 있어요. 지정한 권한은 이 브라우저에 저장되며, Supabase 연결 시에는 <code>schema.sql</code>의 <code>accounts.role</code> 컬럼도 <code>'admin'</code>으로 맞춰 주세요.</p>
+    </form>
   </div>
 </div>
 
@@ -566,6 +579,8 @@
 <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="true"></div>
 
 <script src="config.js"></script>
+<script src="dashboard-data.js"></script>
+<script src="dashboard.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
