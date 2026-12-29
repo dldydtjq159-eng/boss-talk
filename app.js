@@ -1703,6 +1703,10 @@
     if (baeminBanner) baeminBanner.hidden = state.category !== '배민';
     const coupangBanner = $('coupangBanner');
     if (coupangBanner) coupangBanner.hidden = state.category !== '쿠팡';
+    const baeminDashCard = $('baeminDashCard');
+    if (baeminDashCard) baeminDashCard.hidden = state.category !== '배민';
+    const coupangDashCard = $('coupangDashCard');
+    if (coupangDashCard) coupangDashCard.hidden = state.category !== '쿠팡';
 
     const listBox = $('feedList');
     const empty = $('feedEmpty');
