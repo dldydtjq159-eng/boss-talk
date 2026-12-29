@@ -3559,15 +3559,39 @@ a { color: inherit; }
 .install-btn[hidden] { display: none !important; }
 .install-btn:hover { filter: brightness(1.08); }
 .install-btn:active { transform: scale(0.96); }
-@media (max-width: 560px) {
-  .install-btn { width: 38px; padding: 0; justify-content: center; }
-  .install-btn-text { display: none; }
+
+/* 모바일에선 헤더 대신 mode-bar 의 컴팩트 폰 바로가기 배지를 보여줍니다 */
+.install-pill {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--gold) 50%, var(--line-strong));
+  background: var(--amber-soft);
+  color: var(--gold);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  transition: filter 0.15s ease, transform 0.1s ease;
 }
-@media (max-width: 340px) {
-  .install-btn { width: 34px; height: 34px; }
+.install-pill[hidden] { display: none !important; }
+.install-pill em {
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--amber-ink);
+  opacity: 0.85;
+}
+.install-pill:active { transform: scale(0.97); }
+@media (max-width: 560px) {
+  #installBtn { display: none !important; }
+  .install-pill { display: inline-flex; }
 }
 @media (display-mode: standalone) {
-  .install-btn { display: none !important; }
+  .install-btn, .install-pill { display: none !important; }
 }
 
 .install-dialog { width: min(380px, 100%); }

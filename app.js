@@ -5375,15 +5375,19 @@
   }
 
   function updateInstallButton() {
-    const btn = $('installBtn');
-    if (!btn) return;
-    btn.hidden = isStandaloneApp();
+    const hide = isStandaloneApp();
+    ['installBtn', 'installPill'].forEach((id) => {
+      const el = $(id);
+      if (el) el.hidden = hide;
+    });
   }
 
   function setupInstallUI() {
     updateInstallButton();
-    const btn = $('installBtn');
-    if (btn) btn.addEventListener('click', handleInstallClick);
+    ['installBtn', 'installPill'].forEach((id) => {
+      const el = $(id);
+      if (el) el.addEventListener('click', handleInstallClick);
+    });
     const closeBtn = $('installClose');
     if (closeBtn) closeBtn.addEventListener('click', () => closeOverlay($('installOverlay')));
     window.addEventListener('beforeinstallprompt', (event) => {
