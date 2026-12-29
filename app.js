@@ -4235,7 +4235,9 @@
       if (q) {
         $('emptyTitle').textContent = '검색 결과가 없어요';
         $('emptyDesc').textContent = `‘${q}’에 맞는 글이 없어요. 다른 검색어로 찾아보거나 첫 글을 남겨보세요.`;
-        $('emptyWriteBtn').textContent = state.category === '자료실' ? '자료 올리기' : '글쓰기';
+        $('emptyWriteBtn').textContent = state.category === '자료실'
+          ? '자료 올리기'
+          : state.category === RECIPE_CATEGORY ? '레시피 쓰기' : '글쓰기';
       } else if (state.category === '자료실') {
         $('emptyTitle').textContent = '등록된 자료가 아직 없어요';
         $('emptyDesc').textContent = '서식·가이드·메뉴 사진처럼 도움이 되는 파일을 첫 번째로 올려보세요.';
