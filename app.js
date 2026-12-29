@@ -2795,6 +2795,44 @@
     return `${n.toLocaleString('ko-KR')}원`;
   }
 
+  // 원가율 계산기 — 플랫폼별 수수료 반영(체크한 플랫폼만 표시·계산)
+  const CALC_PLATFORMS = [
+    {
+      key: 'baemin',
+      name: '배민',
+      toggleId: 'calcPlatBaemin',
+      cardId: 'calcBaeminCard',
+      feeId: 'calcBaeminFee',
+      discountId: 'calcBaeminDiscount',
+      deliveryId: 'calcBaeminDelivery',
+      resultId: 'calcBaeminResult',
+      marginId: 'calcBaeminMargin',
+      noteId: 'calcBaeminNote',
+      netId: 'calcBaeminNet',
+      commissionId: 'calcBaeminCommission',
+      deductId: 'calcBaeminDeduct',
+      formulaId: 'calcBaeminFormula',
+      defaults: { fee: 7.8, discount: 0, delivery: 3400 }
+    },
+    {
+      key: 'coupang',
+      name: '쿠팡이츠',
+      toggleId: 'calcPlatCoupang',
+      cardId: 'calcCoupangCard',
+      feeId: 'calcCoupangFee',
+      discountId: 'calcCoupangDiscount',
+      deliveryId: 'calcCoupangDelivery',
+      resultId: 'calcCoupangResult',
+      marginId: 'calcCoupangMargin',
+      noteId: 'calcCoupangNote',
+      netId: 'calcCoupangNet',
+      commissionId: 'calcCoupangCommission',
+      deductId: 'calcCoupangDeduct',
+      formulaId: 'calcCoupangFormula',
+      defaults: { fee: 7.8, discount: 0, delivery: 3400 }
+    }
+  ];
+
   function createCalcRow() {
     const row = document.createElement('div');
     row.className = 'calc-row';
@@ -2856,6 +2894,74 @@
     return { level: 'high', note: '40% 초과 · 원가 점검이 필요해요' };
   }
 
+  function calcMarginLevel(margin) {
+    if (margin == null) return { level: 'none', note: '판매가를 입력하면 마진율이 나와요' };
+    if (margin >= 25) return { level: 'good', note: '25% 이상 · 여유 있어요' };
+    if (margin >= 10) return { level: 'warn', note: '10~25% · 조금 빠듯해요' };
+    return { level: 'high', note: '10% 미만 · 수수료·원가 점검이 필요해요' };
+  }
+
+  function readPlatformCalc(p, sale, totalCost) {
+    const feeRaw = parseFloat($(p.feeId).value);
+    const feePct = isFinite(feeRaw) && feeRaw > 0 ? Math.min(feeRaw, 100) : 0;
+    const discountRaw = parseFloat($(p.discountId).value);
+    const discount = isFinite(discountRaw) && discountRaw > 0 ? Math.round(discountRaw) : 0;
+    const deliveryRaw = parseFloat($(p.deliveryId).value);
+    const delivery = isFinite(deliveryRaw) && deliveryRaw > 0 ? Math.round(deliveryRaw) : 0;
+    const commission = sale > 0 ? Math.round(sale * (feePct / 100)) : 0;
+    const deduct = commission + discount + delivery;
+    const net = sale > 0 ? sale - totalCost - deduct : null;
+    const margin = sale > 0 ? (net / sale) * 100 : null;
+    return { feePct, discount, delivery, commission, deduct, net, margin };
+  }
+
+  function getPlatformCalcRows(s) {
+    return CALC_PLATFORMS.map((p) => {
+      const toggle = $(p.toggleId);
+      const checked = Boolean(toggle && toggle.checked);
+      return Object.assign({ platform: p, checked }, readPlatformCalc(p, s.sale, s.totalCost));
+    });
+  }
+
+  function updatePlatformCalc(s) {
+    CALC_PLATFORMS.forEach((p) => {
+      const toggle = $(p.toggleId);
+      const checked = Boolean(toggle && toggle.checked);
+      const label = toggle ? toggle.closest('.plat-toggle') : null;
+      if (label) label.classList.toggle('is-on', checked);
+      const card = $(p.cardId);
+      if (card) card.hidden = !checked;
+      if (!checked) return;
+      const r = readPlatformCalc(p, s.sale, s.totalCost);
+      const info = calcMarginLevel(r.margin);
+      const res = $(p.resultId);
+      if (res) res.dataset.level = info.level;
+      $(p.commissionId).textContent = formatWon(r.commission);
+      $(p.deductId).textContent = formatWon(r.deduct);
+      $(p.noteId).textContent = info.note;
+      if (r.margin == null) {
+        $(p.marginId).textContent = '-';
+        $(p.netId).textContent = '-';
+        $(p.formulaId).textContent = '판매가를 입력하면 계산돼요';
+      } else {
+        const netText = r.net < 0 ? `-${formatWon(Math.abs(r.net))}` : formatWon(r.net);
+        $(p.marginId).textContent = `${r.margin.toFixed(1)}%`;
+        $(p.netId).textContent = netText;
+        $(p.formulaId).textContent = `${formatWon(s.sale)} − 재료·포장 ${formatWon(s.totalCost)} − 공제 ${formatWon(r.deduct)} = ${netText}`;
+      }
+    });
+  }
+
+  function resetPlatformCalc() {
+    CALC_PLATFORMS.forEach((p) => {
+      const toggle = $(p.toggleId);
+      if (toggle) toggle.checked = false;
+      $(p.feeId).value = String(p.defaults.fee);
+      $(p.discountId).value = String(p.defaults.discount);
+      $(p.deliveryId).value = String(p.defaults.delivery);
+    });
+  }
+
   function recalcCalc() {
     const s = readCalcSummary();
     $('calcTotalCost').textContent = formatWon(s.totalCost);
@@ -2869,6 +2975,7 @@
       $('calcNet').textContent = s.net < 0 ? `-${formatWon(Math.abs(s.net))}` : formatWon(s.net);
     }
     $('calcRateNote').textContent = info.note;
+    updatePlatformCalc(s);
     return s;
   }
 
@@ -2877,6 +2984,7 @@
     addCalcRow(false);
     $('calcSalePrice').value = '';
     $('calcExtraCost').value = '';
+    resetPlatformCalc();
     recalcCalc();
   }
 
@@ -2906,10 +3014,35 @@
       lines.push(`• 남는 금액: ${s.net < 0 ? `-${formatWon(Math.abs(s.net))}` : formatWon(s.net)}`);
       lines.push('');
     }
-    lines.push('※ 재료 원가 기준 단순 계산이에요. 배민·쿠팡 수수료, 배달비, 인건비 등은 따로 확인해 주세요.');
-    const title = s.sale > 0
+    const checkedPlatforms = getPlatformCalcRows(s).filter((r) => r.checked);
+    checkedPlatforms.forEach((r) => {
+      lines.push(`[${r.platform.name} 수수료 반영]`);
+      if (r.margin == null) {
+        lines.push('• 판매가를 입력하면 수수료 반영 마진율이 계산돼요.');
+        lines.push('');
+        return;
+      }
+      const pInfo = calcMarginLevel(r.margin);
+      const pNetText = r.net < 0 ? `-${formatWon(Math.abs(r.net))}` : formatWon(r.net);
+      lines.push(`• 중개수수료(${r.feePct}%): ${formatWon(r.commission)}`);
+      lines.push(`• 즉시할인: ${formatWon(r.discount)}`);
+      lines.push(`• 배달비 부담: ${formatWon(r.delivery)}`);
+      lines.push(`• 총 플랫폼 공제: ${formatWon(r.deduct)}`);
+      lines.push(`• 최종 남는 금액: ${pNetText}`);
+      lines.push(`• 최종 마진율: ${r.margin.toFixed(1)}% (${pInfo.note})`);
+      lines.push('');
+    });
+    lines.push(checkedPlatforms.length
+      ? '※ 플랫폼 수수료·즉시할인·배달비는 입력한 기준값으로 계산한 예상치예요. 실제 정산 금액과 다를 수 있어요.'
+      : '※ 재료 원가 기준 단순 계산이에요. 배민·쿠팡 수수료, 배달비, 인건비 등은 따로 확인해 주세요.');
+    const baseTitle = s.sale > 0
       ? `메뉴 원가율 ${s.rate.toFixed(1)}% · 총 원가 ${formatWon(s.totalCost)}`
       : `재료 원가 계산 · 총 원가 ${formatWon(s.totalCost)}`;
+    const platformTitle = checkedPlatforms
+      .filter((r) => r.margin != null)
+      .map((r) => `${r.platform.name} 마진 ${r.margin.toFixed(1)}%`)
+      .join(' · ');
+    const title = platformTitle ? `${baseTitle} · ${platformTitle}` : baseTitle;
     return { category: '원가율 계산', title, body: lines.join('\n') };
   }
 
@@ -2949,6 +3082,8 @@
     });
     $('calcSalePrice').addEventListener('input', recalcCalc);
     $('calcExtraCost').addEventListener('input', recalcCalc);
+    $('calcPlatform').addEventListener('input', recalcCalc);
+    $('calcPlatform').addEventListener('change', recalcCalc);
     $('calcResetBtn').addEventListener('click', resetCalc);
     $('calcPostBtn').addEventListener('click', handleCalcPost);
     recalcCalc();
