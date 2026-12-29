@@ -94,6 +94,9 @@
       el('span', 'dash-hero-label', '합계'),
       el('strong', 'dash-hero-value', fmtWon(s.total))
     );
+    if (s.nextPayoutDate) {
+      hero.append(el('span', 'dash-status is-pending', `입금 예정일 ${mdw(s.nextPayoutDate)}`));
+    }
     block.append(hero);
 
     const list = el('ul', 'dash-rows');
@@ -120,6 +123,39 @@
       list.append(li);
     });
     block.append(list);
+
+    /* ---- 입금 예정일별 정산 일정 (쿠팡이츠 등 날짜별 payoutSchedule이 있을 때) ---- */
+    if (Array.isArray(s.payoutSchedule) && s.payoutSchedule.length) {
+      const sHead = blockHead('입금 예정일', s.scheduleMeta || '포털 주문별 정산 예정일 기준');
+      sHead.style.marginTop = '14px';
+      block.append(sHead);
+
+      const nameById = new Map();
+      (Array.isArray(s.items) ? s.items : []).forEach((it) => {
+        if (it && it.id) nameById.set(String(it.id), it.name || String(it.id));
+      });
+      const sList = el('ul', 'dash-rows');
+      s.payoutSchedule.forEach((row) => {
+        if (!row || !row.date) return;
+        const li = el('li', 'dash-row');
+        const main = el('div', 'dash-row-main');
+        const title = el('span', 'dash-row-title');
+        title.append(el('span', 'dash-row-date', mdw(row.date)));
+        if (row.date === s.nextPayoutDate) title.append(el('span', 'dash-status is-pending', '다음 입금'));
+        main.append(title);
+        const parts = [];
+        const byStore = row.byStore || {};
+        Object.keys(byStore).forEach((id) => {
+          const amt = Number(byStore[id] || 0);
+          if (amt > 0) parts.push(`${nameById.get(String(id)) || id} ${fmtWon(amt)}`);
+        });
+        if (parts.length) main.append(el('span', 'dash-row-sub', parts.join(' · ')));
+        li.append(main, el('strong', 'dash-row-amt', fmtWon(row.amount)));
+        sList.append(li);
+      });
+      block.append(sList);
+      if (s.scheduleNote) block.append(el('p', 'dash-mini-note', s.scheduleNote));
+    }
 
     if (Array.isArray(s.unapproved) && s.unapproved.length) {
       const note = el('p', 'dash-mini-note');
@@ -695,10 +731,12 @@
       return box;
     };
 
+    const cSchedRows = (c.scheduled && Array.isArray(c.scheduled.payoutSchedule)) ? c.scheduled.payoutSchedule : [];
+    const cDatesText = cSchedRows.length ? ` · 쿠팡 입금일 ${cSchedRows.map((r) => md(r.date)).join(' · ')}` : '';
     grid.append(card(
       '통합 입금 예정',
       fmtWon(schedTotal),
-      `배민 ${fmtWon(bSched)} · 쿠팡 ${fmtWon(cSched)}`,
+      `배민 ${fmtWon(bSched)} · 쿠팡 ${fmtWon(cSched)}${cDatesText}`,
       'is-scheduled'
     ));
     grid.append(card(
@@ -874,6 +912,74 @@
     return block;
   }
 
+  /* 플랫폼 공통 입금 예정일 목록 (배민 계정 합산 일정 + 쿠팡이츠 날짜별 정산 일정) */
+  function buildCombinedPayoutSchedule(b, c) {
+    const bItems = (b.scheduled && Array.isArray(b.scheduled.items)) ? b.scheduled.items : [];
+    const cSched = (c.scheduled && Array.isArray(c.scheduled.payoutSchedule) && c.scheduled.payoutSchedule.length) ? c.scheduled : null;
+    const cRows = cSched ? cSched.payoutSchedule : [];
+    if (!bItems.length && !cRows.length) return null;
+
+    const cNames = new Map();
+    (Array.isArray(c.scheduled && c.scheduled.items) ? c.scheduled.items : []).forEach((it) => {
+      if (it && it.id) cNames.set(String(it.id), it.name || String(it.id));
+    });
+    if (!cNames.size && c.daily7 && Array.isArray(c.daily7.stores)) {
+      c.daily7.stores.forEach((st) => { if (st && st.id) cNames.set(String(st.id), st.name || st.short || String(st.id)); });
+    }
+
+    const entries = [];
+    bItems.forEach((it) => {
+      if (!it || !it.date) return;
+      entries.push({
+        date: it.date,
+        platform: 'baemin',
+        amount: it.amount,
+        status: it.status || '',
+        sub: `배민(계정 합산)${it.period ? ` · 정산기간 ${it.period}` : ''}`
+      });
+    });
+    cRows.forEach((row) => {
+      if (!row || !row.date) return;
+      const parts = [];
+      const byStore = row.byStore || {};
+      Object.keys(byStore).forEach((id) => {
+        const amt = Number(byStore[id] || 0);
+        if (amt > 0) parts.push(`${cNames.get(String(id)) || id} ${fmtWon(amt)}`);
+      });
+      entries.push({
+        date: row.date,
+        platform: 'coupang',
+        amount: row.amount,
+        status: row.date === cSched.nextPayoutDate ? '다음 입금' : '',
+        sub: `쿠팡이츠${parts.length ? ` · ${parts.join(' · ')}` : ''}`
+      });
+    });
+    entries.sort((x, y) => String(x.date).localeCompare(String(y.date)));
+
+    const block = el('section', 'dash-block dash-block--combined-schedule');
+    block.append(blockHead('입금 예정일', '배민 · 쿠팡이츠'));
+
+    const list = el('ul', 'dash-rows');
+    entries.forEach((entry) => {
+      const li = el('li', 'dash-row');
+      const main = el('div', 'dash-row-main');
+      const title = el('span', 'dash-row-title');
+      title.append(el('i', `dash-cd-dot is-${entry.platform}`), el('span', 'dash-row-date', mdw(entry.date)));
+      if (entry.status) {
+        const badge = el('span', 'dash-status', entry.status);
+        if (entry.status === '입금예정' || entry.status === '다음 입금') badge.classList.add('is-pending');
+        title.append(badge);
+      }
+      main.append(title, el('span', 'dash-row-sub', entry.sub));
+      li.append(main, el('strong', 'dash-row-amt', fmtWon(entry.amount)));
+      list.append(li);
+    });
+    block.append(list);
+
+    if (cSched && cSched.scheduleNote) block.append(el('p', 'dash-mini-note', cSched.scheduleNote));
+    return block;
+  }
+
   function renderCombined() {
     const root = document.getElementById(COMBINED_ROOT_ID);
     if (!root) return;
@@ -897,6 +1003,8 @@
 
     const days = combineDailyDays(b.daily7, c.daily7);
     root.append(buildCombinedSummary(b, c));
+    const schedBlock = buildCombinedPayoutSchedule(b, c);
+    if (schedBlock) root.append(schedBlock);
     root.append(buildCombinedChart(days, b.daily7, c.daily7));
     root.append(buildCombinedDays(b, c, days));
 
@@ -904,6 +1012,7 @@
     [
       '배민은 즉시할인을 뺀 고객 결제금액, 쿠팡이츠는 할인 전 매출액(주문취소 제외) 기준이라 두 금액을 합산한 값은 참고용이에요.',
       '쿠팡이츠 미승인 매장 2곳은 매출 관리에 표시되지 않아 최근 7일 판매금액·정산에 빠져 있어요.',
+      '쿠팡이츠 입금 예정일은 사장님 포털 매출 관리의 주문별 “기본 정산 예정 금액(날짜)” 기준이에요. 매출일 D+4 영업일(주말·공휴일 제외)이며, 그날 출금 가능 금액으로 바뀌어 직접 출금하면 계좌로 입금돼요.',
       '최근 7일 판매금액은 오픈~마감 영업일 기준이고, 휴무일은 0원으로 표시돼요. 자세한 정산·리뷰는 배민·쿠팡 탭에서 볼 수 있어요.'
     ].forEach((text) => foot.append(el('p', null, text)));
     root.append(foot);
