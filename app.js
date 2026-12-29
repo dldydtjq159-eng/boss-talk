@@ -899,6 +899,26 @@
       return { ok: true, name: vName, deleted_posts_count: deletedIds.size };
     },
 
+    async reorderBoardsAsAdmin(session, names) {
+      if (!session || session.role !== 'admin') return { ok: false, reason: 'forbidden' };
+      const wanted = Array.isArray(names) ? names.map((n) => String(n || '').trim()) : [];
+      const db = previewDb.read();
+      const boards = Array.isArray(db.boards) ? db.boards : cloneDefaultBoards();
+      const next = [];
+      wanted.forEach((name) => {
+        const board = boards.find((b) => b.name === name);
+        if (board && !next.some((b) => b.name === name)) next.push(Object.assign({}, board));
+      });
+      // names 에 빠진 게시판은 뒤에 기존 순서대로 붙입니다.
+      sortBoards(boards).forEach((b) => {
+        if (!next.some((n) => n.name === b.name)) next.push(Object.assign({}, b));
+      });
+      next.forEach((b, i) => { b.sort_order = (i + 1) * 10; });
+      db.boards = sortBoards(next);
+      previewDb.write(db);
+      return { ok: true };
+    },
+
     /* ----- 계정 ----- */
     async getAccountSalt(userId) {
       if (userId === ADMIN_ID) return ADMIN_SALT || null;
@@ -1341,6 +1361,16 @@
         body: { p_token: token, p_name: name }
       });
       return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
+    },
+
+    async reorderBoardsAsAdmin(token, names) {
+      if (!token) return { ok: false, reason: 'forbidden' };
+      const data = await sbRequest('/rest/v1/rpc/reorder_boards_as_admin', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: { p_token: token, p_names: Array.isArray(names) ? names : [] }
+      });
+      return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
     }
   };
 
@@ -1366,6 +1396,7 @@
     boards: cloneDefaultBoards(),
     boardFallback: false,
     boardLoading: false,
+    boardReordering: false,
     boardError: '',
     feedScrollY: 0,
     currentPostId: null,
@@ -2143,7 +2174,7 @@
     return li;
   }
 
-  function buildBoardRow(board) {
+  function buildBoardRow(board, index, total) {
     const li = document.createElement('li');
     li.className = 'board-row';
     li.dataset.boardName = board.name;
@@ -2158,17 +2189,34 @@
     const count = state.posts.filter((p) => p.category === board.name).length;
     info.append(span('board-row-meta', count ? `글 ${count}개` : '아직 글이 없어요'));
 
-    const action = div('board-row-action');
+    const busy = Boolean(state.boardFallback) || Boolean(state.boardLoading) || Boolean(state.boardReordering);
+    const actions = div('board-row-actions');
+    const makeMoveBtn = (dir, symbol, label, edgeDisabled) => {
+      const moveBtn = document.createElement('button');
+      moveBtn.type = 'button';
+      moveBtn.className = 'btn-board-move';
+      moveBtn.textContent = symbol;
+      moveBtn.dataset.boardAction = dir;
+      moveBtn.dataset.boardName = board.name;
+      moveBtn.disabled = busy || edgeDisabled;
+      moveBtn.setAttribute('aria-label', label);
+      moveBtn.title = label;
+      return moveBtn;
+    };
+    actions.append(
+      makeMoveBtn('up', '↑', `${board.name} 게시판 위로 이동`, index <= 0),
+      makeMoveBtn('down', '↓', `${board.name} 게시판 아래로 이동`, index >= total - 1)
+    );
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'btn-board-delete';
     btn.textContent = '삭제';
     btn.dataset.boardAction = 'delete';
     btn.dataset.boardName = board.name;
-    btn.disabled = Boolean(state.boardFallback) || Boolean(state.boardLoading);
+    btn.disabled = busy;
     btn.setAttribute('aria-label', `${board.name} 게시판 삭제`);
-    action.append(btn);
-    li.append(info, action);
+    actions.append(btn);
+    li.append(info, actions);
     return li;
   }
 
@@ -2201,7 +2249,7 @@
       li.textContent = '게시판이 없어요. 아래에서 새 게시판을 추가해 보세요.';
       list.append(li);
     } else {
-      state.boards.forEach((board) => list.append(buildBoardRow(board)));
+      state.boards.forEach((board, index) => list.append(buildBoardRow(board, index, state.boards.length)));
     }
 
     const hint = $('boardCountHint');
@@ -2341,6 +2389,59 @@
     toast(deleted ? `'${name}' 게시판과 글 ${deleted}개를 삭제했어요` : `'${name}' 게시판을 삭제했어요`);
     refreshPosts({ silent: true });
     return true;
+  }
+
+  function focusBoardMoveButton(name, direction) {
+    const list = $('boardList');
+    if (!list) return;
+    const find = (dir) => Array.from(list.querySelectorAll('button[data-board-action]'))
+      .find((b) => b.dataset.boardAction === dir && b.dataset.boardName === name);
+    let btn = find(direction);
+    if (!btn || btn.disabled) btn = find(direction === 'up' ? 'down' : 'up');
+    if (btn && !btn.disabled) btn.focus({ preventScroll: true });
+  }
+
+  async function moveBoard(name, direction) {
+    if (state.boardReordering || state.boardLoading || state.boardFallback) return;
+    if (!isAdminUser()) {
+      toast('관리자 권한이 있는 계정만 게시판 순서를 바꿀 수 있어요.', 'error');
+      return;
+    }
+    const index = state.boards.findIndex((b) => b.name === name);
+    const target = direction === 'up' ? index - 1 : index + 1;
+    if (index < 0 || target < 0 || target >= state.boards.length) return;
+
+    const previous = state.boards.map((b) => Object.assign({}, b));
+    const next = state.boards.slice();
+    const moved = next.splice(index, 1)[0];
+    next.splice(target, 0, moved);
+    const ordered = sortBoards(next.map((b, i) => Object.assign({}, b, { sort_order: (i + 1) * 10 })));
+
+    state.boards = ordered;
+    state.boardReordering = true;
+    refreshBoardViews();
+    focusBoardMoveButton(name, direction);
+    try {
+      const s = state.session;
+      const names = ordered.map((b) => b.name);
+      const res = PREVIEW_MODE
+        ? await api.reorderBoardsAsAdmin(s, names)
+        : await api.reorderBoardsAsAdmin(s && s.token, names);
+      if (!res || !res.ok) {
+        state.boards = previous;
+        toast(boardFailureMessage((res && res.reason) || 'unknown'), 'error');
+        return;
+      }
+      toast(`'${name}' 게시판을 ${direction === 'up' ? '위로' : '아래로'} 옮겼어요`);
+    } catch (ex) {
+      console.warn('[사장님 톡] 게시판 순서를 바꾸지 못했어요', ex);
+      state.boards = previous;
+      toast(boardFailureMessage(isSchemaMissingError(ex) ? 'db_setup' : 'network'), 'error');
+    } finally {
+      state.boardReordering = false;
+      renderBoardList();
+      focusBoardMoveButton(name, direction === 'up' ? 'up' : 'down');
+    }
   }
 
   function logout() {
@@ -4310,9 +4411,11 @@
       $('boardAddError').textContent = '';
     });
     $('boardList').addEventListener('click', (event) => {
-      const btn = event.target.closest('button[data-board-action="delete"]');
+      const btn = event.target.closest('button[data-board-action]');
       if (!btn || btn.disabled) return;
-      requestDeleteBoard(btn.dataset.boardName);
+      const action = btn.dataset.boardAction;
+      if (action === 'delete') requestDeleteBoard(btn.dataset.boardName);
+      else if (action === 'up' || action === 'down') moveBoard(btn.dataset.boardName, action);
     });
 
     /* 검색 */

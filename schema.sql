@@ -660,6 +660,36 @@ begin
 end;
 $$;
 
+-- 5-10-2) 게시판 순서 변경: 관리자 토큰일 때만.
+--          p_names 에 준 순서대로 sort_order 를 10, 20, 30 … 으로 다시 매깁니다.
+create or replace function public.reorder_boards_as_admin(
+  p_token text,
+  p_names text[]
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_idx int := 0;
+  v_name text;
+begin
+  select * into v_acc from public.accounts where token = coalesce(p_token, '') limit 1;
+  if not found or v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  foreach v_name in array coalesce(p_names, array[]::text[]) loop
+    v_idx := v_idx + 1;
+    update public.boards set sort_order = v_idx * 10 where name = v_name;
+  end loop;
+
+  return jsonb_build_object('ok', true);
+end;
+$$;
+
 -- 5-11) 매장 ON·OFF 설정 읽기: 관리자 토큰일 때만 반환 (테이블은 anon 직접 접근 불가)
 create or replace function public.get_store_controls_as_admin(p_token text)
 returns jsonb
@@ -750,6 +780,7 @@ revoke all on function public.list_accounts_as_admin(text) from public;
 revoke all on function public.set_account_role_as_admin(text, text, text) from public;
 revoke all on function public.add_board_as_admin(text, text, text, boolean) from public;
 revoke all on function public.delete_board_as_admin(text, text) from public;
+revoke all on function public.reorder_boards_as_admin(text, text[]) from public;
 revoke all on function public.get_store_controls_as_admin(text) from public;
 revoke all on function public.save_store_controls_as_admin(text, jsonb) from public;
 
@@ -763,6 +794,7 @@ grant execute on function public.list_accounts_as_admin(text) to anon, authentic
 grant execute on function public.set_account_role_as_admin(text, text, text) to anon, authenticated;
 grant execute on function public.add_board_as_admin(text, text, text, boolean) to anon, authenticated;
 grant execute on function public.delete_board_as_admin(text, text) to anon, authenticated;
+grant execute on function public.reorder_boards_as_admin(text, text[]) to anon, authenticated;
 grant execute on function public.get_store_controls_as_admin(text) to anon, authenticated;
 grant execute on function public.save_store_controls_as_admin(text, jsonb) to anon, authenticated;
 

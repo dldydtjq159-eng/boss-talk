@@ -57,7 +57,7 @@
   - 테이블: `posts`, `comments`, `post_likes`, `files`, `boards`, `accounts`, `dashboard_snapshots`, `store_controls`
   - 권한·RLS·삭제 RPC(`delete_post_as`, `delete_comment_as`), 가입/로그인 RPC(`register_account`, `login_account`, `get_account_salt`)
   - 관리자 대시보드·권한 RPC(`get_dashboard_snapshot`, `list_accounts_as_admin`, `set_account_role_as_admin`)
-  - 관리자 게시판 관리 RPC(`add_board_as_admin`, `delete_board_as_admin`) + 기본 게시판 시드(자유·식자재·리뷰·CS·질문·매출·정산)
+  - 관리자 게시판 관리 RPC(`add_board_as_admin`, `delete_board_as_admin`, `reorder_boards_as_admin`) + 기본 게시판 시드(자유·식자재·리뷰·CS·질문·매출·정산)
   - 관리자 매장 ON·OFF RPC(`get_store_controls_as_admin`, `save_store_controls_as_admin`)
   - 관리자 계정 시드(`dldydtjq159`, 해시만 저장)
   - Storage 버킷 `boss-talk-files` 생성 시도 + 정책
@@ -103,7 +103,8 @@ window.BOSS_TALK_CONFIG = {
   - 배민·쿠팡은 공개 API가 없어 DB(`store_controls`)에 저장한 뒤 피클에게 요청 문구를 보내면 실제 매장에 적용됩니다. 비로그인·일반 회원에게는 잠금 카드 표시
 - **게시판 관리(관리자)**: 헤더의 `게시판 관리` 버튼(모바일은 상단 `게시판 관리` 바 버튼) → 모달에서
   - 고정 탭(`전체`·`원가율 계산`·`배민`·`쿠팡`·`자료실`)은 `고정` 배지로 표시되고 삭제 불가
-  - 일반 게시판: 이름(1~12자) · 한 줄 설명(선택) · `글쓰기 허용` 체크 → `추가`, 각 행의 `삭제` 버튼(확인 후 글까지 함께 삭제)
+  - 일반 게시판: 이름(1~12자) · 한 줄 설명(선택) · `글쓰기 허용` 체크 → `추가`, 각 행의 `↑`/`↓` 순서 이동 버튼과 `삭제` 버튼(확인 후 글까지 함께 삭제)
+  - `↑`/`↓` 클릭 즉시 상단 카테고리 칩 순서까지 바로 바뀌고 DB(`reorder_boards_as_admin`)에 저장(실패 시 원래 순서로 롤백)
   - 추가·삭제 즉시 상단 카테고리 칩과 글쓰기 카테고리 선택이 새로고침 없이 갱신
   - DB(Supabase) 또는 미리보기 모드(localStorage) 모두 지원, `boards` 테이블이 없으면 기본 게시판으로 안전 폴백
 - **배민 · 쿠팡 전용 게시판**: 각 탭 상단에 플랫폼 배지·안내 헤더 표시
@@ -199,7 +200,7 @@ window.BOSS_TALK_CONFIG = {
 - [x] Supabase 실서버 연결(`config.js`에 Project URL + publishable key)
 - [x] 매출·정산 대시보드 데이터 공개 저장소 제거 → 관리자 토큰 RPC(`get_dashboard_snapshot`)로만 로드·메모리 렌더
 - [x] 관리자 권한 관리 Supabase DB 실시간 반영(`list_accounts_as_admin` / `set_account_role_as_admin`)
-- [x] 관리자 게시판 추가·삭제(`boards` + `add_board_as_admin` / `delete_board_as_admin`, 고정 탭 삭제 불가, 추가·삭제 즉시 칩·글쓰기 카테고리 반영)
+- [x] 관리자 게시판 추가·삭제·순서 변경(`boards` + `add_board_as_admin` / `delete_board_as_admin` / `reorder_boards_as_admin`, 고정 탭 삭제 불가, 추가·삭제·↑↓ 순서 즉시 칩·글쓰기 카테고리 반영)
 - [x] `매장 ON·OFF` 탭(관리자 전용) — 매장별 ON/OFF · 전체 24시간 임시중지 · 전체 오픈/마감 · 휴무 메모 · 적용 대기 배지 · 요청 문구 복사(`store_controls` + `get_store_controls_as_admin` / `save_store_controls_as_admin`, 없으면 localStorage 폴백)
 - [x] 사용자 입력은 전부 `textContent`로만 출력 (XSS 방지)
 - [x] 콘솔 오류 0건
