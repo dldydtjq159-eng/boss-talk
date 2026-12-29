@@ -1226,6 +1226,7 @@
               '</div>',
               '<div class="sc-chips" id="scSoChips" role="group" aria-label="매장 선택"></div>',
               '<div class="sc-summary" id="scSoSummary"></div>',
+              '<p class="sc-so-hint">배민 4개 매장의 실제 메뉴·옵션이에요. 바꾼 품절은 <b>저장 및 반영 요청</b> 후 5분 자동 감지로 반영돼요.</p>',
             '</div>',
             '<div id="scSoList" class="sc-so-list"></div>',
             '<div id="scSoEmpty" class="sc-so-empty" hidden></div>',
@@ -1742,7 +1743,8 @@
 
   function buildOptionGroup(shopId, g, options) {
     var key = shopId + ':' + g.id;
-    var expanded = !!state.soUi.expanded[key];
+    var forceOpen = !!String(state.soUi.query || '').trim();
+    var expanded = forceOpen || !!state.soUi.expanded[key];
 
     var wrap = document.createElement('div');
     wrap.className = 'sc-optgroup' + (expanded ? ' is-open' : '');

@@ -909,6 +909,14 @@
   flex-direction: column;
   gap: 10px;
 }
+.sc-so-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--faint);
+  word-break: keep-all;
+}
+.sc-so-hint b { color: var(--ink-2); font-weight: 800; }
 .sc-so-store {
   border-radius: 16px;
   border: 1px solid var(--line);
@@ -1086,8 +1094,7 @@
   .sc-bulk-grid { grid-template-columns: 1fr; }
   .sc-time-row { grid-template-columns: 1fr; }
   .sc-time-tilde { display: none; }
-  .sc-presets { grid-template-columns: 1fr; }
-  .sc-preset { min-height: 36px; }
+  .sc-preset { min-height: 36px; padding: 6px 2px; font-size: 10.5px; }
 }
 
 @media (max-width: 420px) {
