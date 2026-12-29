@@ -22,7 +22,7 @@
        appliedSoldOutMenus/Options : 마지막 반영된 품절 상태 ('적용 대기' 계산용)
      RPC 가 저장 시 public.store_controls.updated_at 을 갱신하므로 5분 자동 감지
      스케줄(check.sh → get_store_controls_updated_at)이 함께 감지합니다.
-   · 공개 저장소에는 실제 매출·정산·리뷰·비밀번호 데이터가 들어가지 않습니다.
+   · 공개 저장소에는 공개 메뉴판 정보(메뉴명·옵션명·판매가·기본 품절값)만 들어가고, 내부 운영·계정 데이터는 들어가지 않습니다.
    ========================================================= */
 (function () {
   'use strict';
