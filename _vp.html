@@ -50,6 +50,94 @@
     grid.append(cell);
   });
 
+
+  /* ===== 자동 전수 감사 모드 (?audit=1) : 각 뷰포트 iframe에서 모든 탭·모달을 돌며 가로 넘침 측정 ===== */
+  if (params.get('audit') === '1') {
+    window.__audit = {};
+    window.__auditDone = false;
+    var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+    var measure = function (win) {
+      var doc = win.document;
+      var de = doc.documentElement;
+      var b = doc.body;
+      var overEls = [];
+      var all = doc.querySelectorAll('body *');
+      for (var i = 0; i < all.length; i++) {
+        var el = all[i];
+        if (el.offsetParent === null && win.getComputedStyle(el).position !== 'fixed') continue;
+        if (el.closest && el.closest('#categoryChips')) continue;
+        var r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) continue;
+        if (win.getComputedStyle(el).position === 'fixed') continue;
+        if (r.right > de.clientWidth + 1 || r.left < -1) {
+          overEls.push({ tag: el.tagName.toLowerCase(), cls: String(el.className || '').slice(0, 30), l: Math.round(r.left), r: Math.round(r.right) });
+          if (overEls.length >= 3) break;
+        }
+      }
+      return {
+        ovx: Math.max(de.scrollWidth, b ? b.scrollWidth : 0) - de.clientWidth,
+        overEls: overEls,
+        errs: (win.__BOSS_TALK__ && win.__BOSS_TALK__.errors.length) || 0
+      };
+    };
+    var run = async function () {
+      var frames = Array.prototype.slice.call(document.querySelectorAll('iframe[id^="vp"]'));
+      for (var fi = 0; fi < frames.length; fi++) {
+        var ifr = frames[fi];
+        var w = ifr.width;
+        var win = ifr.contentWindow;
+        var doc = win.document;
+        var rows = [];
+        // 1) 모든 탭
+        var chips = Array.prototype.slice.call(doc.querySelectorAll('#categoryChips .chip'));
+        for (var ci = 0; ci < chips.length; ci++) {
+          var chip = chips[ci];
+          chip.click();
+          await sleep(140);
+          var m = measure(win);
+          rows.push({ state: 'tab:' + chip.textContent, ovx: m.ovx, overEls: m.overEls, errs: m.errs });
+        }
+        // 2) 게시판 관리 모달 + 이름 수정 폼 (관리자일 때)
+        var boardBtn = doc.getElementById('boardManageBtn');
+        var adminBarBoardBtn = doc.getElementById('adminBarBoardBtn');
+        var openBoard = (boardBtn && !boardBtn.hidden) ? boardBtn : ((adminBarBoardBtn && !adminBarBoardBtn.hidden) ? adminBarBoardBtn : null);
+        if (openBoard) {
+          openBoard.click();
+          await sleep(500);
+          var m2 = measure(win);
+          rows.push({ state: 'modal:board', ovx: m2.ovx, overEls: m2.overEls, errs: m2.errs });
+          var renameBtn = doc.querySelector('#boardOverlay button[data-board-action="rename"]');
+          if (renameBtn) {
+            renameBtn.click();
+            await sleep(200);
+            var m3 = measure(win);
+            rows.push({ state: 'modal:board-rename', ovx: m3.ovx, overEls: m3.overEls, errs: m3.errs });
+            var cancelBtn = doc.querySelector('#boardOverlay button[data-board-rename-cancel]');
+            if (cancelBtn) cancelBtn.click();
+            await sleep(120);
+          }
+          var closeBtn = doc.getElementById('boardClose');
+          if (closeBtn) closeBtn.click();
+          await sleep(200);
+        }
+        // 3) 로그인 모달 (로그아웃 상태일 때)
+        var authBtn = doc.getElementById('authBtn');
+        if (authBtn && !authBtn.hidden) {
+          authBtn.click();
+          await sleep(400);
+          var m4 = measure(win);
+          rows.push({ state: 'modal:auth', ovx: m4.ovx, overEls: m4.overEls, errs: m4.errs });
+          var authClose = doc.getElementById('authClose');
+          if (authClose) authClose.click();
+          await sleep(150);
+        }
+        window.__audit[w] = rows;
+      }
+      window.__auditDone = true;
+    };
+    window.addEventListener('load', function () { setTimeout(function () { run(); }, 1500); });
+  }
+
   window.__vp = function (w) {
     var ifr = document.getElementById('vp' + w);
     if (!ifr) return null;
