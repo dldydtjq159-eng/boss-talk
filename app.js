@@ -41,15 +41,16 @@
 
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
 
-  const CATEGORIES = ['전체', '자료실', '자유', '매출·정산', '배민·쿠팡', '식자재', '리뷰·CS', '질문'];
-  const WRITE_CATEGORIES = ['자유', '매출·정산', '배민·쿠팡', '식자재', '리뷰·CS', '질문'];
+  const CATEGORIES = ['전체', '원가율 계산', '자료실', '자유', '매출·정산', '배민·쿠팡', '식자재', '리뷰·CS', '질문'];
+  const WRITE_CATEGORIES = ['자유', '매출·정산', '배민·쿠팡', '식자재', '리뷰·CS', '질문', '원가율 계산'];
   const CATEGORY_CLASS = {
     '자유': 'cat-free',
     '매출·정산': 'cat-money',
     '배민·쿠팡': 'cat-platform',
     '식자재': 'cat-ingredient',
     '리뷰·CS': 'cat-review',
-    '질문': 'cat-question'
+    '질문': 'cat-question',
+    '원가율 계산': 'cat-cost'
   };
 
   const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp']);
@@ -59,7 +60,8 @@
   const ALLOWED_LABEL = 'jpg·png·pdf·hwp·xlsx·zip 등';
 
   const LS = {
-    data: 'bossTalk.preview.v2',
+    data: 'bossTalk.preview.v3',
+    legacyData: 'bossTalk.preview.v2',
     accounts: 'bossTalk.accounts.v1',
     session: 'bossTalk.session.v1',
     clientId: 'bossTalk.clientId',
@@ -408,141 +410,18 @@
     return { salt: s, passwordHash };
   }
 
-  /* ===================== 예시 글 (미리보기 + schema.sql 시드 공용) ===================== */
-  const SEED_CSV = [
-    '메뉴,판매가,수수료(중개+결제),배달비(가게부담),주문당광고비,식자재원가,포장비,남는금액',
-    '김치찜(2인),28000,3920,2500,800,9800,900,10080',
-    '찜닭(중),26000,3640,2500,800,10200,900,7960',
-    '제육볶음,22000,3080,2500,800,8300,800,6520',
-    '분식세트,16000,2240,2500,800,5600,700,4160',
-    '김치찜(1인),15000,2100,2500,800,5900,700,3000'
-  ].join('\n');
+  /* ===================== 예시 글 (비워 둠 — 빈 게시판으로 시작) ===================== */
+  const SEED_POSTS = [];
 
-  const SEED_POSTS = [
-    {
-      category: '매출·정산',
-      title: '수수료·배달비 빼면 얼마 남나요? 메뉴별 마진표 공유합니다',
-      nickname: '마진계산중',
-      minutesAgo: 25,
-      likeCount: 12,
-      body:
-        '배민 수수료 개편 이후로 메뉴별로 남는 금액을 다시 계산해봤어요.\n\n' +
-        '계산은 이렇게 했습니다.\n' +
-        '1) 판매가에서 수수료(중개+결제)를 뺀다\n' +
-        '2) 배달비 중 가게 부담분을 뺀다\n' +
-        '3) 주문당 광고비(월 광고비 ÷ 월 주문수)를 뺀다\n' +
-        '4) 식자재 원가와 포장비를 뺀다\n\n' +
-        '이렇게 하니 15,000원짜리 메뉴가 실제로는 3,000원 정도 남더라고요. 광고비를 빼먹으면 마진이 좋아 보여서 착각하기 쉬워요. 다들 메뉴별 마진은 어떻게 계산하고 계세요?',
-      comments: [
-        {
-          nickname: '원가계산고수',
-          minutesAgo: 19,
-          body: '저는 인건비까지 주문당으로 나눠서 넣어요. 그렇게 보면 마진이 5%대인 메뉴도 있어요.'
-        },
-        {
-          nickname: '퇴근이꿈',
-          minutesAgo: 9,
-          body: '광고비를 주문당으로 나누는 계산식 좋네요! 저도 오늘 밤에 표 다시 만들어봐야겠어요.'
-        }
-      ]
-    },
-    {
-      category: '배민·쿠팡',
-      title: '영업시간 준수율, 정기휴무 미리 걸어두는 게 답인 것 같아요',
-      nickname: '오늘도영업중',
-      minutesAgo: 120,
-      likeCount: 8,
-      body:
-        '영업시간 준수율이 가게 노출에 영향 준다는 얘기 듣고 한 달 동안 기록해봤어요.\n\n' +
-        '느낀 점은 딱 세 가지입니다.\n' +
-        '- 브레이크타임·정기휴무는 미리 등록해두기\n' +
-        '- 임시휴무 쓸 때는 최소 하루 전에 걸기\n' +
-        '- 오픈·마감 시간은 10분 정도 여유 있게 잡기\n\n' +
-        '특히 정기휴무를 깜빡하고 안 걸어두면 라이더분들이나 손님들이 헛걸음하시더라고요. 저는 이제 일요일 저녁에 다음 주 휴무를 한 번에 걸어둡니다. 다들 어떻게 관리하세요?',
-      comments: [
-        {
-          nickname: '배달앱과장',
-          minutesAgo: 110,
-          body: '정기휴무는 진짜 깜빡하기 쉬워요. 일요일 밤 알림 맞춰두는 거 저도 시작해야겠네요.'
-        },
-        {
-          nickname: '반반치킨',
-          minutesAgo: 80,
-          body: '브레이크타임 등록 안 해두면 점심 끝나고 주문 들어와서 난감할 때 있어요 ㅠ'
-        }
-      ]
-    },
-    {
-      category: '리뷰·CS',
-      title: '불만 리뷰 답글, 이 톤이면 괜찮을까요?',
-      nickname: '단골이최고',
-      minutesAgo: 300,
-      likeCount: 5,
-      body:
-        '맛은 괜찮았는데 양이 적었다는 2점 리뷰가 달렸어요. 화가 나서 한참 고민하다가 이렇게 답글을 달아봤습니다.\n\n' +
-        '“주문해 주셔서 감사합니다. 양이 부족하게 느껴지셨다니 정말 죄송해요. 지금은 배식 기준을 다시 점검하고 있어요. 다음에 주문하실 때는 밥이나 반찬 양을 추가로 챙겨드릴게요. 부족한 부분 다시 한번 사과드립니다.”\n\n' +
-        '사람이 쓴 것처럼 담백하게 쓰려고 했는데, 너무 딱딱할까요? 사장님들은 불만 리뷰 답글 어떤 톤으로 쓰시나요?',
-      comments: [
-        {
-          nickname: '칭찬은고래도',
-          minutesAgo: 270,
-          body: '지금 쓴 답글 좋아요. 너무 사과만 하지 말고 개선한 내용을 한 줄 넣어주면 더 믿음직해요.'
-        },
-        {
-          nickname: '10년차사장',
-          minutesAgo: 220,
-          body: '저는 양 부족 리뷰엔 다음 주문 때 추가해드린다고 쓰고 실제로 꼭 챙겨요. 그게 입소문이 되더라고요.'
-        }
-      ]
-    },
-    {
-      category: '식자재',
-      title: '식자재 발주 주기, 주 2회 vs 주 3회 어느 쪽이 나으세요?',
-      nickname: '신선도중시',
-      minutesAgo: 1440,
-      likeCount: 4,
-      body:
-        '매장이 작아서 보관 공간이 넉넉하지 않으면 주 3회가 신선도 면에서 확실히 좋아요. 대신 단가가 조금 올라가고요.\n\n' +
-        '주 2회는 단가가 조금 싸고 발주가 편한데, 주말에 재고가 아슬아슬할 때가 있어요. 저는 수요일·토요일 두 번에, 바쁜 주말은 월요일 긴급 발주를 추가하는 식으로 돌리고 있습니다.\n\n' +
-        '거래처별 시세를 비교해보고 싶을 때는 품목마다 지난주 단가랑 같이 보는 게 제일 확실했습니다. 다들 발주 주기 어떻게 잡으세요?',
-      comments: [
-        {
-          nickname: '시장보는사장',
-          minutesAgo: 1200,
-          body: '저는 주 2회로 가고, 채소류만 주 3회 받아요. 금액이 큰 고기는 주 2회가 편합니다.'
-        }
-      ]
-    },
-    {
-      category: '자유',
-      title: '내일 오픈하는 매장인데 인사드려요',
-      nickname: '새로오픈',
-      minutesAgo: 2880,
-      likeCount: 9,
-      body:
-        '준비하느라 정신없이 지나갔는데 드디어 내일 오픈합니다.\n\n' +
-        '혼자 하려니 모르는 것투성이인데 여기 사장님들 글 읽으면서 많이 배우고 있어요. 오픈 첫 주는 영업시간도 짧게 하고 하나씩 익숙해져 보려고 합니다.\n\n' +
-        '잘 부탁드립니다. 오픈하고 꼭 해야 하는 팁 있으면 한 마디씩 부탁드려요!',
-      comments: [
-        {
-          nickname: '오늘도영업중',
-          minutesAgo: 2640,
-          body: '오픈 축하드려요! 첫 주는 리뷰 달에 감사 답글 꼭 달아주세요.'
-        },
-        {
-          nickname: '단골이최고',
-          minutesAgo: 2520,
-          body: '준비하느라 고생 많으셨어요. 오픈 첫날은 일단 장사가 되어 보시고, 힘든 부분 있으면 여기 물어보세요.'
-        }
-      ]
-    }
-  ];
+  function isSeedPost(post) {
+    if (!post) return false;
+    return post.author_id === 'seed' || String(post.id || '').startsWith('seed_');
+  }
 
   /* ===================== 미리보기 저장소 (localStorage) ===================== */
   function buildSeedData() {
-    const now = Date.now();
     const data = {
-      version: 2,
+      version: 3,
       nextPostId: 1,
       nextCommentId: 1,
       nextFileId: 1,
@@ -551,10 +430,8 @@
       likes: [],
       files: []
     };
-    const csvBytes = new TextEncoder().encode(SEED_CSV);
-    SEED_POSTS.forEach((seed, idx) => {
+    SEED_POSTS.forEach((seed) => {
       const postId = data.nextPostId++;
-      const createdAt = new Date(now - seed.minutesAgo * 60000).toISOString();
       data.posts.push({
         id: postId,
         category: seed.category,
@@ -562,33 +439,38 @@
         body: seed.body,
         nickname: seed.nickname,
         author_id: 'seed',
-        created_at: createdAt
+        created_at: new Date().toISOString()
       });
-      for (let i = 0; i < seed.likeCount; i++) {
-        data.likes.push({ post_id: postId, client_id: `seed-liker-${postId}-${i + 1}`, created_at: createdAt });
-      }
-      seed.comments.forEach((c) => {
-        data.comments.push({
-          id: data.nextCommentId++,
-          post_id: postId,
-          body: c.body,
-          nickname: c.nickname,
-          author_id: 'seed',
-          created_at: new Date(now - c.minutesAgo * 60000).toISOString()
-        });
-      });
-      if (idx === 0) {
-        data.files.push({
-          id: data.nextFileId++,
-          post_id: postId,
-          file_name: '메뉴별_마진_계산표_예시.csv',
-          mime_type: 'text/csv',
-          size_bytes: csvBytes.length,
-          data_url: 'data:text/csv;charset=utf-8;base64,' + utf8ToBase64(SEED_CSV),
-          created_at: createdAt
-        });
-      }
     });
+    return data;
+  }
+
+  // 구버전(v2) 미리보기 저장값에서 예시 글(author_id='seed')만 걷어내고 남은 데이터를 물려받는다.
+  function migrateLegacyPreviewDb() {
+    let parsed = null;
+    try {
+      const raw = localStorage.getItem(LS.legacyData);
+      if (raw) parsed = JSON.parse(raw);
+    } catch (e) { parsed = null; }
+    if (!parsed || !Array.isArray(parsed.posts)) {
+      try { localStorage.removeItem(LS.legacyData); } catch (e) { /* 무시 */ }
+      return null;
+    }
+    const seedPostIds = new Set(parsed.posts.filter(isSeedPost).map((p) => p.id));
+    const data = {
+      version: 3,
+      nextPostId: Number(parsed.nextPostId) || 1,
+      nextCommentId: Number(parsed.nextCommentId) || 1,
+      nextFileId: Number(parsed.nextFileId) || 1,
+      posts: parsed.posts.filter((p) => !seedPostIds.has(p.id)),
+      comments: Array.isArray(parsed.comments) ? parsed.comments.filter((c) => !seedPostIds.has(c.post_id)) : [],
+      likes: Array.isArray(parsed.likes) ? parsed.likes.filter((l) => !seedPostIds.has(l.post_id)) : [],
+      files: Array.isArray(parsed.files) ? parsed.files.filter((f) => !seedPostIds.has(f.post_id)) : []
+    };
+    try {
+      localStorage.setItem(LS.data, JSON.stringify(data));
+      localStorage.removeItem(LS.legacyData);
+    } catch (e) { /* 무시 */ }
     return data;
   }
 
@@ -608,6 +490,8 @@
           }
         }
       } catch (e) { /* 손상된 저장값은 새로 시드 */ }
+      const migrated = migrateLegacyPreviewDb();
+      if (migrated) return migrated;
       const seeded = buildSeedData();
       try {
         localStorage.setItem(LS.data, JSON.stringify(seeded));
@@ -1807,6 +1691,8 @@
     const animate = opts.animate !== false;
     renderStats();
     updateWriteLabels();
+    const calcPanel = $('calcPanel');
+    if (calcPanel) calcPanel.hidden = state.category !== '원가율 계산';
 
     const listBox = $('feedList');
     const empty = $('feedEmpty');
@@ -1844,13 +1730,17 @@
         $('emptyTitle').textContent = '등록된 자료가 아직 없어요';
         $('emptyDesc').textContent = '서식·가이드·메뉴 사진처럼 도움이 되는 파일을 첫 번째로 올려보세요.';
         $('emptyWriteBtn').textContent = '첫 자료 올리기';
+      } else if (state.category === '원가율 계산') {
+        $('emptyTitle').textContent = '아직 원가율 계산 글이 없어요';
+        $('emptyDesc').textContent = '위 계산기로 원가율을 계산해 첫 글로 올려보세요.';
+        $('emptyWriteBtn').textContent = '원가율 계산 글 쓰기';
       } else if (state.category !== '전체') {
         $('emptyTitle').textContent = `‘${state.category}’ 글이 아직 없어요`;
         $('emptyDesc').textContent = '이 주제로 첫 이야기를 꺼내보세요.';
         $('emptyWriteBtn').textContent = `${state.category} 글 쓰기`;
       } else {
-        $('emptyTitle').textContent = '아직 글이 없어요';
-        $('emptyDesc').textContent = '첫 글을 남겨 소통을 시작해 보세요.';
+        $('emptyTitle').textContent = '아직 등록된 글이 없어요';
+        $('emptyDesc').textContent = '첫 글을 남겨 보세요!';
         $('emptyWriteBtn').textContent = '첫 글 쓰기';
       }
       return;
@@ -2635,18 +2525,25 @@
     $('postFileError').textContent = '';
   }
 
-  function openCompose() {
+  function openCompose(draft) {
+    const d = draft && typeof draft === 'object' ? draft : null;
     if (!state.session) {
-      requireLogin(() => openCompose());
+      requireLogin(() => openCompose(d));
       return;
     }
     clearComposeErrors();
-    $('postTitle').value = '';
-    $('postBody').value = '';
+    $('postTitle').value = d && d.title ? String(d.title).slice(0, 80) : '';
+    $('postBody').value = d && d.body ? String(d.body).slice(0, 5000) : '';
     $('composeFileInput').value = '';
     state.composeFile = null;
     renderSelectedFile('compose');
-    state.composeCategory = (state.category !== '전체' && state.category !== '자료실') ? state.category : '자유';
+    if (d && WRITE_CATEGORIES.includes(d.category)) {
+      state.composeCategory = d.category;
+    } else if (state.category !== '전체' && state.category !== '자료실' && WRITE_CATEGORIES.includes(state.category)) {
+      state.composeCategory = state.category;
+    } else {
+      state.composeCategory = '자유';
+    }
     renderComposeCategories();
     updateCounters();
     $('composeWriter').textContent = `${state.session.nickname}(${state.session.userId}) 님으로 작성돼요.`;
@@ -2872,6 +2769,171 @@
     else openCompose();
   }
 
+  /* ===================== 원가율 계산기 ===================== */
+  function formatWon(value) {
+    const n = Math.round(Number(value) || 0);
+    return `${n.toLocaleString('ko-KR')}원`;
+  }
+
+  function createCalcRow() {
+    const row = document.createElement('div');
+    row.className = 'calc-row';
+    row.innerHTML =
+      '<label class="calc-cell calc-cell-name"><span>재료명</span>' +
+        '<input class="input calc-input calc-name" type="text" maxlength="30" placeholder="예: 닭다리살" autocomplete="off">' +
+      '</label>' +
+      '<label class="calc-cell"><span>100g당 가격(원)</span>' +
+        '<input class="input calc-input calc-price" type="number" inputmode="numeric" min="0" step="any" placeholder="예: 1200">' +
+      '</label>' +
+      '<label class="calc-cell"><span>사용량(g)</span>' +
+        '<input class="input calc-input calc-usage" type="number" inputmode="decimal" min="0" step="any" value="100" placeholder="100">' +
+      '</label>' +
+      '<div class="calc-cell calc-cell-cost"><span>원가(원)</span><strong class="calc-cost-val">0원</strong></div>' +
+      '<button type="button" class="calc-row-del" aria-label="재료 삭제" title="재료 삭제"></button>';
+    row.querySelector('.calc-row-del').innerHTML = ICONS.x; // 정적 상수
+    return row;
+  }
+
+  function addCalcRow(focusName) {
+    const row = createCalcRow();
+    $('calcRows').append(row);
+    recalcCalc();
+    if (focusName) {
+      const input = row.querySelector('.calc-name');
+      if (input) input.focus({ preventScroll: true });
+    }
+  }
+
+  function readCalcSummary() {
+    const rows = Array.from($('calcRows').children);
+    let ingredientTotal = 0;
+    const items = [];
+    rows.forEach((row) => {
+      const name = row.querySelector('.calc-name').value.trim();
+      const priceRaw = parseFloat(row.querySelector('.calc-price').value);
+      const usageRaw = parseFloat(row.querySelector('.calc-usage').value);
+      const price = isFinite(priceRaw) && priceRaw > 0 ? priceRaw : 0;
+      const usage = isFinite(usageRaw) && usageRaw > 0 ? usageRaw : 0;
+      const cost = price > 0 && usage > 0 ? Math.round((price / 100) * usage) : 0;
+      row.querySelector('.calc-cost-val').textContent = formatWon(cost);
+      ingredientTotal += cost;
+      items.push({ name, price, usage, cost });
+    });
+    const extraRaw = parseFloat($('calcExtraCost').value);
+    const extra = isFinite(extraRaw) && extraRaw > 0 ? Math.round(extraRaw) : 0;
+    const totalCost = ingredientTotal + extra;
+    const saleRaw = parseFloat($('calcSalePrice').value);
+    const sale = isFinite(saleRaw) && saleRaw > 0 ? Math.round(saleRaw) : 0;
+    const rate = sale > 0 ? (totalCost / sale) * 100 : null;
+    const net = sale > 0 ? sale - totalCost : null;
+    return { items, ingredientTotal, extra, totalCost, sale, rate, net };
+  }
+
+  function calcLevel(rate) {
+    if (rate == null) return { level: 'none', note: '판매가를 입력하면 원가율이 나와요' };
+    if (rate <= 30) return { level: 'good', note: '30% 이하 · 여유 있어요' };
+    if (rate <= 40) return { level: 'warn', note: '30~40% · 조금 빠듯해요' };
+    return { level: 'high', note: '40% 초과 · 원가 점검이 필요해요' };
+  }
+
+  function recalcCalc() {
+    const s = readCalcSummary();
+    $('calcTotalCost').textContent = formatWon(s.totalCost);
+    const info = calcLevel(s.rate);
+    $('calcResult').dataset.level = info.level;
+    if (s.rate == null) {
+      $('calcRate').textContent = '-';
+      $('calcNet').textContent = '-';
+    } else {
+      $('calcRate').textContent = `${s.rate.toFixed(1)}%`;
+      $('calcNet').textContent = s.net < 0 ? `-${formatWon(Math.abs(s.net))}` : formatWon(s.net);
+    }
+    $('calcRateNote').textContent = info.note;
+    return s;
+  }
+
+  function resetCalc() {
+    $('calcRows').textContent = '';
+    addCalcRow(false);
+    $('calcSalePrice').value = '';
+    $('calcExtraCost').value = '';
+    recalcCalc();
+  }
+
+  function buildCalcDraft() {
+    const s = recalcCalc();
+    const rateNote = calcLevel(s.rate).note;
+    const lines = [];
+    lines.push('🧮 원가율 계산 결과');
+    lines.push('');
+    lines.push('[재료]');
+    s.items.forEach((item, i) => {
+      const label = item.name || `재료 ${i + 1}`;
+      const priceText = item.price > 0 ? formatWon(item.price) : '미입력';
+      const usageText = item.usage > 0 ? `${item.usage}g` : '0g';
+      lines.push(`• ${label} — 100g당 ${priceText} × ${usageText} = ${formatWon(item.cost)}`);
+    });
+    lines.push('');
+    lines.push('[원가]');
+    lines.push(`• 재료 원가 합계: ${formatWon(s.ingredientTotal)}`);
+    lines.push(`• 포장/기타 비용: ${formatWon(s.extra)}`);
+    lines.push(`• 총 원가: ${formatWon(s.totalCost)}`);
+    lines.push('');
+    if (s.sale > 0) {
+      lines.push('[판매]');
+      lines.push(`• 메뉴 판매가: ${formatWon(s.sale)}`);
+      lines.push(`• 원가율: ${s.rate.toFixed(1)}% (${rateNote})`);
+      lines.push(`• 남는 금액: ${s.net < 0 ? `-${formatWon(Math.abs(s.net))}` : formatWon(s.net)}`);
+      lines.push('');
+    }
+    lines.push('※ 재료 원가 기준 단순 계산이에요. 배민·쿠팡 수수료, 배달비, 인건비 등은 따로 확인해 주세요.');
+    const title = s.sale > 0
+      ? `메뉴 원가율 ${s.rate.toFixed(1)}% · 총 원가 ${formatWon(s.totalCost)}`
+      : `재료 원가 계산 · 총 원가 ${formatWon(s.totalCost)}`;
+    return { category: '원가율 계산', title, body: lines.join('\n') };
+  }
+
+  function handleCalcPost() {
+    const s = readCalcSummary();
+    if (s.totalCost <= 0 && s.sale <= 0) {
+      toast('재료 가격이나 판매가를 먼저 입력해 주세요.', 'error');
+      return;
+    }
+    const openDraft = () => openCompose(buildCalcDraft());
+    if (!state.session) {
+      requireLogin(openDraft);
+      return;
+    }
+    openDraft();
+  }
+
+  function initCalc() {
+    if (!$('calcPanel')) return;
+    addCalcRow(false);
+    $('calcAddBtn').addEventListener('click', () => addCalcRow(true));
+    $('calcRows').addEventListener('input', recalcCalc);
+    $('calcRows').addEventListener('click', (event) => {
+      const del = event.target.closest('.calc-row-del');
+      if (!del) return;
+      const row = del.closest('.calc-row');
+      if (!row) return;
+      if ($('calcRows').children.length <= 1) {
+        // 마지막 한 줄은 지우지 않고 빈 값으로 되돌린다
+        row.querySelector('.calc-name').value = '';
+        row.querySelector('.calc-price').value = '';
+        row.querySelector('.calc-usage').value = '100';
+      } else {
+        row.remove();
+      }
+      recalcCalc();
+    });
+    $('calcSalePrice').addEventListener('input', recalcCalc);
+    $('calcExtraCost').addEventListener('input', recalcCalc);
+    $('calcResetBtn').addEventListener('click', resetCalc);
+    $('calcPostBtn').addEventListener('click', handleCalcPost);
+    recalcCalc();
+  }
+
   /* ===================== 이벤트 연결 ===================== */
   function wireEvents() {
     /* 테마 */
@@ -3021,6 +3083,7 @@
     renderResourceCategories();
     updateCounters();
     updateResourceCounters();
+    initCalc();
     wireEvents();
     state.loading = true;
     renderFeed();
@@ -3039,7 +3102,7 @@
     sha256Fallback,
     makePasswordHash,
     getSession: () => state.session,
-    version: '2.0.0'
+    version: '2.1.0'
   };
 
   init().catch((err) => {
