@@ -481,6 +481,63 @@ begin
 end;
 $$;
 
+-- 5-4b) 글 수정(제목·본문): 세션 토큰이 작성자 본인 또는 관리자일 때만
+--    · 레시피 게시판 글의 구조화 데이터(재료/소스·그램수)는 body 안의
+--      <!--RECIPE_V1:{...}--> 마커에 함께 저장되어 이 RPC 로 같이 수정됩니다.
+create or replace function public.update_post_as(
+  p_post_id bigint,
+  p_token text,
+  p_title text,
+  p_body text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_title text := btrim(coalesce(p_title, ''));
+  v_row public.posts%rowtype;
+begin
+  select * into v_acc from public.accounts where token = coalesce(p_token, '') limit 1;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+
+  if char_length(v_title) < 1 or char_length(v_title) > 80 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_title');
+  end if;
+  if char_length(btrim(coalesce(p_body, ''))) < 1 or char_length(coalesce(p_body, '')) > 5000 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_body');
+  end if;
+
+  if v_acc.role = 'admin' then
+    update public.posts set title = v_title, body = p_body where id = p_post_id returning * into v_row;
+  else
+    update public.posts set title = v_title, body = p_body
+    where id = p_post_id and author_id = v_acc.user_id
+    returning * into v_row;
+  end if;
+
+  if v_row.id is null then
+    if exists (select 1 from public.posts where id = p_post_id) then
+      return jsonb_build_object('ok', false, 'reason', 'forbidden');
+    end if;
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  return jsonb_build_object(
+    'ok', true,
+    'id', v_row.id,
+    'category', v_row.category,
+    'title', v_row.title,
+    'body', v_row.body,
+    'created_at', v_row.created_at
+  );
+end;
+$$;
+
 -- 5-5) 댓글 삭제: 세션 토큰이 작성자 본인 또는 관리자일 때만
 create or replace function public.delete_comment_as(p_comment_id bigint, p_token text)
 returns boolean
@@ -1053,6 +1110,7 @@ revoke all on function public.register_account(text, text, text, text, text) fro
 revoke all on function public.get_account_salt(text) from public;
 revoke all on function public.login_account(text, text) from public;
 revoke all on function public.delete_post_as(bigint, text) from public;
+revoke all on function public.update_post_as(bigint, text, text, text) from public;
 revoke all on function public.delete_comment_as(bigint, text) from public;
 revoke all on function public.get_dashboard_snapshot(text) from public;
 revoke all on function public.list_accounts_as_admin(text) from public;
@@ -1070,6 +1128,7 @@ grant execute on function public.register_account(text, text, text, text, text) 
 grant execute on function public.get_account_salt(text) to anon, authenticated;
 grant execute on function public.login_account(text, text) to anon, authenticated;
 grant execute on function public.delete_post_as(bigint, text) to anon, authenticated;
+grant execute on function public.update_post_as(bigint, text, text, text) to anon, authenticated;
 grant execute on function public.delete_comment_as(bigint, text) to anon, authenticated;
 grant execute on function public.get_dashboard_snapshot(text) to anon, authenticated;
 grant execute on function public.list_accounts_as_admin(text) to anon, authenticated;
@@ -1110,7 +1169,8 @@ insert into public.boards (name, description, sort_order, writable) values
   ('식자재', '재료·시세·구매처', 20, true),
   ('리뷰·CS', '리뷰·고객 응대', 30, true),
   ('질문', '궁금한 점 질문', 40, true),
-  ('매출·정산', '매출·정산 이야기 (읽기 전용)', 50, false)
+  ('매출·정산', '매출·정산 이야기 (읽기 전용)', 50, false),
+  ('레시피', '소스·재료 그램수 레시피', 35, true)
 on conflict (name) do nothing;
 
 -- ---------------------------------------------------------

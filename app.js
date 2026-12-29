@@ -74,7 +74,8 @@
     { name: '식자재', description: '재료·시세·구매처', sort_order: 20, writable: true, parent_name: null },
     { name: '리뷰·CS', description: '리뷰·고객 응대', sort_order: 30, writable: true, parent_name: null },
     { name: '질문', description: '궁금한 점 질문', sort_order: 40, writable: true, parent_name: null },
-    { name: '매출·정산', description: '매출·정산 이야기 (읽기 전용)', sort_order: 50, writable: false, parent_name: null }
+    { name: '매출·정산', description: '매출·정산 이야기 (읽기 전용)', sort_order: 50, writable: false, parent_name: null },
+    { name: '레시피', description: '소스·재료 그램수 레시피', sort_order: 35, writable: true, parent_name: null }
   ];
   const CATEGORY_CLASS = {
     '배민': 'cat-baemin',
@@ -84,8 +85,26 @@
     '식자재': 'cat-ingredient',
     '리뷰·CS': 'cat-review',
     '질문': 'cat-question',
-    '원가율 계산': 'cat-cost'
+    '원가율 계산': 'cat-cost',
+    '레시피': 'cat-recipe'
   };
+
+  /* ===================== 레시피 게시판 =====================
+     · 카테고리 '레시피' 글은 posts.body 안에 사람이 읽는 일반 텍스트 + 안전 마커
+         <!--RECIPE_V1:{...}-->
+       를 함께 저장합니다 (기존 posts 스키마·다른 화면은 그대로).
+     · 구조화 데이터: { v:1, base:'1회 기준', items:[{name, amount, unit}], memo:'...' }
+     · amount 는 기준 배수(×1)의 숫자 값, unit 이 '적당량'이면 amount 는 null.
+     · 마커가 없거나 깨진 글은 지금처럼 일반 글로 보여 줍니다. */
+  const RECIPE_CATEGORY = '레시피';
+  const RECIPE_MARKER = '<!--RECIPE_V1:';
+  const RECIPE_UNITS = ['g', 'ml', '큰술', '작은술', '개', '팩', '봉', '적당량'];
+  const RECIPE_SCALES = [0.5, 1, 2, 3, 5];
+  const RECIPE_DEFAULT_BASE = '1회 기준';
+  const RECIPE_BODY_MAX = 5000;
+  const RECIPE_MEMO_MAX = 3000;
+  const RECIPE_ITEM_MAX = 40;
+  const RECIPE_NAME_MAX = 30;
   // 예전 통합 카테고리('배민·쿠팡') 글은 지우지 않고 배민 게시판으로 이어서 보여줍니다.
   const LEGACY_CATEGORY_MAP = { '배민·쿠팡': '배민' };
   function normalizeCategory(category) {
@@ -866,6 +885,26 @@
       };
     },
 
+    async updatePost(id, input, session) {
+      if (!session) return { ok: false, reason: 'forbidden' };
+      const db = previewDb.read();
+      const post = db.posts.find((p) => p.id === id);
+      if (!post) return { ok: false, reason: 'not_found' };
+      const allowed = session.role === 'admin' || session.userId === post.author_id;
+      if (!allowed) return { ok: false, reason: 'forbidden' };
+      post.title = input.title;
+      post.body = input.body;
+      previewDb.write(db);
+      return {
+        ok: true,
+        id: post.id,
+        category: post.category,
+        title: post.title,
+        body: post.body,
+        created_at: post.created_at
+      };
+    },
+
     async deletePost(id, session) {
       const db = previewDb.read();
       const post = db.posts.find((p) => p.id === id);
@@ -1379,6 +1418,30 @@
       return { ok: false, reason: (Array.isArray(exists) && exists.length) ? 'forbidden' : 'not_found' };
     },
 
+    async updatePost(id, input, session) {
+      if (!session || !session.token) return { ok: false, reason: 'forbidden' };
+      let data;
+      try {
+        data = await sbRequest('/rest/v1/rpc/update_post_as', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: {
+            p_post_id: id,
+            p_token: session.token,
+            p_title: input.title,
+            p_body: input.body
+          }
+        });
+      } catch (err) {
+        if (isSchemaMissingError(err)) return { ok: false, reason: 'db_setup' };
+        throw err;
+      }
+      if (typeof data === 'string') {
+        try { data = JSON.parse(data); } catch (e) { data = null; }
+      }
+      return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
+    },
+
     async createComment(input) {
       const rows = await sbRequest(
         '/rest/v1/comments?select=id,post_id,body,nickname,author_id,created_at',
@@ -1634,7 +1697,12 @@
     resourceFile: null,
     pendingAction: null,
     confirmAction: null,
-    authMode: 'login'
+    authMode: 'login',
+    recipeFile: null,
+    recipeEditingId: null,
+    recipeEditingPost: null,
+    recipeScale: 1,
+    composingRecipe: false
   };
 
   /* ===================== 세션 =====================
@@ -3185,6 +3253,7 @@
     toast('로그아웃했어요');
     if (!$('composeOverlay').hidden) closeCompose();
     if (!$('resourceOverlay').hidden) closeResource();
+    if (!$('recipeOverlay').hidden) closeRecipeCompose();
     if (!$('boardOverlay').hidden) closeOverlay($('boardOverlay'));
   }
 
@@ -3200,6 +3269,7 @@
     });
     if (!$('composeOverlay').hidden) closeCompose();
     if (!$('resourceOverlay').hidden) closeResource();
+    if (!$('recipeOverlay').hidden) closeRecipeCompose();
     if (window.BOSS_DASHBOARD) window.BOSS_DASHBOARD.showNotice(window.BOSS_DASHBOARD.expiredNotice);
     toast('로그인 정보가 만료됐어요. 다시 로그인해 주세요.', 'error');
     state.pendingAction = null;
@@ -3226,7 +3296,8 @@
       overlay.hidden = true;
       if ($('composeOverlay').hidden && $('resourceOverlay').hidden && $('authOverlay').hidden &&
           $('accountOverlay').hidden && $('confirmOverlay').hidden && $('roleOverlay').hidden &&
-          $('boardOverlay').hidden && $('submenuOverlay').hidden && $('installOverlay').hidden) {
+          $('boardOverlay').hidden && $('submenuOverlay').hidden && $('installOverlay').hidden &&
+          $('recipeOverlay').hidden) {
         document.body.classList.remove('modal-open');
       }
     }, 260);
@@ -3284,6 +3355,8 @@
     if (resZoneSmall) resZoneSmall.textContent = `jpg · png · pdf · hwp · xlsx · zip 등 · 최대 ${mb}MB`;
     const compZoneSmall = document.querySelector('#composeFileZone .file-zone-text small');
     if (compZoneSmall) compZoneSmall.textContent = `이미지·문서 첨부 · 최대 ${mb}MB · 1개`;
+    const recipeZoneSmall = document.querySelector('#recipeFileZone .file-zone-text small');
+    if (recipeZoneSmall) recipeZoneSmall.textContent = `사진·문서 첨부 · 최대 ${mb}MB · 1개`;
 
     if (PREVIEW_MODE) {
       modeBar.hidden = false;
@@ -3308,6 +3381,606 @@
     }
   }
 
+  /* ===================== 레시피 데이터 (파싱 · 직렬화 · 검색) ===================== */
+  function normalizeRecipeItem(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const name = String(raw.name || '').trim().slice(0, RECIPE_NAME_MAX);
+    if (!name) return null;
+    let unit = String(raw.unit || 'g').trim();
+    if (!RECIPE_UNITS.includes(unit)) unit = 'g';
+    let amount = null;
+    if (unit !== '적당량') {
+      const n = Number(raw.amount);
+      if (Number.isFinite(n) && n >= 0) amount = n;
+      else unit = '적당량';
+    }
+    return { name, amount, unit };
+  }
+
+  function parseRecipe(body) {
+    const text = String(body || '');
+    const at = text.lastIndexOf(RECIPE_MARKER);
+    if (at < 0) return null;
+    const end = text.indexOf('-->', at + RECIPE_MARKER.length);
+    if (end < 0) return null;
+    let data = null;
+    try { data = JSON.parse(text.slice(at + RECIPE_MARKER.length, end)); } catch (e) { return null; }
+    if (!data || typeof data !== 'object' || !Array.isArray(data.items)) return null;
+    const items = data.items.map(normalizeRecipeItem).filter(Boolean).slice(0, RECIPE_ITEM_MAX);
+    if (!items.length) return null;
+    const base = String(data.base || '').trim().slice(0, 20) || RECIPE_DEFAULT_BASE;
+    const memo = String(data.memo || '').replace(/\r\n/g, '\n').trim().slice(0, RECIPE_MEMO_MAX);
+    const plain = text.slice(0, at).replace(/\s+$/, '');
+    return { recipe: { v: 1, base, items, memo }, plain };
+  }
+
+  function isRecipePost(post) {
+    return Boolean(post && parseRecipe(post.body));
+  }
+
+  function formatRecipeAmount(n) {
+    const num = Number(n);
+    if (!Number.isFinite(num)) return '';
+    const rounded = Math.round((num + Number.EPSILON) * 100) / 100;
+    return rounded.toLocaleString('ko-KR', { maximumFractionDigits: 2 });
+  }
+
+  function recipeAmountText(item, scale) {
+    const s = scale == null ? 1 : scale;
+    if (!item || item.unit === '적당량' || item.amount == null || !Number.isFinite(Number(item.amount))) return '적당량';
+    return `${formatRecipeAmount(Number(item.amount) * s)}${item.unit}`;
+  }
+
+  function recipeItemText(item, scale) {
+    if (!item) return '';
+    const amt = recipeAmountText(item, scale);
+    if (amt === '적당량') return `${item.name} 적당량`;
+    return `${item.name} ${amt}`;
+  }
+
+  // posts.body 로 저장할 텍스트: 사람이 읽는 일반 텍스트 + JSON 마커(끝)
+  function serializeRecipeBody(recipe) {
+    const items = (recipe.items || []).map((it) => ({
+      name: String(it.name || '').trim().slice(0, RECIPE_NAME_MAX),
+      amount: it.unit === '적당량' ? null : Number(it.amount),
+      unit: RECIPE_UNITS.includes(it.unit) ? it.unit : 'g'
+    })).filter((it) => it.name);
+    const base = String(recipe.base || '').trim().slice(0, 20) || RECIPE_DEFAULT_BASE;
+    const memo = String(recipe.memo || '').replace(/\r\n/g, '\n').trim();
+    const data = { v: 1, base, items, memo };
+    // 사용자 입력에 <!-- 나 --> 가 들어가도 마커가 깨지지 않게 < > 를 이스케이프
+    const json = JSON.stringify(data).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+    const lines = [`[레시피 · ${base}]`];
+    items.forEach((it) => lines.push(`· ${recipeItemText(it, 1)}`));
+    if (memo) lines.push('', memo);
+    return `${lines.join('\n')}\n${RECIPE_MARKER}${json}-->`;
+  }
+
+  // 레시피 검색용 텍스트 (제목·조리 내용·재료/소스명·용량)
+  function recipeSearchText(post) {
+    const parsed = parseRecipe(post && post.body);
+    if (!parsed) return '';
+    const r = parsed.recipe;
+    const itemText = r.items.map((it) => `${it.name} ${recipeAmountText(it, 1)}`).join(' ');
+    return [r.base, itemText, r.memo].join(' ');
+  }
+
+  /* ===================== 레시피 카드 / 상세 보기 (배수 환산) ===================== */
+  function buildRecipeCard(post, parsed, index, animate) {
+    const recipe = parsed.recipe;
+    const card = document.createElement('article');
+    card.className = 'post-card recipe-card';
+    card.tabIndex = 0;
+    card.setAttribute('role', 'button');
+    card.setAttribute('aria-label', `${post.category} 글: ${post.title}`);
+    card.dataset.postId = String(post.id);
+    if (animate) card.style.animationDelay = `${Math.min(index || 0, 8) * 28}ms`;
+    else card.style.animation = 'none';
+
+    const open = () => navigateToPost(post.id);
+    card.addEventListener('click', open);
+    card.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        open();
+      }
+    });
+
+    const top = div('card-top');
+    top.append(catBadge(post.category), timeEl(post.created_at));
+
+    const title = document.createElement('h2');
+    title.className = 'card-title recipe-card-title';
+    title.textContent = post.title;
+
+    const metaRow = div('recipe-card-meta');
+    metaRow.append(span('recipe-pill recipe-pill--count', `재료 ${recipe.items.length}개`));
+    metaRow.append(span('recipe-pill', `기준 ${recipe.base}`));
+
+    const chips = div('recipe-card-chips');
+    recipe.items.slice(0, 4).forEach((it) => chips.append(span('recipe-chip', recipeItemText(it, 1))));
+    if (recipe.items.length > 4) chips.append(span('recipe-chip recipe-chip--more', `+${recipe.items.length - 4}`));
+
+    card.append(top, title, metaRow, chips);
+    if (recipe.memo) {
+      const memo = div('card-body recipe-card-memo', recipe.memo.replace(/\s+/g, ' ').trim());
+      card.append(memo);
+    }
+    if (post.file) card.append(buildCardFile(post.file));
+
+    const foot = div('card-foot');
+    const author = div('author');
+    author.append(avatarEl(post.nickname, 24), span('author-name', post.nickname));
+    if (post.author_id === ADMIN_ID) author.append(span('author-badge', '관리자'));
+    const actions = div('card-actions');
+    actions.append(buildLikeButton(post), buildCommentCount(post));
+    foot.append(author, actions);
+    card.append(foot);
+    return card;
+  }
+
+  function applyRecipeScale(box) {
+    if (!box) return;
+    const scale = state.recipeScale || 1;
+    box.querySelectorAll('.scale-btn').forEach((btn) => {
+      const on = Number(btn.dataset.scale) === scale;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-pressed', String(on));
+    });
+    box.querySelectorAll('.recipe-amount').forEach((td) => {
+      const raw = td.dataset.amount;
+      const amount = raw === '' || raw == null ? null : Number(raw);
+      td.textContent = recipeAmountText({ amount, unit: td.dataset.unit }, scale);
+    });
+    const note = box.querySelector('.recipe-scale-note');
+    if (note) {
+      note.textContent = scale === 1
+        ? '기본 레시피 양이에요. ×0.5 · ×2 · ×3 · ×5를 누르면 재료·소스 용량이 자동으로 환산돼요.'
+        : `×${scale}로 환산했어요 · 모든 재료·소스 용량이 ${scale}배로 계산됐어요.`;
+      note.classList.toggle('is-scaled', scale !== 1);
+    }
+    const tableWrap = box.querySelector('.recipe-table-wrap');
+    if (tableWrap && scale !== 1) {
+      tableWrap.classList.remove('flash');
+      void tableWrap.offsetWidth;
+      tableWrap.classList.add('flash');
+    }
+  }
+
+  function buildRecipeView(post, recipe) {
+    const box = document.createElement('section');
+    box.className = 'recipe-view';
+    box.id = 'recipeView';
+    box.setAttribute('aria-label', '레시피 재료와 조리법');
+
+    const head = div('recipe-view-head');
+    head.append(span('recipe-pill recipe-pill--count', `재료 ${recipe.items.length}개`));
+    head.append(span('recipe-pill', `기준 ${recipe.base}`));
+    box.append(head);
+
+    const scaleRow = div('recipe-scale-row');
+    scaleRow.append(span('recipe-scale-label', '배수'));
+    const scaler = div('recipe-scaler');
+    scaler.setAttribute('role', 'group');
+    scaler.setAttribute('aria-label', '레시피 배수 선택');
+    RECIPE_SCALES.forEach((s) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'scale-btn';
+      btn.dataset.scale = String(s);
+      btn.textContent = `×${s}`;
+      btn.setAttribute('aria-pressed', String(s === (state.recipeScale || 1)));
+      btn.setAttribute('aria-label', `${s}배로 환산`);
+      btn.addEventListener('click', () => {
+        state.recipeScale = s;
+        applyRecipeScale(box);
+      });
+      scaler.append(btn);
+    });
+    scaleRow.append(scaler);
+    box.append(scaleRow);
+
+    const note = div('recipe-scale-note');
+    note.setAttribute('aria-live', 'polite');
+    box.append(note);
+
+    const tableWrap = div('recipe-table-wrap');
+    const table = document.createElement('table');
+    table.className = 'recipe-table';
+    const thead = document.createElement('thead');
+    const hr = document.createElement('tr');
+    const thName = document.createElement('th');
+    thName.scope = 'col';
+    thName.textContent = '재료/소스';
+    const thAmt = document.createElement('th');
+    thAmt.scope = 'col';
+    thAmt.className = 'recipe-amount-col';
+    thAmt.textContent = '용량';
+    hr.append(thName, thAmt);
+    thead.append(hr);
+
+    const tbody = document.createElement('tbody');
+    recipe.items.forEach((it) => {
+      const tr = document.createElement('tr');
+      const tdName = document.createElement('td');
+      tdName.className = 'recipe-name';
+      tdName.textContent = it.name;
+      const tdAmt = document.createElement('td');
+      tdAmt.className = 'recipe-amount';
+      tdAmt.dataset.amount = it.amount == null ? '' : String(it.amount);
+      tdAmt.dataset.unit = it.unit;
+      tdAmt.textContent = recipeAmountText(it, 1);
+      tr.append(tdName, tdAmt);
+      tbody.append(tr);
+    });
+    table.append(thead, tbody);
+    tableWrap.append(table);
+    box.append(tableWrap);
+
+    if (recipe.memo) {
+      const memoBox = div('recipe-memo-box');
+      const h = document.createElement('h3');
+      h.className = 'recipe-memo-title';
+      h.textContent = '조리 내용 / 메모';
+      const memo = div('recipe-memo', recipe.memo);
+      memoBox.append(h, memo);
+      box.append(memoBox);
+    }
+
+    applyRecipeScale(box);
+    return box;
+  }
+
+  /* ===================== 레시피 쓰기 / 수정 시트 ===================== */
+  function createRecipeRow(item) {
+    const data = item && typeof item === 'object' ? item : {};
+    const row = div('recipe-row');
+
+    const nameEl = document.createElement('input');
+    nameEl.type = 'text';
+    nameEl.className = 'input recipe-item-name';
+    nameEl.maxLength = RECIPE_NAME_MAX;
+    nameEl.placeholder = '재료/소스명 (예: 간장)';
+    nameEl.autocomplete = 'off';
+    nameEl.setAttribute('aria-label', '재료/소스명');
+    nameEl.value = data.name ? String(data.name) : '';
+
+    const amountEl = document.createElement('input');
+    amountEl.type = 'number';
+    amountEl.className = 'input recipe-item-amount';
+    amountEl.inputMode = 'decimal';
+    amountEl.min = '0';
+    amountEl.step = 'any';
+    amountEl.placeholder = '양 (예: 100)';
+    amountEl.autocomplete = 'off';
+    amountEl.setAttribute('aria-label', '양');
+
+    const unitEl = document.createElement('select');
+    unitEl.className = 'input recipe-item-unit';
+    unitEl.setAttribute('aria-label', '단위');
+    RECIPE_UNITS.forEach((u) => {
+      const opt = document.createElement('option');
+      opt.value = u;
+      opt.textContent = u;
+      unitEl.append(opt);
+    });
+    unitEl.value = RECIPE_UNITS.includes(data.unit) ? data.unit : 'g';
+
+    const syncAmountState = () => {
+      if (unitEl.value === '적당량') {
+        amountEl.value = '';
+        amountEl.disabled = true;
+        amountEl.placeholder = '적당량';
+      } else {
+        amountEl.disabled = false;
+        amountEl.placeholder = '양 (예: 100)';
+      }
+    };
+    if (unitEl.value !== '적당량' && data.amount != null && Number.isFinite(Number(data.amount))) {
+      amountEl.value = String(data.amount);
+    }
+    unitEl.addEventListener('change', syncAmountState);
+    syncAmountState();
+
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'recipe-row-del';
+    del.setAttribute('aria-label', '재료/소스 행 삭제');
+    del.innerHTML = ICONS.x; // 정적 상수
+    del.addEventListener('click', () => {
+      const rowsBox = $('recipeRows');
+      if (rowsBox && rowsBox.querySelectorAll('.recipe-row').length <= 1) {
+        nameEl.value = '';
+        amountEl.value = '';
+        unitEl.value = 'g';
+        syncAmountState();
+        $('recipeItemsError').textContent = '';
+        nameEl.focus();
+        return;
+      }
+      row.remove();
+    });
+
+    row.append(nameEl, amountEl, unitEl, del);
+    return row;
+  }
+
+  function addRecipeRow(item) {
+    const rowsBox = $('recipeRows');
+    if (!rowsBox) return;
+    if (rowsBox.querySelectorAll('.recipe-row').length >= RECIPE_ITEM_MAX) {
+      toast(`재료/소스는 최대 ${RECIPE_ITEM_MAX}개까지 넣을 수 있어요.`, 'error');
+      return;
+    }
+    const row = createRecipeRow(item);
+    rowsBox.append(row);
+    const nameEl = row.querySelector('.recipe-item-name');
+    if (nameEl) nameEl.focus({ preventScroll: true });
+  }
+
+  function updateRecipeCounters() {
+    const t = $('recipeTitle');
+    const m = $('recipeMemo');
+    if (t) $('recipeTitleCount').textContent = `${t.value.length}/80`;
+    if (m) $('recipeMemoCount').textContent = `${m.value.length}/${RECIPE_MEMO_MAX}`;
+  }
+
+  function clearRecipeErrors() {
+    ['recipeTitle', 'recipeMemo'].forEach((id) => {
+      const err = $(`${id}Error`);
+      if (err) err.textContent = '';
+      const input = $(id);
+      if (input) input.classList.remove('invalid');
+    });
+    $('recipeItemsError').textContent = '';
+    $('recipeFileError').textContent = '';
+    document.querySelectorAll('#recipeRows .invalid').forEach((el) => el.classList.remove('invalid'));
+  }
+
+  function collectRecipeItems() {
+    const rows = Array.from(document.querySelectorAll('#recipeRows .recipe-row'));
+    const items = [];
+    let error = '';
+    rows.forEach((row) => {
+      const nameEl = row.querySelector('.recipe-item-name');
+      const amountEl = row.querySelector('.recipe-item-amount');
+      const unitEl = row.querySelector('.recipe-item-unit');
+      const name = nameEl.value.trim();
+      const unit = unitEl.value;
+      const amountRaw = amountEl.value.trim();
+      if (!name && !amountRaw) return; // 빈 행은 건너뜀
+      if (!name) {
+        if (!error) error = '재료/소스 이름을 입력해 주세요.';
+        nameEl.classList.add('invalid');
+        return;
+      }
+      if (charLength(name) > RECIPE_NAME_MAX) {
+        if (!error) error = `재료/소스 이름은 ${RECIPE_NAME_MAX}자까지 입력할 수 있어요.`;
+        nameEl.classList.add('invalid');
+        return;
+      }
+      let amount = null;
+      if (unit !== '적당량') {
+        if (amountRaw === '') {
+          if (!error) error = `‘${name}’의 양을 입력하거나 단위를 ‘적당량’으로 골라 주세요.`;
+          amountEl.classList.add('invalid');
+          return;
+        }
+        amount = Number(amountRaw);
+        if (!Number.isFinite(amount) || amount < 0) {
+          if (!error) error = `‘${name}’의 양은 0 이상의 숫자로 입력해 주세요.`;
+          amountEl.classList.add('invalid');
+          return;
+        }
+        if (amount > 1000000) {
+          if (!error) error = `‘${name}’의 양이 너무 커요. 숫자를 다시 확인해 주세요.`;
+          amountEl.classList.add('invalid');
+          return;
+        }
+        amount = Math.round(amount * 1000) / 1000;
+      }
+      items.push({ name, amount, unit });
+    });
+    if (!error && !items.length) error = '재료/소스를 1개 이상 입력해 주세요. (이름 · 양 · 단위)';
+    if (!error && items.length > RECIPE_ITEM_MAX) error = `재료/소스는 최대 ${RECIPE_ITEM_MAX}개까지 넣을 수 있어요.`;
+    return { items, error };
+  }
+
+  function openRecipeCompose(opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    if (!state.session) {
+      requireLogin(() => openRecipeCompose(o));
+      return;
+    }
+    let editingPost = o.post && typeof o.post === 'object' ? o.post : null;
+    if (!editingPost && o.editId != null) {
+      if (state.detail && state.detail.post && state.detail.post.id === o.editId) editingPost = state.detail.post;
+      else editingPost = state.posts.find((p) => p.id === o.editId) || null;
+    }
+    const parsed = editingPost ? parseRecipe(editingPost.body) : null;
+    if (editingPost && !parsed) editingPost = null;
+
+    clearRecipeErrors();
+    state.recipeEditingId = editingPost ? editingPost.id : null;
+    state.recipeEditingPost = editingPost || null;
+
+    $('recipeComposeTitle').textContent = editingPost ? '레시피 수정' : '레시피 쓰기';
+    $('recipeSubmit').textContent = editingPost ? '수정 저장' : '레시피 등록';
+    $('recipeTitle').value = editingPost ? String(editingPost.title || '').slice(0, 80) : '';
+    $('recipeBase').value = parsed ? parsed.recipe.base : '';
+    $('recipeMemo').value = parsed ? parsed.recipe.memo : '';
+
+    // 수정할 때는 기존 첨부 사진·파일을 그대로 두고, 새 첨부는 받지 않아요
+    const fileField = $('recipeFileField');
+    if (fileField) fileField.hidden = Boolean(editingPost);
+    $('recipeFileInput').value = '';
+    state.recipeFile = null;
+    renderSelectedFile('recipe');
+
+    const rowsBox = $('recipeRows');
+    rowsBox.textContent = '';
+    const items = parsed ? parsed.recipe.items : [];
+    if (items.length) items.forEach((it) => rowsBox.append(createRecipeRow(it)));
+    else for (let i = 0; i < 3; i++) rowsBox.append(createRecipeRow());
+
+    updateRecipeCounters();
+    $('recipeWriter').textContent = editingPost
+      ? `${state.session.nickname}(${state.session.userId}) 님으로 수정돼요.`
+      : `${state.session.nickname}(${state.session.userId}) 님으로 작성돼요.`;
+    openOverlay($('recipeOverlay'));
+    setTimeout(() => {
+      if (!$('recipeOverlay').hidden) $('recipeTitle').focus({ preventScroll: true });
+    }, 150);
+  }
+
+  function closeRecipeCompose() {
+    closeOverlay($('recipeOverlay'));
+    state.recipeEditingId = null;
+    state.recipeEditingPost = null;
+  }
+
+  async function handleRecipeSubmit(event) {
+    event.preventDefault();
+    if (state.composingRecipe) return;
+    if (!state.session) {
+      closeRecipeCompose();
+      requireLogin(() => openRecipeCompose());
+      return;
+    }
+
+    clearRecipeErrors();
+    const title = $('recipeTitle').value.trim();
+    const base = $('recipeBase').value.trim().slice(0, 20);
+    const memo = $('recipeMemo').value.replace(/\r\n/g, '\n').trim();
+    const editingPost = state.recipeEditingId != null ? state.recipeEditingPost : null;
+
+    let firstInvalid = null;
+    const fail = (el, errorId, message) => {
+      $(errorId).textContent = message;
+      if (el) {
+        el.classList.add('invalid');
+        if (!firstInvalid) firstInvalid = el;
+      }
+    };
+    if (title.length < 2) fail($('recipeTitle'), 'recipeTitleError', '제목은 2자 이상 입력해 주세요.');
+    else if (title.length > 80) fail($('recipeTitle'), 'recipeTitleError', '제목은 80자까지 입력할 수 있어요.');
+    if (memo.length > RECIPE_MEMO_MAX) fail($('recipeMemo'), 'recipeMemoError', `조리 내용은 ${RECIPE_MEMO_MAX}자까지 입력할 수 있어요.`);
+
+    const collected = collectRecipeItems();
+    if (collected.error) {
+      $('recipeItemsError').textContent = collected.error;
+      if (!firstInvalid) {
+        const bad = document.querySelector('#recipeRows .invalid');
+        if (bad) firstInvalid = bad;
+      }
+    }
+    if (firstInvalid) {
+      firstInvalid.focus();
+      return;
+    }
+
+    const body = serializeRecipeBody({ base, items: collected.items, memo });
+    if (body.length > RECIPE_BODY_MAX) {
+      $('recipeMemoError').textContent = '레시피 내용이 너무 길어요(5000자 제한). 재료/소스나 조리 내용을 조금 줄여 주세요.';
+      $('recipeMemo').focus();
+      return;
+    }
+
+    state.composingRecipe = true;
+    const btn = $('recipeSubmit');
+    const prevLabel = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = editingPost ? '저장 중…' : '등록 중…';
+
+    try {
+      if (editingPost) {
+        const res = await api.updatePost(editingPost.id, { title, body }, state.session);
+        if (!res || res.ok !== true) {
+          const reason = res && res.reason;
+          if (reason === 'forbidden') toast('작성자만 수정할 수 있어요.', 'error');
+          else if (reason === 'not_found') toast('이미 삭제된 글이에요.', 'error');
+          else if (reason === 'invalid_token') toast('로그인 정보가 만료됐어요. 다시 로그인해 주세요.', 'error');
+          else if (reason === 'invalid_title' || reason === 'invalid_body') toast('제목과 내용을 다시 확인해 주세요.', 'error');
+          else if (reason === 'db_setup') toast('서버 DB에 레시피 수정 기능이 아직 없어요. 레시피 마이그레이션 SQL을 실행해 주세요.', 'error');
+          else toast('레시피를 수정하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+          return;
+        }
+        const savedTitle = res.title != null ? String(res.title) : title;
+        const savedBody = res.body != null ? String(res.body) : body;
+        const listPost = state.posts.find((p) => p.id === editingPost.id);
+        if (listPost) { listPost.title = savedTitle; listPost.body = savedBody; }
+        if (state.detail && state.detail.post && state.detail.post.id === editingPost.id) {
+          state.detail.post.title = savedTitle;
+          state.detail.post.body = savedBody;
+          document.title = `${savedTitle} · 김경영 요리연구소`;
+          const info = state.posts.find((p) => p.id === editingPost.id);
+          if (info) state.detail.post.likeCount = info.likeCount;
+          renderDetail({ keepScroll: true, keepDraft: true });
+        }
+        closeRecipeCompose();
+        renderFeed({ animate: false });
+        toast('레시피를 수정했어요');
+        refreshPosts({ silent: true });
+        return;
+      }
+
+      const created = await api.createPost({
+        category: RECIPE_CATEGORY,
+        title,
+        body,
+        nickname: state.session.nickname,
+        author_id: state.session.userId,
+        file: pickedToApiFile(state.recipeFile)
+      });
+
+      state.posts = [created, ...state.posts.filter((p) => p.id !== created.id)];
+      state.category = RECIPE_CATEGORY;
+      if (state.query) {
+        state.query = '';
+        syncSearchInputs();
+      }
+      closeRecipeCompose();
+      renderChips();
+      renderFeed();
+      toast('레시피를 등록했어요');
+      requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'smooth' }));
+      refreshPosts({ silent: true });
+    } catch (err) {
+      console.error('[사장님 톡] 레시피 저장 실패', err);
+      if (err && err.code === 'QUOTA') toast('브라우저 저장 공간이 부족해요. 더 작은 파일로 다시 시도해 주세요.', 'error');
+      else toast(editingPost ? '레시피를 수정하지 못했어요. 잠시 후 다시 시도해 주세요.' : '레시피를 등록하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+    } finally {
+      state.composingRecipe = false;
+      btn.disabled = false;
+      btn.textContent = prevLabel;
+    }
+  }
+
+  function syncSearchInputs() {
+    const q = state.query || '';
+    const main = $('searchInput');
+    const rec = $('recipeSearchInput');
+    if (main && main.value !== q) main.value = q;
+    if (rec && rec.value !== q) rec.value = q;
+    const sc = $('searchClear');
+    const rc = $('recipeSearchClear');
+    if (sc) sc.hidden = !q;
+    if (rc) rc.hidden = !q;
+  }
+
+  function updateRecipeSearchMeta(count, q) {
+    const meta = $('recipeSearchMeta');
+    if (!meta) return;
+    const query = String(q || '').trim();
+    if (query) {
+      meta.textContent = `‘${query}’ 검색 결과 ${count}개 · 제목 · 내용 · 재료/소스명에서 찾았어요`;
+      meta.classList.add('is-search');
+    } else {
+      meta.textContent = `레시피 ${count}개 · 배수(×0.5~×5)를 누르면 재료·소스 그램수가 자동으로 환산돼요`;
+      meta.classList.remove('is-search');
+    }
+  }
+
   /* ===================== 피드 렌더링 ===================== */
   function renderStats() {
     $('statPosts').textContent = String(state.posts.length);
@@ -3325,7 +3998,7 @@
         return false;
       }
       if (!q) return true;
-      return [p.title, p.body, p.nickname, p.file ? p.file.file_name : '']
+      return [p.title, p.body, p.nickname, p.file ? p.file.file_name : '', recipeSearchText(p)]
         .some((t) => String(t || '').toLowerCase().includes(q));
     });
   }
@@ -3450,11 +4123,14 @@
 
   function updateWriteLabels() {
     const isResource = state.category === '자료실';
+    const isRecipe = state.category === RECIPE_CATEGORY;
     const blocked = isWriteBlocked(state.category);
-    $('headerWriteLabel').textContent = isResource ? '자료 올리기' : '글쓰기';
-    $('fabWriteLabel').textContent = isResource ? '자료 올리기' : '글쓰기';
-    $('headerWriteBtn').setAttribute('aria-label', isResource ? '자료실에 자료 올리기' : '새 글 쓰기');
-    $('fabWrite').setAttribute('aria-label', isResource ? '자료실에 자료 올리기' : '새 글 쓰기');
+    const writeLabel = isResource ? '자료 올리기' : isRecipe ? '레시피 쓰기' : '글쓰기';
+    $('headerWriteLabel').textContent = writeLabel;
+    $('fabWriteLabel').textContent = writeLabel;
+    const writeAria = isResource ? '자료실에 자료 올리기' : isRecipe ? '레시피 쓰기' : '새 글 쓰기';
+    $('headerWriteBtn').setAttribute('aria-label', writeAria);
+    $('fabWrite').setAttribute('aria-label', writeAria);
     $('headerWriteBtn').hidden = blocked;
     $('fabWrite').hidden = blocked;
     $('resourceBanner').hidden = !isResource;
@@ -3477,6 +4153,17 @@
     if (storePanel) storePanel.hidden = !storeOnly;
     if (window.BOSS_STORE_CONTROL) window.BOSS_STORE_CONTROL.setTabActive(storeOnly);
     updateDashAccess();
+
+    // 레시피 게시판 전용 검색·쓰기 패널 (레시피 탭에서만 표시)
+    const recipeOnly = state.category === RECIPE_CATEGORY;
+    const recipePanel = $('recipePanel');
+    if (recipePanel) recipePanel.hidden = !recipeOnly;
+    const searchInput = $('searchInput');
+    if (searchInput) {
+      searchInput.placeholder = recipeOnly
+        ? '레시피 제목 · 내용 · 재료/소스명으로 검색'
+        : '제목·본문·닉네임·파일명으로 검색';
+    }
 
     const listBox = $('feedList');
     const empty = $('feedEmpty');
@@ -3504,6 +4191,7 @@
     if (state.loading) {
       countEl.textContent = '불러오는 중…';
       empty.hidden = true;
+      if (recipeOnly && $('recipeSearchMeta')) $('recipeSearchMeta').textContent = '레시피를 불러오는 중…';
       renderSkeletonCards(listBox, 3);
       return;
     }
@@ -3526,6 +4214,7 @@
 
     const q = state.query.trim();
     const list = filteredPosts();
+    if (recipeOnly) updateRecipeSearchMeta(list.length, q);
 
     if (q) countEl.textContent = `‘${q}’ 검색 결과 ${list.length}개`;
     else if (state.category === '전체') countEl.textContent = `${labelOf('전체')} 글 ${list.length}개`;
@@ -3555,6 +4244,10 @@
         $('emptyTitle').textContent = '아직 원가율 계산 글이 없어요';
         $('emptyDesc').textContent = '위 계산기로 원가율을 계산해 첫 글로 올려보세요.';
         $('emptyWriteBtn').textContent = '원가율 계산 글 쓰기';
+      } else if (state.category === RECIPE_CATEGORY) {
+        $('emptyTitle').textContent = '아직 등록된 레시피가 없어요';
+        $('emptyDesc').textContent = '소스·재료 그램수와 조리법을 적어 첫 레시피를 남겨보세요.';
+        $('emptyWriteBtn').textContent = '첫 레시피 쓰기';
       } else if (state.category === '배민' || state.category === '쿠팡') {
         $('emptyTitle').textContent = `아직 ${state.category} 게시판 글이 없어요`;
         $('emptyDesc').textContent = state.category === '배민'
@@ -3575,7 +4268,10 @@
 
     empty.hidden = true;
     const fragment = document.createDocumentFragment();
-    list.forEach((post, i) => fragment.append(buildPostCard(post, i, animate)));
+    list.forEach((post, i) => {
+      const parsedRecipe = parseRecipe(post.body);
+      fragment.append(parsedRecipe ? buildRecipeCard(post, parsedRecipe, i, animate) : buildPostCard(post, i, animate));
+    });
     listBox.append(fragment);
   }
 
@@ -4138,6 +4834,7 @@
     $('feedView').hidden = false;
     $('detailContent').textContent = '';
     $('deletePostBtn').hidden = true;
+    $('editPostBtn').hidden = true;
     state.currentPostId = null;
     state.detail = null;
     document.title = BASE_TITLE;
@@ -4189,6 +4886,7 @@
     const wrap = $('detailContent');
     wrap.textContent = '';
     $('deletePostBtn').hidden = true;
+    $('editPostBtn').hidden = true;
     const box = div('detail-error');
     const h = document.createElement('h2');
     h.textContent = '글을 찾을 수 없어요';
@@ -4208,10 +4906,12 @@
     if (!wasDetail) state.feedScrollY = window.scrollY;
     state.currentPostId = id;
     state.detail = null;
+    state.recipeScale = 1;
     document.body.classList.add('view-detail');
     $('feedView').hidden = true;
     $('detailView').hidden = false;
     $('deletePostBtn').hidden = true;
+    $('editPostBtn').hidden = true;
     renderDetailLoading();
     window.scrollTo(0, 0);
 
@@ -4354,9 +5054,11 @@
     meta.append(avatarEl(post.nickname, 28), span('post-author', post.nickname));
     if (post.author_id === ADMIN_ID) meta.append(span('author-badge', '관리자'));
 
-    const body = div('post-body', post.body);
-
-    article.append(top, title, meta, body);
+    // 레시피 글이면 다크 재료·그램수 표 + 배수 환산 화면으로 보여 줍니다
+    const parsedRecipe = parseRecipe(post.body);
+    article.append(top, title, meta);
+    if (parsedRecipe) article.append(buildRecipeView(post, parsedRecipe.recipe));
+    else article.append(div('post-body', post.body));
 
     if (post.file) article.append(buildAttachmentCard(post.file));
 
@@ -4394,6 +5096,7 @@
     wrap.append(article, section);
 
     $('deletePostBtn').hidden = !canDelete(post);
+    $('editPostBtn').hidden = !(canDelete(post) && Boolean(parsedRecipe));
 
     if (opts.keepScroll) window.scrollTo(0, prevScroll);
     if (opts.focusComment) {
@@ -4554,9 +5257,20 @@
   }
 
   /* ===================== 파일 선택 UI ===================== */
+  function fileSlotFor(kind) {
+    if (kind === 'resource') {
+      return { picked: state.resourceFile, boxId: 'resourceFileSelected', inputId: 'resourceFileInput', errorId: 'resourceFileError' };
+    }
+    if (kind === 'recipe') {
+      return { picked: state.recipeFile, boxId: 'recipeFileSelected', inputId: 'recipeFileInput', errorId: 'recipeFileError' };
+    }
+    return { picked: state.composeFile, boxId: 'composeFileSelected', inputId: 'composeFileInput', errorId: 'postFileError' };
+  }
+
   function renderSelectedFile(kind) {
-    const picked = kind === 'resource' ? state.resourceFile : state.composeFile;
-    const box = $(kind === 'resource' ? 'resourceFileSelected' : 'composeFileSelected');
+    const slot = fileSlotFor(kind);
+    const picked = slot.picked;
+    const box = $(slot.boxId);
     box.textContent = '';
     if (!picked) {
       box.hidden = true;
@@ -4586,15 +5300,11 @@
     remove.setAttribute('aria-label', '첨부 파일 제거');
     remove.innerHTML = ICONS.x; // 정적 상수
     remove.addEventListener('click', () => {
-      if (kind === 'resource') {
-        state.resourceFile = null;
-        $('resourceFileInput').value = '';
-        $('resourceFileError').textContent = '';
-      } else {
-        state.composeFile = null;
-        $('composeFileInput').value = '';
-        $('postFileError').textContent = '';
-      }
+      if (kind === 'resource') state.resourceFile = null;
+      else if (kind === 'recipe') state.recipeFile = null;
+      else state.composeFile = null;
+      $(slot.inputId).value = '';
+      $(slot.errorId).textContent = '';
       renderSelectedFile(kind);
     });
 
@@ -4604,14 +5314,13 @@
   async function handleFilePicked(kind, fileList) {
     const file = fileList && fileList[0];
     if (!file) return;
-    const errId = kind === 'resource' ? 'resourceFileError' : 'postFileError';
-    $(errId).textContent = '';
+    const slot = fileSlotFor(kind);
+    $(slot.errorId).textContent = '';
 
     const msg = validatePickedFile(file);
     if (msg) {
-      $(errId).textContent = msg;
-      if (kind === 'resource') $('resourceFileInput').value = '';
-      else $('composeFileInput').value = '';
+      $(slot.errorId).textContent = msg;
+      $(slot.inputId).value = '';
       return;
     }
 
@@ -4626,10 +5335,11 @@
         dataUrl
       };
       if (kind === 'resource') state.resourceFile = picked;
+      else if (kind === 'recipe') state.recipeFile = picked;
       else state.composeFile = picked;
       renderSelectedFile(kind);
     } catch (err) {
-      $(errId).textContent = '파일을 읽지 못했어요. 다른 파일로 시도해 주세요.';
+      $(slot.errorId).textContent = '파일을 읽지 못했어요. 다른 파일로 시도해 주세요.';
     }
   }
 
@@ -4944,6 +5654,7 @@
       return;
     }
     if (state.category === '자료실') openResourceCompose();
+    else if (state.category === RECIPE_CATEGORY) openRecipeCompose();
     else openCompose();
   }
 
@@ -5602,25 +6313,47 @@
       });
     }
 
-    /* 검색 */
+    /* 검색 (일반 검색창 · 레시피 전용 검색창은 같은 검색어를 공유) */
     let searchTimer = null;
+    const setQueryNow = (value) => {
+      state.query = value;
+      renderFeed({ animate: false });
+    };
+    const scheduleQuery = (value) => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => setQueryNow(value), 110);
+    };
+    const mirrorSearchValue = (value) => {
+      const main = $('searchInput');
+      const rec = $('recipeSearchInput');
+      if (main && main.value !== value) main.value = value;
+      if (rec && rec.value !== value) rec.value = value;
+      $('searchClear').hidden = !value;
+      $('recipeSearchClear').hidden = !value;
+    };
     $('searchInput').addEventListener('input', (event) => {
       const value = event.target.value;
-      $('searchClear').hidden = !value;
-      clearTimeout(searchTimer);
-      searchTimer = setTimeout(() => {
-        state.query = value;
-        renderFeed({ animate: false });
-      }, 110);
+      mirrorSearchValue(value);
+      scheduleQuery(value);
     });
     $('searchClear').addEventListener('click', () => {
-      const input = $('searchInput');
-      input.value = '';
-      state.query = '';
-      $('searchClear').hidden = true;
-      renderFeed({ animate: false });
-      input.focus();
+      clearTimeout(searchTimer);
+      mirrorSearchValue('');
+      setQueryNow('');
+      $('searchInput').focus();
     });
+    $('recipeSearchInput').addEventListener('input', (event) => {
+      const value = event.target.value;
+      mirrorSearchValue(value);
+      scheduleQuery(value);
+    });
+    $('recipeSearchClear').addEventListener('click', () => {
+      clearTimeout(searchTimer);
+      mirrorSearchValue('');
+      setQueryNow('');
+      $('recipeSearchInput').focus();
+    });
+    $('recipeWriteBtn').addEventListener('click', () => openRecipeCompose());
 
     /* 글쓰기 / 자료실 진입 */
     $('headerWriteBtn').addEventListener('click', primaryWriteAction);
@@ -5660,9 +6393,49 @@
       updateResourceCounters();
     });
 
+    /* 레시피 쓰기 / 수정 시트 */
+    $('recipeClose').addEventListener('click', closeRecipeCompose);
+    $('recipeCancel').addEventListener('click', closeRecipeCompose);
+    $('recipeForm').addEventListener('submit', handleRecipeSubmit);
+    $('recipeAddRow').addEventListener('click', () => addRecipeRow());
+    $('recipeFileInput').addEventListener('change', (event) => handleFilePicked('recipe', event.target.files));
+    $('recipeTitle').addEventListener('input', () => {
+      $('recipeTitle').classList.remove('invalid');
+      $('recipeTitleError').textContent = '';
+      updateRecipeCounters();
+    });
+    $('recipeMemo').addEventListener('input', () => {
+      $('recipeMemo').classList.remove('invalid');
+      $('recipeMemoError').textContent = '';
+      updateRecipeCounters();
+    });
+    $('recipeRows').addEventListener('input', (event) => {
+      const t = event.target;
+      if (t && t.classList) t.classList.remove('invalid');
+      $('recipeItemsError').textContent = '';
+    });
+    $('recipeRows').addEventListener('change', () => { $('recipeItemsError').textContent = ''; });
+
     /* 상세 화면 */
     $('backBtn').addEventListener('click', goBackToFeed);
     $('deletePostBtn').addEventListener('click', requestDeletePost);
+    $('editPostBtn').addEventListener('click', () => {
+      const d = state.detail;
+      if (!d || !d.post) return;
+      if (!state.session) {
+        requireLogin(() => openRecipeCompose({ editId: d.post.id }));
+        return;
+      }
+      if (!canDelete(d.post)) {
+        toast('작성자만 수정할 수 있어요.', 'error');
+        return;
+      }
+      if (!isRecipePost(d.post)) {
+        toast('수정은 레시피 글에서만 할 수 있어요.', 'error');
+        return;
+      }
+      openRecipeCompose({ post: d.post });
+    });
 
     /* 삭제 확인 */
     $('confirmCancel').addEventListener('click', closeConfirm);
@@ -5672,6 +6445,7 @@
     [
       ['composeOverlay', closeCompose],
       ['resourceOverlay', closeResource],
+      ['recipeOverlay', closeRecipeCompose],
       ['authOverlay', closeAuth],
       ['accountOverlay', () => closeOverlay($('accountOverlay'))],
       ['roleOverlay', () => closeOverlay($('roleOverlay'))],
@@ -5710,6 +6484,7 @@
       else if (!$('accountOverlay').hidden) closeOverlay($('accountOverlay'));
       else if (!$('authOverlay').hidden) closeAuth();
       else if (!$('resourceOverlay').hidden) closeResource();
+      else if (!$('recipeOverlay').hidden) closeRecipeCompose();
       else if (!$('composeOverlay').hidden) closeCompose();
     });
 
@@ -5720,8 +6495,7 @@
       try { previewDb.reset(); } catch (e) { toast('초기화하지 못했어요.', 'error'); return; }
       state.category = '전체';
       state.query = '';
-      $('searchInput').value = '';
-      $('searchClear').hidden = true;
+      syncSearchInputs();
       loadBoards();
       renderChips();
       refreshPosts().then(() => toast('예시 데이터를 초기화했어요'));
@@ -5750,6 +6524,7 @@
     renderResourceCategories();
     updateCounters();
     updateResourceCounters();
+    updateRecipeCounters();
     initCalc();
     setupInstallUI();
     registerServiceWorker();
@@ -5787,7 +6562,10 @@
     dashboardStatus: () => state.dashboardStatus,
     hasDashboardData: () => Boolean(state.dashboardData),
     reloadDashboard: () => loadDashboardData(true),
-    version: '2.6.4'
+    parseRecipe,
+    serializeRecipeBody,
+    recipeScale: () => state.recipeScale,
+    version: '2.7.0'
   };
 
   init().catch((err) => {
