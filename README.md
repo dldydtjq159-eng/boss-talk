@@ -1,0 +1,163 @@
+# 김경영 요리연구소 · 사장님 톡
+
+배달·자영업 사장님들이 **매출·정산, 배민·쿠팡, 식자재, 리뷰·CS, 질문, 자료실**을 편하게 나누는 웹 커뮤니티입니다.
+설치할 앱 없이 **URL 하나로 누구나 접속**하고, 회원가입·로그인 후 글쓰기·댓글·좋아요·파일 첨부·자료실 업로드까지 바로 됩니다.
+
+- **기본 디자인**: 세련된 **다크 블랙**(`#0D0E11` 배경 · `#16181D` 카드 · `#262A33` 테두리 + 크림슨/골드 포인트)
+- **대문(히어로)**: `김경영 요리연구소` — 명함과 같은 블랙 + 크림슨/골드 스타일
+- **라이트 모드**: 상단 해/달 버튼으로 전환 (기본은 블랙)
+- **지금 바로 미리보기**: Supabase 키 없이 `localStorage` 기반 **미리보기 모드**로 100% 동작 (상단에 `미리보기 모드 · DB 연결 전` 배지)
+- **실제 서비스**: GitHub Pages + Supabase(REST + Storage) 연결
+
+---
+
+## 1. 파일 구성
+
+| 파일 | 설명 |
+| --- | --- |
+| `index.html` | 페이지 뼈대 (모바일 우선, 뷰포트, Pretendard, 대문·로그인·자료실·작성 시트) |
+| `style.css` | 다크 블랙 기본 테마, 라이트 모드, 카드·칩·시트·댓글·첨부·애니메이션·토스트 |
+| `config.js` | Supabase 연결 설정 + 관리자 계정(랜덤 솔트 + SHA-256 해시) + 업로드 설정 |
+| `app.js` | 화면 동작 전체 — 인증, 게시글, 댓글, 좋아요, 파일 첨부, 자료실, Supabase 연동 |
+| `schema.sql` | Supabase SQL Editor에 붙여넣는 테이블·권한·RLS·RPC·Storage 정책·시드 |
+| `.nojekyll` | GitHub Pages가 파일을 그대로 서빙하도록 하는 빈 파일 |
+
+---
+
+## 2. GitHub Pages 배포 (3분)
+
+1. GitHub에서 **새 공개(Public) 저장소**를 만듭니다. (예: `boss-talk`)
+2. 이 폴더의 파일 전부를 저장소 `main` 브랜치에 올립니다.
+   - GitHub 웹: 저장소 → **Add file → Upload files** → 파일 드래그 → **Commit changes**
+   - 또는 터미널:
+     ```bash
+     git clone https://github.com/<아이디>/boss-talk.git
+     cp -r boss-community/* boss-talk/
+     cd boss-talk && git add -A && git commit -m "김경영 요리연구소 · 사장님 톡 첫 배포" && git push
+     ```
+3. 저장소 → **Settings → Pages** → Branch에서 `main` / `/(root)` 선택 → **Save**
+4. 1~2분 뒤 `https://<아이디>.github.io/boss-talk/` 에 접속하면 끝!
+
+> 💡 처음 올린 상태에서도 미리보기 모드로 바로 동작합니다. 실제 DB 저장·파일 업로드는 아래 3단계를 이어서 하세요.
+
+---
+
+## 3. Supabase 무료 연결 3단계
+
+### 1단계. 프로젝트 만들기
+- [supabase.com](https://supabase.com) 가입 → **New project** → 이름·비밀번호·지역(Seoul) 선택 → **Create** (무료 플랜으로 충분)
+
+### 2단계. `schema.sql` 붙여넣고 실행
+- 왼쪽 메뉴 **SQL Editor → New query**
+- 이 저장소의 `schema.sql` **전체 내용을 복사해서 붙여넣고 [Run]**
+- `Success`가 뜨면 아래가 한 번에 만들어집니다.
+  - 테이블: `posts`, `comments`, `post_likes`, `files`, `accounts`
+  - 권한·RLS·삭제 RPC(`delete_post_as`, `delete_comment_as`), 가입/로그인 RPC(`register_account`, `login_account`, `get_account_salt`)
+  - 관리자 계정 시드(`dldydtjq159`, 해시만 저장)
+  - Storage 버킷 `boss-talk-files` 생성 시도 + 정책
+  - 예시 글 5개 + 댓글 + 좋아요
+
+### 3단계. `config.js`에 키 넣기
+- Supabase → **Project Settings → API (또는 API Keys)** 에서 두 값을 복사
+  - **Project URL** (예: `https://abcdefghijk.supabase.co`)
+  - **anon / public key** (예: `eyJhbGciOi...` 또는 `sb_publishable_...`)
+- `config.js`를 열어 아래처럼 채우고 저장합니다. (`adminAccount` 부분은 그대로 두세요.)
+
+```js
+window.BOSS_TALK_CONFIG = {
+  SUPABASE_URL: 'https://abcdefghijk.supabase.co',
+  SUPABASE_ANON_KEY: 'eyJhbGciOi...(anon public key)',
+  DEMO_MODE_WHEN_EMPTY: true,
+  adminAccount: { /* 그대로 유지 */ },
+  upload: { bucket: 'boss-talk-files', previewMaxMB: 2, supabaseMaxMB: 10 }
+};
+```
+
+- GitHub에 다시 커밋·푸시 → 페이지 새로고침 → 상단 배지가 사라지고 **실제 DB·Storage에 저장**됩니다.
+
+### Storage 버킷 확인
+- Dashboard → **Storage** 에 `boss-talk-files` 버킷이 **Public**으로 있는지 확인하세요.
+- 자동 생성이 안 됐다면 **New bucket** → 이름 `boss-talk-files` → **Public bucket** 체크 → Create.
+- 버킷 Policies에서 `SELECT`·`INSERT`(anon 허용)가 없으면 추가하세요. (`schema.sql` 7번이 자동 생성합니다.)
+
+> ⚠️ **anon/public key만 넣으세요.** `service_role` 키는 절대 넣지 마세요.
+
+---
+
+## 4. 기능 요약
+
+- **대문**: `김경영 요리연구소` (블랙 + 크림슨/골드 명함 스타일, 라이트/다크 전환)
+- **카테고리**: 전체 / **자료실** / 자유 / 매출·정산 / 배민·쿠팡 / 식자재 / 리뷰·CS / 질문
+- **회원**: 회원가입 / 로그인 / 로그아웃, 로그인 상태 유지(새로고침해도 유지)
+- **글쓰기**: 로그인 후 카테고리·제목·본문 + **파일 첨부(선택, 1개)** — 이미지·문서
+- **자료실**: 파일 업로드 전용 폼(파일 선택 · 제목 · 설명 · 카테고리)과 전용 탭
+  - 이미지 미리보기 + **미리보기 / 다운로드** 버튼
+  - 파일명 · 확장자 · 용량 표시
+- **조회/검색**: 제목·본문·닉네임·파일명 검색, 카테고리 필터, 좋아요/댓글 수
+- **좋아요**: 글마다 토글(브라우저별 1회), 하트 팝 애니메이션
+- **댓글**: 로그인 후 작성, 작성자 본인/관리자만 삭제
+- **삭제**: 글·댓글 작성자 본인 또는 관리자만 가능 (확인 다이얼로그 후 삭제)
+  - 미리보기 모드: `localStorage`의 `author_id`와 세션 비교
+  - Supabase 모드: 로그인 시 발급된 **세션 토큰**을 `delete_post_as` / `delete_comment_as` RPC에서 검증
+- **파일 업로드**
+  - 미리보기 모드: 파일을 Data URL로 `localStorage`에 저장 (최대 **2MB**, 용량 초과 시 안내)
+  - Supabase 모드: Storage 버킷 **`boss-talk-files`** 에 업로드 후 `files` 테이블에 메타데이터 저장 (최대 **10MB**)
+  - 허용 확장자: jpg · jpeg · png · gif · webp · pdf · doc · docx · xls · xlsx · ppt · pptx · hwp · hwpx · txt · csv · zip
+
+---
+
+## 5. 로그인 · 보안 안내 (중요)
+
+- **관리자 계정**: 아이디 `dldydtjq159` (role = `admin`)
+  - 비밀번호는 **평문으로 저장하지 않습니다.**
+  - `config.js`의 `adminAccount`와 `schema.sql`의 `accounts` 시드에 **랜덤 솔트(32자리 hex) + SHA-256(salt + ':' + 비밀번호) 해시(64자리 hex)**만 들어 있습니다.
+- **일반 회원**: 회원가입 시에도 같은 방식(랜덤 솔트 + SHA-256 해시)으로만 저장합니다.
+  - 미리보기 모드: 가입 계정은 이 브라우저의 `localStorage`에만 저장됩니다.
+  - Supabase 모드: `accounts` 테이블에 저장되며, `accounts`는 anon이 직접 조회할 수 없고 `SECURITY DEFINER` RPC로만 접근합니다.
+
+### ⚠️ 실운영 전 꼭 읽어주세요
+- 이 페이지의 로그인은 서버가 없는 정적 사이트용 **클라이언트 측 해시 방식**입니다. 공개 저장소에 해시가 놓이면 **오프라인 무차별 대입/레인보우 테이블 공격**에 노출될 수 있고, Supabase 모드의 세션 토큰도 브라우저에 저장됩니다.
+- **실제 운영 시에는 반드시 다음 중 하나를 적용하세요.**
+  1. **Supabase Auth(이메일/비밀번호 로그인)** 로 전환하고 RLS를 `auth.uid()` 기준으로 강화
+  2. 또는 최소한 관리자/회원 **비밀번호를 주기적으로 변경**하고 충분히 길고 복잡한 비밀번호를 사용
+
+### 비밀번호(관리자) 바꾸는 방법
+1. 브라우저 콘솔에서 새 비밀번호로 해시 생성:
+   ```js
+   await __BOSS_TALK__.makePasswordHash('새로운비밀번호')
+   // → { salt: '...', passwordHash: '...' }
+   ```
+2. `config.js`의 `adminAccount.salt` / `adminAccount.passwordHash`에 붙여넣기
+3. Supabase 모드라면 SQL Editor에서 계정 행도 함께 갱신:
+   ```sql
+   update public.accounts
+   set salt = '새 salt', password_hash = '새 passwordHash'
+   where user_id = 'dldydtjq159';
+   ```
+4. GitHub에 다시 커밋 → 배포 (이전 세션 토큰은 로그인 시 새로 발급됩니다.)
+
+> 💡 평문 비밀번호를 코드·README·커밋 메시지·스크린샷 어디에도 남기지 마세요.
+
+---
+
+## 6. 참고 / 커스터마이징
+
+- **예시 글 바꾸기**: `app.js`의 `SEED_POSTS`(미리보기)와 `schema.sql` 8번 시드 부분을 수정합니다.
+  - 미리보기 모드의 첫 번째 예시 글에는 `메뉴별_마진_계산표_예시.csv` 파일이 첨부되어 자료실에 바로 나타납니다.
+- **카테고리 추가**: `app.js`의 `CATEGORIES` / `WRITE_CATEGORIES` / `CATEGORY_CLASS`, `schema.sql`의 `category` check 제약, `style.css`의 `.cat-...` 색상을 맞춰 주세요.
+- **디자인 색상**: `style.css` 최상단 `:root` 변수(`--bg`, `--surface`, `--line`, `--brand`, `--gold` 등)만 바꾸면 전체 테마가 바뀝니다.
+- **데이터 초기화**: 미리보기 모드에서만 페이지 하단 `예시 데이터 초기화` 버튼이 보입니다. (글·댓글·파일만 초기화, 가입 계정·로그인은 유지)
+
+---
+
+## 7. 동작 확인 체크리스트
+
+- [x] 기본 다크 블랙 테마 + 라이트 모드 전환
+- [x] 대문 `김경영 요리연구소` (크림슨/골드 명함 스타일)
+- [x] 모바일 360px ~ 데스크톱 1280px 반응형 (중앙 최대 720px 피드)
+- [x] 로그인 / 회원가입 / 로그아웃, 관리자 로그인(해시 검증) — 평문 비밀번호 파일 없음
+- [x] 글쓰기(파일 첨부 선택), 댓글, 좋아요, 검색, 카테고리 필터, 삭제
+- [x] 자료실 전용 탭 + 파일 업로드 폼 + 이미지 미리보기 / 다운로드 / 용량·확장자 표시
+- [x] 미리보기 모드(localStorage 2MB 제한 안내) / Supabase 모드(Storage `boss-talk-files`) 연동
+- [x] 사용자 입력은 전부 `textContent`로만 출력 (XSS 방지)
+- [x] 콘솔 오류 0건

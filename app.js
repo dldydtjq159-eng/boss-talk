@@ -1,0 +1,3052 @@
+/* =========================================================
+   김경영 요리연구소 · 사장님 톡 — app.js
+   · Supabase 키가 비어 있으면 localStorage '미리보기 모드'
+   · 키가 있으면 Supabase REST API(/rest/v1/...) + Storage 사용
+   · 모든 사용자 입력은 textContent 로만 화면에 표시 (XSS 방지)
+   · 비밀번호는 랜덤 솔트 + SHA-256 해시로만 저장 (평문 저장/전송 없음)
+   ========================================================= */
+(() => {
+  'use strict';
+
+  /* ===================== 오류 수집(디버그용) ===================== */
+  const runtimeErrors = [];
+  window.addEventListener('error', (event) => {
+    runtimeErrors.push(String((event && (event.message || event.error)) || 'script error'));
+  });
+  window.addEventListener('unhandledrejection', (event) => {
+    runtimeErrors.push(String((event && event.reason) || 'unhandled rejection'));
+  });
+
+  /* ===================== 설정 / 상수 ===================== */
+  const CFG = Object.assign(
+    { SUPABASE_URL: '', SUPABASE_ANON_KEY: '', DEMO_MODE_WHEN_EMPTY: true },
+    window.BOSS_TALK_CONFIG || {}
+  );
+  const SUPABASE_URL = String(CFG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const SUPABASE_KEY = String(CFG.SUPABASE_ANON_KEY || '').trim();
+  const HAS_KEYS =
+    /^https?:\/\//.test(SUPABASE_URL) &&
+    SUPABASE_KEY.length > 20 &&
+    !/YOUR_|여기에|example/i.test(SUPABASE_URL + SUPABASE_KEY);
+  const PREVIEW_MODE = !HAS_KEYS;
+
+  const ADMIN_CFG = CFG.adminAccount || {};
+  const ADMIN_ID = String(ADMIN_CFG.id || 'dldydtjq159').trim().toLowerCase();
+  const ADMIN_PASSWORD_HASH = String(ADMIN_CFG.passwordHash || '').toLowerCase();
+  const ADMIN_SALT = String(ADMIN_CFG.salt || '');
+  const ADMIN_NICKNAME = String(ADMIN_CFG.nickname || '관리자');
+
+  const UPLOAD_CFG = CFG.upload || {};
+  const STORAGE_BUCKET = String(UPLOAD_CFG.bucket || 'boss-talk-files');
+
+  const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
+
+  const CATEGORIES = ['전체', '자료실', '자유', '매출·정산', '배민·쿠팡', '식자재', '리뷰·CS', '질문'];
+  const WRITE_CATEGORIES = ['자유', '매출·정산', '배민·쿠팡', '식자재', '리뷰·CS', '질문'];
+  const CATEGORY_CLASS = {
+    '자유': 'cat-free',
+    '매출·정산': 'cat-money',
+    '배민·쿠팡': 'cat-platform',
+    '식자재': 'cat-ingredient',
+    '리뷰·CS': 'cat-review',
+    '질문': 'cat-question'
+  };
+
+  const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp']);
+  const SHEET_EXTS = new Set(['xls', 'xlsx', 'csv']);
+  const DOC_EXTS = new Set(['pdf', 'doc', 'docx', 'hwp', 'hwpx', 'txt', 'ppt', 'pptx']);
+  const ALLOWED_EXTS = new Set([...IMAGE_EXTS, ...SHEET_EXTS, ...DOC_EXTS, 'zip']);
+  const ALLOWED_LABEL = 'jpg·png·pdf·hwp·xlsx·zip 등';
+
+  const LS = {
+    data: 'bossTalk.preview.v2',
+    accounts: 'bossTalk.accounts.v1',
+    session: 'bossTalk.session.v1',
+    clientId: 'bossTalk.clientId',
+    theme: 'bossTalk.theme'
+  };
+
+  /* ===================== DOM 헬퍼 ===================== */
+  const $ = (id) => document.getElementById(id);
+
+  function div(className, text) {
+    const node = document.createElement('div');
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+
+  function span(className, text) {
+    const node = document.createElement('span');
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+
+  /* ===================== 정적 아이콘 (상수 마크업) ===================== */
+  const ICONS = {
+    heart:
+      '<svg class="ic heart-ic" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.6l-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8z"/></svg>',
+    comment:
+      '<svg class="ic" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8v.5z"/></svg>',
+    moon:
+      '<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>',
+    sun:
+      '<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
+    x:
+      '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
+  };
+
+  function iconEl(name) {
+    const holder = document.createElement('span');
+    holder.innerHTML = ICONS[name]; // 정적 상수만 사용
+    return holder.firstElementChild;
+  }
+
+  /* ===================== 유틸 ===================== */
+  function normalizeUserId(value) {
+    return String(value || '').trim().toLowerCase();
+  }
+
+  function maxFileMB() {
+    return PREVIEW_MODE ? (Number(UPLOAD_CFG.previewMaxMB) || 2) : (Number(UPLOAD_CFG.supabaseMaxMB) || 10);
+  }
+  function maxFileBytes() {
+    return maxFileMB() * 1024 * 1024;
+  }
+
+  function formatBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n}B`;
+    if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))}KB`;
+    return `${(n / (1024 * 1024)).toFixed(1)}MB`;
+  }
+
+  function fileExt(name) {
+    const m = /\.([A-Za-z0-9]+)$/.exec(String(name || ''));
+    return m ? m[1].toLowerCase() : '';
+  }
+
+  function isImageFile(file) {
+    if (!file) return false;
+    return String(file.mime_type || '').toLowerCase().startsWith('image/') || IMAGE_EXTS.has(fileExt(file.file_name));
+  }
+
+  function guessMime(name) {
+    const ext = fileExt(name);
+    if (IMAGE_EXTS.has(ext)) {
+      if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+      return `image/${ext}`;
+    }
+    if (ext === 'pdf') return 'application/pdf';
+    if (ext === 'txt') return 'text/plain';
+    if (ext === 'csv') return 'text/csv';
+    if (ext === 'zip') return 'application/zip';
+    return 'application/octet-stream';
+  }
+
+  function validatePickedFile(file) {
+    if (!file) return '파일을 선택해 주세요.';
+    const ext = fileExt(file.name);
+    if (!ext || !ALLOWED_EXTS.has(ext)) {
+      return `지원하지 않는 파일 형식이에요. (${ALLOWED_LABEL})`;
+    }
+    if (file.size <= 0) return '빈 파일은 올릴 수 없어요.';
+    if (file.size > maxFileBytes()) {
+      return `파일이 너무 커요. 최대 ${maxFileMB()}MB까지 올릴 수 있어요.`;
+    }
+    return '';
+  }
+
+  function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('파일을 읽지 못했어요.'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function utf8ToBase64(text) {
+    const bytes = new TextEncoder().encode(text);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+
+  function dataUrlToBlobUrl(dataUrl) {
+    const parts = String(dataUrl || '').split(',');
+    const m = /data:([^;]+);base64/.exec(parts[0] || '');
+    const mime = m ? m[1] : 'application/octet-stream';
+    const bin = atob(parts[1] || '');
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return URL.createObjectURL(new Blob([bytes], { type: mime }));
+  }
+
+  const blobUrlCache = new Map();
+
+  function resolveFileHref(file) {
+    if (!file) return '';
+    const raw = file.url || file.data_url || '';
+    if (!raw) return '';
+    if (!raw.startsWith('data:')) return raw;
+    if (blobUrlCache.has(file.id)) return blobUrlCache.get(file.id);
+    try {
+      const url = dataUrlToBlobUrl(raw);
+      blobUrlCache.set(file.id, url);
+      return url;
+    } catch (e) {
+      return raw;
+    }
+  }
+
+  function extBadge(ext) {
+    const node = document.createElement('span');
+    const e = String(ext || '').toLowerCase();
+    let cls = '';
+    if (IMAGE_EXTS.has(e)) cls = ' ext-img';
+    else if (SHEET_EXTS.has(e)) cls = ' ext-sheet';
+    else if (DOC_EXTS.has(e)) cls = ' ext-doc';
+    node.className = 'file-ext' + cls;
+    node.textContent = (e || 'file').toUpperCase().slice(0, 5);
+    return node;
+  }
+
+  function formatRelative(iso) {
+    const date = new Date(iso);
+    const diff = Date.now() - date.getTime();
+    if (Number.isNaN(diff)) return '';
+    if (diff < 0 || diff < 60 * 1000) return '방금 전';
+    const min = Math.floor(diff / 60000);
+    if (min < 60) return `${min}분 전`;
+    const hours = Math.floor(min / 60);
+    if (hours < 24) return `${hours}시간 전`;
+    const days = Math.floor(hours / 24);
+    if (days === 1) return '어제';
+    if (days < 7) return `${days}일 전`;
+    const now = new Date();
+    if (date.getFullYear() === now.getFullYear()) return `${date.getMonth() + 1}월 ${date.getDate()}일`;
+    return `${date.getFullYear()}. ${date.getMonth() + 1}. ${date.getDate()}.`;
+  }
+
+  function formatFullDate(iso) {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const h24 = d.getHours();
+    const ampm = h24 < 12 ? '오전' : '오후';
+    const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    return `${d.getFullYear()}년 ${d.getMonth() + 1}월 ${d.getDate()}일 ${ampm} ${h12}:${mm}`;
+  }
+
+  function timeEl(iso) {
+    const t = document.createElement('time');
+    t.className = 'time';
+    t.dateTime = iso;
+    t.title = formatFullDate(iso);
+    t.textContent = formatRelative(iso);
+    return t;
+  }
+
+  const AVATAR_COLORS = ['#D9455F', '#DF7A3F', '#B8862B', '#4E8F5B', '#3D8A8A', '#4F72C7', '#7A62D1', '#B0528C'];
+
+  function avatarColor(name) {
+    const text = String(name || '?');
+    let hash = 0;
+    for (let i = 0; i < text.length; i++) hash = (hash * 31 + text.charCodeAt(i)) >>> 0;
+    return AVATAR_COLORS[hash % AVATAR_COLORS.length];
+  }
+
+  function avatarEl(name, size) {
+    const s = size || 24;
+    const node = document.createElement('span');
+    node.className = 'avatar';
+    node.style.width = `${s}px`;
+    node.style.height = `${s}px`;
+    node.style.fontSize = `${Math.max(10, Math.round(s * 0.44))}px`;
+    node.style.background = avatarColor(name);
+    node.setAttribute('aria-hidden', 'true');
+    node.textContent = String(name || '?').trim().charAt(0) || '?';
+    return node;
+  }
+
+  function catBadge(category) {
+    const node = document.createElement('span');
+    node.className = `cat-badge ${CATEGORY_CLASS[category] || 'cat-free'}`;
+    node.textContent = category;
+    return node;
+  }
+
+  function toast(message, variant) {
+    const region = $('toastRegion');
+    const node = document.createElement('div');
+    node.className = 'toast' + (variant === 'error' ? ' error' : '');
+    node.textContent = message;
+    region.append(node);
+    while (region.children.length > 3) region.firstElementChild.remove();
+    setTimeout(() => {
+      node.classList.add('out');
+      setTimeout(() => node.remove(), 240);
+    }, 2400);
+  }
+
+  function getClientId() {
+    try {
+      let id = localStorage.getItem(LS.clientId);
+      if (id && id.length >= 8) return id;
+      const rand = (window.crypto && typeof window.crypto.randomUUID === 'function')
+        ? window.crypto.randomUUID()
+        : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}-${Math.random().toString(36).slice(2, 12)}`;
+      id = `bt-${rand}`;
+      localStorage.setItem(LS.clientId, id);
+      return id;
+    } catch (e) {
+      return `bt-temp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+    }
+  }
+
+  /* ===================== SHA-256 (SubtleCrypto + 순수 JS 폴백) ===================== */
+  async function sha256Hex(text) {
+    const value = String(text);
+    try {
+      if (window.crypto && window.crypto.subtle && window.isSecureContext) {
+        const bytes = new TextEncoder().encode(value);
+        const digest = await window.crypto.subtle.digest('SHA-256', bytes);
+        return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+      }
+    } catch (e) { /* 폴백 사용 */ }
+    return sha256Fallback(value);
+  }
+
+  // 순수 JS SHA-256 폴백 (crypto.subtle 을 못 쓰는 환경: file:// 등)
+  function sha256Fallback(input) {
+    function rightRotate(value, amount) {
+      return (value >>> amount) | (value << (32 - amount));
+    }
+    const mathPow = Math.pow;
+    const maxWord = mathPow(2, 32);
+    let result = '';
+    const words = [];
+    let ascii = unescape(encodeURIComponent(String(input)));
+    const asciiBitLength = ascii.length * 8;
+
+    let hash = (sha256Fallback.h = sha256Fallback.h || []);
+    const k = (sha256Fallback.k = sha256Fallback.k || []);
+    let primeCounter = k.length;
+    const isComposite = {};
+
+    for (let candidate = 2; primeCounter < 64; candidate++) {
+      if (!isComposite[candidate]) {
+        for (let i = 0; i < 313; i += candidate) isComposite[i] = candidate;
+        hash[primeCounter] = (mathPow(candidate, 0.5) * maxWord) | 0;
+        k[primeCounter++] = (mathPow(candidate, 1 / 3) * maxWord) | 0;
+      }
+    }
+
+    ascii += '\x80';
+    while ((ascii.length % 64) - 56) ascii += '\x00';
+    for (let i = 0; i < ascii.length; i++) {
+      const j = ascii.charCodeAt(i);
+      if (j >> 8) return '';
+      words[i >> 2] |= j << (((3 - i) % 4) * 8);
+    }
+    words[words.length] = (asciiBitLength / maxWord) | 0;
+    words[words.length] = asciiBitLength;
+
+    for (let j = 0; j < words.length;) {
+      const w = words.slice(j, (j += 16));
+      const oldHash = hash;
+      hash = hash.slice(0, 8);
+
+      for (let i = 0; i < 64; i++) {
+        const w15 = w[i - 15];
+        const w2 = w[i - 2];
+        const a = hash[0];
+        const e = hash[4];
+        const temp1 = hash[7]
+          + (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25))
+          + ((e & hash[3]) ^ ((~e) & hash[5]))
+          + k[i]
+          + (w[i] = (i < 16) ? w[i] : (
+            w[i - 16]
+            + (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3))
+            + w[i - 7]
+            + (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))
+          ) | 0);
+        const temp2 = (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22))
+          + ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
+
+        hash = [(temp1 + temp2) | 0].concat(hash);
+        hash[4] = (hash[4] + temp1) | 0;
+      }
+
+      for (let i = 0; i < 8; i++) {
+        hash[i] = (hash[i] + oldHash[i]) | 0;
+      }
+    }
+
+    for (let i = 0; i < 8; i++) {
+      for (let j = 3; j + 1; j--) {
+        const b = (hash[i] >> (j * 8)) & 255;
+        result += ((b < 16) ? '0' : '') + b.toString(16);
+      }
+    }
+    return result;
+  }
+
+  function randomSaltHex() {
+    const bytes = new Uint8Array(16);
+    if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(bytes);
+    else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    return Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  async function makePasswordHash(password, salt) {
+    const s = salt || randomSaltHex();
+    const passwordHash = await sha256Hex(`${s}:${password}`);
+    return { salt: s, passwordHash };
+  }
+
+  /* ===================== 예시 글 (미리보기 + schema.sql 시드 공용) ===================== */
+  const SEED_CSV = [
+    '메뉴,판매가,수수료(중개+결제),배달비(가게부담),주문당광고비,식자재원가,포장비,남는금액',
+    '김치찜(2인),28000,3920,2500,800,9800,900,10080',
+    '찜닭(중),26000,3640,2500,800,10200,900,7960',
+    '제육볶음,22000,3080,2500,800,8300,800,6520',
+    '분식세트,16000,2240,2500,800,5600,700,4160',
+    '김치찜(1인),15000,2100,2500,800,5900,700,3000'
+  ].join('\n');
+
+  const SEED_POSTS = [
+    {
+      category: '매출·정산',
+      title: '수수료·배달비 빼면 얼마 남나요? 메뉴별 마진표 공유합니다',
+      nickname: '마진계산중',
+      minutesAgo: 25,
+      likeCount: 12,
+      body:
+        '배민 수수료 개편 이후로 메뉴별로 남는 금액을 다시 계산해봤어요.\n\n' +
+        '계산은 이렇게 했습니다.\n' +
+        '1) 판매가에서 수수료(중개+결제)를 뺀다\n' +
+        '2) 배달비 중 가게 부담분을 뺀다\n' +
+        '3) 주문당 광고비(월 광고비 ÷ 월 주문수)를 뺀다\n' +
+        '4) 식자재 원가와 포장비를 뺀다\n\n' +
+        '이렇게 하니 15,000원짜리 메뉴가 실제로는 3,000원 정도 남더라고요. 광고비를 빼먹으면 마진이 좋아 보여서 착각하기 쉬워요. 다들 메뉴별 마진은 어떻게 계산하고 계세요?',
+      comments: [
+        {
+          nickname: '원가계산고수',
+          minutesAgo: 19,
+          body: '저는 인건비까지 주문당으로 나눠서 넣어요. 그렇게 보면 마진이 5%대인 메뉴도 있어요.'
+        },
+        {
+          nickname: '퇴근이꿈',
+          minutesAgo: 9,
+          body: '광고비를 주문당으로 나누는 계산식 좋네요! 저도 오늘 밤에 표 다시 만들어봐야겠어요.'
+        }
+      ]
+    },
+    {
+      category: '배민·쿠팡',
+      title: '영업시간 준수율, 정기휴무 미리 걸어두는 게 답인 것 같아요',
+      nickname: '오늘도영업중',
+      minutesAgo: 120,
+      likeCount: 8,
+      body:
+        '영업시간 준수율이 가게 노출에 영향 준다는 얘기 듣고 한 달 동안 기록해봤어요.\n\n' +
+        '느낀 점은 딱 세 가지입니다.\n' +
+        '- 브레이크타임·정기휴무는 미리 등록해두기\n' +
+        '- 임시휴무 쓸 때는 최소 하루 전에 걸기\n' +
+        '- 오픈·마감 시간은 10분 정도 여유 있게 잡기\n\n' +
+        '특히 정기휴무를 깜빡하고 안 걸어두면 라이더분들이나 손님들이 헛걸음하시더라고요. 저는 이제 일요일 저녁에 다음 주 휴무를 한 번에 걸어둡니다. 다들 어떻게 관리하세요?',
+      comments: [
+        {
+          nickname: '배달앱과장',
+          minutesAgo: 110,
+          body: '정기휴무는 진짜 깜빡하기 쉬워요. 일요일 밤 알림 맞춰두는 거 저도 시작해야겠네요.'
+        },
+        {
+          nickname: '반반치킨',
+          minutesAgo: 80,
+          body: '브레이크타임 등록 안 해두면 점심 끝나고 주문 들어와서 난감할 때 있어요 ㅠ'
+        }
+      ]
+    },
+    {
+      category: '리뷰·CS',
+      title: '불만 리뷰 답글, 이 톤이면 괜찮을까요?',
+      nickname: '단골이최고',
+      minutesAgo: 300,
+      likeCount: 5,
+      body:
+        '맛은 괜찮았는데 양이 적었다는 2점 리뷰가 달렸어요. 화가 나서 한참 고민하다가 이렇게 답글을 달아봤습니다.\n\n' +
+        '“주문해 주셔서 감사합니다. 양이 부족하게 느껴지셨다니 정말 죄송해요. 지금은 배식 기준을 다시 점검하고 있어요. 다음에 주문하실 때는 밥이나 반찬 양을 추가로 챙겨드릴게요. 부족한 부분 다시 한번 사과드립니다.”\n\n' +
+        '사람이 쓴 것처럼 담백하게 쓰려고 했는데, 너무 딱딱할까요? 사장님들은 불만 리뷰 답글 어떤 톤으로 쓰시나요?',
+      comments: [
+        {
+          nickname: '칭찬은고래도',
+          minutesAgo: 270,
+          body: '지금 쓴 답글 좋아요. 너무 사과만 하지 말고 개선한 내용을 한 줄 넣어주면 더 믿음직해요.'
+        },
+        {
+          nickname: '10년차사장',
+          minutesAgo: 220,
+          body: '저는 양 부족 리뷰엔 다음 주문 때 추가해드린다고 쓰고 실제로 꼭 챙겨요. 그게 입소문이 되더라고요.'
+        }
+      ]
+    },
+    {
+      category: '식자재',
+      title: '식자재 발주 주기, 주 2회 vs 주 3회 어느 쪽이 나으세요?',
+      nickname: '신선도중시',
+      minutesAgo: 1440,
+      likeCount: 4,
+      body:
+        '매장이 작아서 보관 공간이 넉넉하지 않으면 주 3회가 신선도 면에서 확실히 좋아요. 대신 단가가 조금 올라가고요.\n\n' +
+        '주 2회는 단가가 조금 싸고 발주가 편한데, 주말에 재고가 아슬아슬할 때가 있어요. 저는 수요일·토요일 두 번에, 바쁜 주말은 월요일 긴급 발주를 추가하는 식으로 돌리고 있습니다.\n\n' +
+        '거래처별 시세를 비교해보고 싶을 때는 품목마다 지난주 단가랑 같이 보는 게 제일 확실했습니다. 다들 발주 주기 어떻게 잡으세요?',
+      comments: [
+        {
+          nickname: '시장보는사장',
+          minutesAgo: 1200,
+          body: '저는 주 2회로 가고, 채소류만 주 3회 받아요. 금액이 큰 고기는 주 2회가 편합니다.'
+        }
+      ]
+    },
+    {
+      category: '자유',
+      title: '내일 오픈하는 매장인데 인사드려요',
+      nickname: '새로오픈',
+      minutesAgo: 2880,
+      likeCount: 9,
+      body:
+        '준비하느라 정신없이 지나갔는데 드디어 내일 오픈합니다.\n\n' +
+        '혼자 하려니 모르는 것투성이인데 여기 사장님들 글 읽으면서 많이 배우고 있어요. 오픈 첫 주는 영업시간도 짧게 하고 하나씩 익숙해져 보려고 합니다.\n\n' +
+        '잘 부탁드립니다. 오픈하고 꼭 해야 하는 팁 있으면 한 마디씩 부탁드려요!',
+      comments: [
+        {
+          nickname: '오늘도영업중',
+          minutesAgo: 2640,
+          body: '오픈 축하드려요! 첫 주는 리뷰 달에 감사 답글 꼭 달아주세요.'
+        },
+        {
+          nickname: '단골이최고',
+          minutesAgo: 2520,
+          body: '준비하느라 고생 많으셨어요. 오픈 첫날은 일단 장사가 되어 보시고, 힘든 부분 있으면 여기 물어보세요.'
+        }
+      ]
+    }
+  ];
+
+  /* ===================== 미리보기 저장소 (localStorage) ===================== */
+  function buildSeedData() {
+    const now = Date.now();
+    const data = {
+      version: 2,
+      nextPostId: 1,
+      nextCommentId: 1,
+      nextFileId: 1,
+      posts: [],
+      comments: [],
+      likes: [],
+      files: []
+    };
+    const csvBytes = new TextEncoder().encode(SEED_CSV);
+    SEED_POSTS.forEach((seed, idx) => {
+      const postId = data.nextPostId++;
+      const createdAt = new Date(now - seed.minutesAgo * 60000).toISOString();
+      data.posts.push({
+        id: postId,
+        category: seed.category,
+        title: seed.title,
+        body: seed.body,
+        nickname: seed.nickname,
+        author_id: 'seed',
+        created_at: createdAt
+      });
+      for (let i = 0; i < seed.likeCount; i++) {
+        data.likes.push({ post_id: postId, client_id: `seed-liker-${postId}-${i + 1}`, created_at: createdAt });
+      }
+      seed.comments.forEach((c) => {
+        data.comments.push({
+          id: data.nextCommentId++,
+          post_id: postId,
+          body: c.body,
+          nickname: c.nickname,
+          author_id: 'seed',
+          created_at: new Date(now - c.minutesAgo * 60000).toISOString()
+        });
+      });
+      if (idx === 0) {
+        data.files.push({
+          id: data.nextFileId++,
+          post_id: postId,
+          file_name: '메뉴별_마진_계산표_예시.csv',
+          mime_type: 'text/csv',
+          size_bytes: csvBytes.length,
+          data_url: 'data:text/csv;charset=utf-8;base64,' + utf8ToBase64(SEED_CSV),
+          created_at: createdAt
+        });
+      }
+    });
+    return data;
+  }
+
+  const previewDb = {
+    memory: null,
+    _readRaw() {
+      if (this.memory) return this.memory;
+      try {
+        const raw = localStorage.getItem(LS.data);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (
+            parsed && Array.isArray(parsed.posts) && Array.isArray(parsed.comments) &&
+            Array.isArray(parsed.likes) && Array.isArray(parsed.files)
+          ) {
+            return parsed;
+          }
+        }
+      } catch (e) { /* 손상된 저장값은 새로 시드 */ }
+      const seeded = buildSeedData();
+      try {
+        localStorage.setItem(LS.data, JSON.stringify(seeded));
+      } catch (e) {
+        this.memory = seeded;
+      }
+      return seeded;
+    },
+    read() {
+      return JSON.parse(JSON.stringify(this._readRaw()));
+    },
+    write(data) {
+      if (this.memory) { this.memory = data; return; }
+      try {
+        localStorage.setItem(LS.data, JSON.stringify(data));
+      } catch (e) {
+        const isQuota = e && (
+          e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+          e.code === 22 || e.code === 1014
+        );
+        if (isQuota) {
+          const err = new Error('저장 공간이 부족해요.');
+          err.code = 'QUOTA';
+          throw err;
+        }
+        this.memory = data;
+      }
+    },
+    reset() {
+      this.memory = null;
+      try { localStorage.removeItem(LS.data); } catch (e) { /* 무시 */ }
+      const seeded = buildSeedData();
+      this.write(seeded);
+      return seeded;
+    }
+  };
+
+  const previewAccounts = {
+    memory: null,
+    read() {
+      if (this.memory) return JSON.parse(JSON.stringify(this.memory));
+      try {
+        const raw = localStorage.getItem(LS.accounts);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (e) { return []; }
+    },
+    write(list) {
+      if (this.memory) { this.memory = list; return; }
+      try {
+        localStorage.setItem(LS.accounts, JSON.stringify(list));
+      } catch (e) {
+        const isQuota = e && (e.name === 'QuotaExceededError' || e.code === 22);
+        if (isQuota) {
+          const err = new Error('저장 공간이 부족해요.');
+          err.code = 'QUOTA';
+          throw err;
+        }
+        this.memory = list;
+      }
+    }
+  };
+
+  function previewFileToClient(f) {
+    if (!f) return null;
+    return {
+      id: f.id,
+      file_name: f.file_name,
+      mime_type: f.mime_type,
+      size_bytes: f.size_bytes,
+      created_at: f.created_at,
+      url: f.data_url
+    };
+  }
+
+  /* ===================== 저장소 어댑터: 미리보기 ===================== */
+  const previewApi = {
+    async listPosts(clientId) {
+      const db = previewDb.read();
+      const liked = new Set(db.likes.filter((l) => l.client_id === clientId).map((l) => l.post_id));
+      const likeCounts = new Map();
+      db.likes.forEach((l) => likeCounts.set(l.post_id, (likeCounts.get(l.post_id) || 0) + 1));
+      const commentCounts = new Map();
+      db.comments.forEach((c) => commentCounts.set(c.post_id, (commentCounts.get(c.post_id) || 0) + 1));
+      const filesByPost = new Map();
+      db.files.forEach((f) => filesByPost.set(f.post_id, f));
+      return db.posts
+        .map((p) => ({
+          id: p.id,
+          category: p.category,
+          title: p.title,
+          body: p.body,
+          nickname: p.nickname,
+          author_id: p.author_id || '',
+          created_at: p.created_at,
+          likeCount: likeCounts.get(p.id) || 0,
+          commentCount: commentCounts.get(p.id) || 0,
+          liked: liked.has(p.id),
+          file: previewFileToClient(filesByPost.get(p.id))
+        }))
+        .sort((a, b) => (new Date(b.created_at) - new Date(a.created_at)) || (b.id - a.id));
+    },
+
+    async getPost(id, clientId) {
+      const db = previewDb.read();
+      const p = db.posts.find((x) => x.id === id);
+      if (!p) return null;
+      const comments = db.comments
+        .filter((c) => c.post_id === id)
+        .sort((a, b) => (new Date(a.created_at) - new Date(b.created_at)) || (a.id - b.id))
+        .map((c) => ({
+          id: c.id,
+          post_id: c.post_id,
+          body: c.body,
+          nickname: c.nickname,
+          author_id: c.author_id || '',
+          created_at: c.created_at
+        }));
+      const likes = db.likes.filter((l) => l.post_id === id);
+      const file = db.files.find((f) => f.post_id === id);
+      return {
+        post: {
+          id: p.id,
+          category: p.category,
+          title: p.title,
+          body: p.body,
+          nickname: p.nickname,
+          author_id: p.author_id || '',
+          created_at: p.created_at,
+          likeCount: likes.length,
+          commentCount: comments.length,
+          liked: likes.some((l) => l.client_id === clientId),
+          file: previewFileToClient(file)
+        },
+        comments
+      };
+    },
+
+    async createPost(input) {
+      const db = previewDb.read();
+      const postId = db.nextPostId++;
+      const createdAt = new Date().toISOString();
+      const post = {
+        id: postId,
+        category: input.category,
+        title: input.title,
+        body: input.body,
+        nickname: input.nickname,
+        author_id: input.author_id,
+        created_at: createdAt
+      };
+      db.posts.push(post);
+      let fileRecord = null;
+      if (input.file) {
+        fileRecord = {
+          id: db.nextFileId++,
+          post_id: postId,
+          file_name: input.file.name,
+          mime_type: input.file.mime,
+          size_bytes: input.file.size,
+          data_url: input.file.dataUrl,
+          created_at: createdAt
+        };
+        db.files.push(fileRecord);
+      }
+      previewDb.write(db);
+      return {
+        id: post.id,
+        category: post.category,
+        title: post.title,
+        body: post.body,
+        nickname: post.nickname,
+        author_id: post.author_id,
+        created_at: post.created_at,
+        likeCount: 0,
+        commentCount: 0,
+        liked: false,
+        file: previewFileToClient(fileRecord)
+      };
+    },
+
+    async deletePost(id, session) {
+      const db = previewDb.read();
+      const post = db.posts.find((p) => p.id === id);
+      if (!post) return { ok: false, reason: 'not_found' };
+      const allowed = session && (session.role === 'admin' || session.userId === post.author_id);
+      if (!allowed) return { ok: false, reason: 'forbidden' };
+      db.posts = db.posts.filter((p) => p.id !== id);
+      db.comments = db.comments.filter((c) => c.post_id !== id);
+      db.likes = db.likes.filter((l) => l.post_id !== id);
+      db.files = db.files.filter((f) => f.post_id !== id);
+      previewDb.write(db);
+      return { ok: true };
+    },
+
+    async createComment(input) {
+      const db = previewDb.read();
+      const comment = {
+        id: db.nextCommentId++,
+        post_id: input.post_id,
+        body: input.body,
+        nickname: input.nickname,
+        author_id: input.author_id,
+        created_at: new Date().toISOString()
+      };
+      db.comments.push(comment);
+      previewDb.write(db);
+      return {
+        id: comment.id,
+        post_id: comment.post_id,
+        body: comment.body,
+        nickname: comment.nickname,
+        author_id: comment.author_id,
+        created_at: comment.created_at
+      };
+    },
+
+    async deleteComment(id, session) {
+      const db = previewDb.read();
+      const comment = db.comments.find((c) => c.id === id);
+      if (!comment) return { ok: false, reason: 'not_found' };
+      const allowed = session && (session.role === 'admin' || session.userId === comment.author_id);
+      if (!allowed) return { ok: false, reason: 'forbidden' };
+      db.comments = db.comments.filter((c) => c.id !== id);
+      previewDb.write(db);
+      return { ok: true };
+    },
+
+    async toggleLike(postId, clientId) {
+      const db = previewDb.read();
+      const idx = db.likes.findIndex((l) => l.post_id === postId && l.client_id === clientId);
+      if (idx >= 0) db.likes.splice(idx, 1);
+      else db.likes.push({ post_id: postId, client_id: clientId, created_at: new Date().toISOString() });
+      previewDb.write(db);
+      const likes = db.likes.filter((l) => l.post_id === postId);
+      return { liked: likes.some((l) => l.client_id === clientId), count: likes.length };
+    },
+
+    /* ----- 계정 ----- */
+    async getAccountSalt(userId) {
+      if (userId === ADMIN_ID) return ADMIN_SALT || null;
+      const acc = previewAccounts.read().find((a) => a.userId === userId);
+      return acc ? acc.salt : null;
+    },
+
+    async loginAccount(userId, passwordHash) {
+      if (userId === ADMIN_ID) {
+        if (ADMIN_PASSWORD_HASH && ADMIN_PASSWORD_HASH === String(passwordHash).toLowerCase()) {
+          return { ok: true, session: { userId: ADMIN_ID, nickname: ADMIN_NICKNAME, role: 'admin', token: 'local-admin' } };
+        }
+        return { ok: false, reason: 'invalid' };
+      }
+      const acc = previewAccounts.read().find((a) => a.userId === userId);
+      if (!acc || acc.passwordHash !== String(passwordHash).toLowerCase()) {
+        return { ok: false, reason: 'invalid' };
+      }
+      return {
+        ok: true,
+        session: {
+          userId: acc.userId,
+          nickname: acc.nickname,
+          role: acc.role || 'member',
+          token: acc.token || `local-${acc.userId}`
+        }
+      };
+    },
+
+    async registerAccount(input) {
+      if (input.userId === ADMIN_ID) return { ok: false, reason: 'duplicate' };
+      const list = previewAccounts.read();
+      if (list.some((a) => a.userId === input.userId)) return { ok: false, reason: 'duplicate' };
+      const token = `local-${randomSaltHex().slice(0, 24)}`;
+      list.push({
+        userId: input.userId,
+        nickname: input.nickname,
+        salt: input.salt,
+        passwordHash: String(input.passwordHash).toLowerCase(),
+        role: 'member',
+        token,
+        created_at: new Date().toISOString()
+      });
+      try {
+        previewAccounts.write(list);
+      } catch (e) {
+        return { ok: false, reason: 'storage' };
+      }
+      return {
+        ok: true,
+        session: { userId: input.userId, nickname: input.nickname, role: 'member', token }
+      };
+    }
+  };
+
+  /* ===================== 저장소 어댑터: Supabase REST + Storage ===================== */
+  async function sbRequest(path, options) {
+    const opts = options || {};
+    const headers = Object.assign({
+      apikey: SUPABASE_KEY,
+      Authorization: `Bearer ${SUPABASE_KEY}`,
+      Accept: 'application/json'
+    }, opts.headers || {});
+    if (opts.body) headers['Content-Type'] = 'application/json';
+    if (opts.prefer) headers.Prefer = opts.prefer;
+
+    const res = await fetch(`${SUPABASE_URL}${path}`, {
+      method: opts.method || 'GET',
+      headers,
+      body: opts.body ? JSON.stringify(opts.body) : undefined
+    });
+
+    if (!res.ok) {
+      let detail = '';
+      try { detail = (await res.text()).slice(0, 300); } catch (e) { /* 무시 */ }
+      throw new Error(`Supabase ${res.status} ${res.statusText} ${detail}`);
+    }
+    if (res.status === 204) return null;
+    const text = await res.text();
+    if (!text) return null;
+    try { return JSON.parse(text); } catch (e) { return null; }
+  }
+
+  function embeddedCount(rows) {
+    if (Array.isArray(rows) && rows[0] && rows[0].count != null) return Number(rows[0].count) || 0;
+    return 0;
+  }
+
+  function supabasePublicFileUrl(storagePath) {
+    const encoded = String(storagePath || '').split('/').map(encodeURIComponent).join('/');
+    return `${SUPABASE_URL}/storage/v1/object/public/${encodeURIComponent(STORAGE_BUCKET)}/${encoded}`;
+  }
+
+  function mapFileRow(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      file_name: row.file_name,
+      mime_type: row.mime_type,
+      size_bytes: Number(row.size_bytes) || 0,
+      created_at: row.created_at,
+      storage_path: row.storage_path,
+      url: supabasePublicFileUrl(row.storage_path)
+    };
+  }
+
+  function storagePathFor(name) {
+    const ext = fileExt(name);
+    const rand = Math.random().toString(36).slice(2, 10);
+    const d = new Date();
+    const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+    return `posts/${ymd}/${Date.now()}-${rand}${ext ? '.' + ext : ''}`;
+  }
+
+  async function sbUploadFile(blob, path, contentType) {
+    const encoded = String(path).split('/').map(encodeURIComponent).join('/');
+    const res = await fetch(`${SUPABASE_URL}/storage/v1/object/${encodeURIComponent(STORAGE_BUCKET)}/${encoded}`, {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_KEY,
+        Authorization: `Bearer ${SUPABASE_KEY}`,
+        'Content-Type': contentType || 'application/octet-stream',
+        'x-upsert': 'false'
+      },
+      body: blob
+    });
+    if (!res.ok) {
+      let detail = '';
+      try { detail = (await res.text()).slice(0, 200); } catch (e) { /* 무시 */ }
+      throw new Error(`Storage ${res.status} ${detail}`);
+    }
+  }
+
+  function normalizeRpcSession(data) {
+    let obj = data;
+    if (typeof obj === 'string') {
+      try { obj = JSON.parse(obj); } catch (e) { obj = null; }
+    }
+    if (obj && obj.ok === true) {
+      return {
+        ok: true,
+        session: {
+          userId: obj.user_id,
+          nickname: obj.nickname,
+          role: obj.role || 'member',
+          token: obj.token || null
+        }
+      };
+    }
+    return { ok: false, reason: (obj && obj.reason) || 'invalid' };
+  }
+
+  const supabaseApi = {
+    async listPosts(clientId) {
+      const posts = await sbRequest(
+        '/rest/v1/posts?select=id,category,title,body,nickname,author_id,created_at,comments(count),post_likes(count),files(id,file_name,mime_type,size_bytes,storage_path,created_at)&order=created_at.desc&limit=200'
+      );
+      const mine = await sbRequest(
+        `/rest/v1/post_likes?select=post_id&client_id=eq.${encodeURIComponent(clientId)}&limit=1000`
+      );
+      const likedSet = new Set((mine || []).map((r) => r.post_id));
+      return (posts || []).map((p) => ({
+        id: p.id,
+        category: p.category,
+        title: p.title,
+        body: p.body,
+        nickname: p.nickname,
+        author_id: p.author_id || '',
+        created_at: p.created_at,
+        likeCount: embeddedCount(p.post_likes),
+        commentCount: embeddedCount(p.comments),
+        liked: likedSet.has(p.id),
+        file: mapFileRow(Array.isArray(p.files) ? p.files[0] : p.files)
+      }));
+    },
+
+    async getPost(id, clientId) {
+      const rows = await sbRequest(
+        `/rest/v1/posts?id=eq.${id}&select=id,category,title,body,nickname,author_id,created_at,post_likes(count),files(id,file_name,mime_type,size_bytes,storage_path,created_at)&limit=1`
+      );
+      if (!rows || !rows.length) return null;
+      const p = rows[0];
+      const comments = await sbRequest(
+        `/rest/v1/comments?post_id=eq.${id}&select=id,post_id,body,nickname,author_id,created_at&order=created_at.asc&limit=500`
+      );
+      const likedRows = await sbRequest(
+        `/rest/v1/post_likes?post_id=eq.${id}&client_id=eq.${encodeURIComponent(clientId)}&select=post_id&limit=1`
+      );
+      const list = comments || [];
+      return {
+        post: {
+          id: p.id,
+          category: p.category,
+          title: p.title,
+          body: p.body,
+          nickname: p.nickname,
+          author_id: p.author_id || '',
+          created_at: p.created_at,
+          likeCount: embeddedCount(p.post_likes),
+          commentCount: list.length,
+          liked: Array.isArray(likedRows) && likedRows.length > 0,
+          file: mapFileRow(Array.isArray(p.files) ? p.files[0] : p.files)
+        },
+        comments: list.map((c) => ({
+          id: c.id,
+          post_id: c.post_id,
+          body: c.body,
+          nickname: c.nickname,
+          author_id: c.author_id || '',
+          created_at: c.created_at
+        }))
+      };
+    },
+
+    async createPost(input) {
+      let uploadedPath = null;
+      if (input.file && input.file.blob) {
+        uploadedPath = storagePathFor(input.file.name);
+        await sbUploadFile(input.file.blob, uploadedPath, input.file.mime);
+      }
+      const rows = await sbRequest(
+        '/rest/v1/posts?select=id,category,title,body,nickname,author_id,created_at',
+        {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: {
+            category: input.category,
+            title: input.title,
+            body: input.body,
+            nickname: input.nickname,
+            author_id: input.author_id
+          }
+        }
+      );
+      const row = Array.isArray(rows) ? rows[0] : rows;
+      if (!row) throw new Error('글 등록 응답이 비어 있어요.');
+
+      let file = null;
+      if (input.file && uploadedPath) {
+        const fileRows = await sbRequest(
+          '/rest/v1/files?select=id,file_name,mime_type,size_bytes,storage_path,created_at',
+          {
+            method: 'POST',
+            prefer: 'return=representation',
+            body: {
+              post_id: row.id,
+              file_name: input.file.name,
+              mime_type: input.file.mime,
+              size_bytes: input.file.size,
+              storage_path: uploadedPath
+            }
+          }
+        );
+        file = mapFileRow(Array.isArray(fileRows) ? fileRows[0] : fileRows);
+      }
+
+      return {
+        id: row.id,
+        category: row.category,
+        title: row.title,
+        body: row.body,
+        nickname: row.nickname,
+        author_id: row.author_id || input.author_id,
+        created_at: row.created_at,
+        likeCount: 0,
+        commentCount: 0,
+        liked: false,
+        file
+      };
+    },
+
+    async deletePost(id, session) {
+      if (!session || !session.token) return { ok: false, reason: 'forbidden' };
+      const ok = await sbRequest('/rest/v1/rpc/delete_post_as', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: { p_post_id: id, p_token: session.token }
+      });
+      if (ok === true) return { ok: true };
+      const exists = await sbRequest(`/rest/v1/posts?id=eq.${id}&select=id&limit=1`);
+      return { ok: false, reason: (Array.isArray(exists) && exists.length) ? 'forbidden' : 'not_found' };
+    },
+
+    async createComment(input) {
+      const rows = await sbRequest(
+        '/rest/v1/comments?select=id,post_id,body,nickname,author_id,created_at',
+        {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: {
+            post_id: input.post_id,
+            body: input.body,
+            nickname: input.nickname,
+            author_id: input.author_id
+          }
+        }
+      );
+      const row = Array.isArray(rows) ? rows[0] : rows;
+      if (!row) throw new Error('댓글 등록 응답이 비어 있어요.');
+      return {
+        id: row.id,
+        post_id: row.post_id,
+        body: row.body,
+        nickname: row.nickname,
+        author_id: row.author_id || input.author_id,
+        created_at: row.created_at
+      };
+    },
+
+    async deleteComment(id, session) {
+      if (!session || !session.token) return { ok: false, reason: 'forbidden' };
+      const ok = await sbRequest('/rest/v1/rpc/delete_comment_as', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: { p_comment_id: id, p_token: session.token }
+      });
+      if (ok === true) return { ok: true };
+      const exists = await sbRequest(`/rest/v1/comments?id=eq.${id}&select=id&limit=1`);
+      return { ok: false, reason: (Array.isArray(exists) && exists.length) ? 'forbidden' : 'not_found' };
+    },
+
+    async toggleLike(postId, clientId) {
+      const existing = await sbRequest(
+        `/rest/v1/post_likes?post_id=eq.${postId}&client_id=eq.${encodeURIComponent(clientId)}&select=post_id&limit=1`
+      );
+      const liked = Array.isArray(existing) && existing.length > 0;
+      if (liked) {
+        await sbRequest(
+          `/rest/v1/post_likes?post_id=eq.${postId}&client_id=eq.${encodeURIComponent(clientId)}`,
+          { method: 'DELETE', prefer: 'return=minimal' }
+        );
+      } else {
+        await sbRequest('/rest/v1/post_likes?on_conflict=post_id,client_id', {
+          method: 'POST',
+          prefer: 'resolution=ignore-duplicates,return=minimal',
+          body: { post_id: postId, client_id: clientId }
+        });
+      }
+      const rows = await sbRequest(
+        `/rest/v1/post_likes?post_id=eq.${postId}&select=client_id&limit=1000`
+      );
+      const list = rows || [];
+      return { liked: list.some((r) => r.client_id === clientId), count: list.length };
+    },
+
+    /* ----- 계정 (SECURITY DEFINER RPC) ----- */
+    async getAccountSalt(userId) {
+      const data = await sbRequest('/rest/v1/rpc/get_account_salt', {
+        method: 'POST',
+        body: { p_user_id: userId }
+      });
+      return (typeof data === 'string' && data) ? data : null;
+    },
+
+    async loginAccount(userId, passwordHash) {
+      const data = await sbRequest('/rest/v1/rpc/login_account', {
+        method: 'POST',
+        body: { p_user_id: userId, p_password_hash: passwordHash }
+      });
+      return normalizeRpcSession(data);
+    },
+
+    async registerAccount(input) {
+      const data = await sbRequest('/rest/v1/rpc/register_account', {
+        method: 'POST',
+        body: {
+          p_user_id: input.userId,
+          p_nickname: input.nickname,
+          p_salt: input.salt,
+          p_password_hash: input.passwordHash
+        }
+      });
+      return normalizeRpcSession(data);
+    }
+  };
+
+  const api = PREVIEW_MODE ? previewApi : supabaseApi;
+
+  /* ===================== 앱 상태 ===================== */
+  const clientId = getClientId();
+  const state = {
+    session: null,
+    posts: [],
+    category: '전체',
+    query: '',
+    loading: true,
+    loadError: false,
+    feedScrollY: 0,
+    currentPostId: null,
+    detail: null,
+    composeCategory: '자유',
+    resourceCategory: '자유',
+    composing: false,
+    resourcing: false,
+    commenting: false,
+    liking: new Set(),
+    composeFile: null,
+    resourceFile: null,
+    pendingAction: null,
+    confirmAction: null,
+    authMode: 'login'
+  };
+
+  /* ===================== 세션 ===================== */
+  function loadStoredSession() {
+    try {
+      const raw = localStorage.getItem(LS.session);
+      if (!raw) return null;
+      const s = JSON.parse(raw);
+      if (!s || !s.userId) return null;
+      const userId = normalizeUserId(s.userId);
+      if (userId === ADMIN_ID) {
+        return { userId: ADMIN_ID, nickname: ADMIN_NICKNAME, role: 'admin', token: s.token || 'local-admin' };
+      }
+      if (PREVIEW_MODE) {
+        const acc = previewAccounts.read().find((a) => a.userId === userId);
+        if (!acc) return null;
+        return { userId: acc.userId, nickname: acc.nickname, role: acc.role || 'member', token: s.token || acc.token || null };
+      }
+      return {
+        userId,
+        nickname: s.nickname || userId,
+        role: s.role === 'admin' ? 'member' : (s.role || 'member'),
+        token: s.token || null
+      };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function persistSession(session) {
+    try {
+      if (session) localStorage.setItem(LS.session, JSON.stringify(session));
+      else localStorage.removeItem(LS.session);
+    } catch (e) { /* 무시 */ }
+  }
+
+  function setSession(session) {
+    state.session = session;
+    persistSession(session);
+    updateAuthUI();
+  }
+
+  function canDelete(item) {
+    if (!state.session || !item) return false;
+    if (state.session.role === 'admin') return true;
+    return item.author_id === state.session.userId;
+  }
+
+  function updateAuthUI() {
+    const loggedIn = Boolean(state.session);
+    $('authBtn').hidden = loggedIn;
+    $('userChip').hidden = !loggedIn;
+    if (loggedIn) {
+      const name = state.session.nickname || state.session.userId;
+      $('userChipName').textContent = name;
+      $('userChipAvatar').textContent = name.trim().charAt(0) || '?';
+      $('userChipAvatar').style.background = state.session.role === 'admin'
+        ? 'linear-gradient(140deg, #F5C76A, #E23744)'
+        : `linear-gradient(140deg, ${avatarColor(name)}, ${avatarColor(name + 'x')})`;
+      $('userChip').setAttribute('aria-label', `${name}님 계정 열기`);
+    }
+    if (!$('detailView').hidden && state.detail) {
+      renderDetail({ keepScroll: true, keepDraft: true });
+    }
+  }
+
+  /* ===================== 인증 흐름 ===================== */
+  async function attemptLogin(userId, password) {
+    if (userId === ADMIN_ID) {
+      if (!ADMIN_SALT || !ADMIN_PASSWORD_HASH) {
+        return { ok: false, message: '관리자 계정이 설정되지 않았어요.' };
+      }
+      const hash = await sha256Hex(`${ADMIN_SALT}:${password}`);
+      if (hash !== ADMIN_PASSWORD_HASH) {
+        return { ok: false, message: '아이디 또는 비밀번호가 맞지 않아요.' };
+      }
+      const session = { userId: ADMIN_ID, nickname: ADMIN_NICKNAME, role: 'admin', token: PREVIEW_MODE ? 'local-admin' : null };
+      if (!PREVIEW_MODE) {
+        try {
+          const res = await api.loginAccount(ADMIN_ID, hash);
+          if (res && res.ok) session.token = res.session.token;
+        } catch (e) {
+          console.warn('[사장님 톡] 관리자 토큰 발급 실패', e);
+        }
+      }
+      return { ok: true, session };
+    }
+
+    const salt = await api.getAccountSalt(userId);
+    if (!salt) return { ok: false, message: '아이디 또는 비밀번호가 맞지 않아요.' };
+    const hash = await sha256Hex(`${salt}:${password}`);
+    const res = await api.loginAccount(userId, hash);
+    if (!res || !res.ok) return { ok: false, message: '아이디 또는 비밀번호가 맞지 않아요.' };
+    return { ok: true, session: res.session };
+  }
+
+  function requireLogin(action) {
+    if (state.session) {
+      action();
+      return;
+    }
+    state.pendingAction = action;
+    openAuth('login');
+    toast('로그인 후 이용할 수 있어요');
+  }
+
+  function openAuth(mode) {
+    state.authMode = mode === 'signup' ? 'signup' : 'login';
+    $('loginForm').reset();
+    $('signupForm').reset();
+    $('loginError').textContent = '';
+    clearSignupErrors();
+    ['loginId', 'loginPassword', 'signupId', 'signupNickname', 'signupPassword', 'signupPasswordConfirm']
+      .forEach((id) => $(id).classList.remove('invalid'));
+    setAuthMode(state.authMode, true);
+    openOverlay($('authOverlay'));
+    setTimeout(() => {
+      if ($('authOverlay').hidden) return;
+      const focusId = state.authMode === 'login' ? 'loginId' : 'signupId';
+      $(focusId).focus({ preventScroll: true });
+    }, 160);
+  }
+
+  function setAuthMode(mode, skipFocus) {
+    state.authMode = mode === 'signup' ? 'signup' : 'login';
+    const isLogin = state.authMode === 'login';
+    $('loginForm').hidden = !isLogin;
+    $('signupForm').hidden = isLogin;
+    $('authTabLogin').classList.toggle('active', isLogin);
+    $('authTabSignup').classList.toggle('active', !isLogin);
+    $('authTabLogin').setAttribute('aria-selected', String(isLogin));
+    $('authTabSignup').setAttribute('aria-selected', String(!isLogin));
+    $('authTitle').textContent = isLogin ? '로그인' : '회원가입';
+    if (!skipFocus && !$('authOverlay').hidden) {
+      const focusId = isLogin ? 'loginId' : 'signupId';
+      setTimeout(() => { if (!$('authOverlay').hidden) $(focusId).focus({ preventScroll: true }); }, 30);
+    }
+  }
+
+  function closeAuth() {
+    closeOverlay($('authOverlay'));
+    state.pendingAction = null;
+  }
+
+  function completeAuth(session, message) {
+    setSession(session);
+    closeOverlay($('authOverlay'));
+    toast(message);
+    const pending = state.pendingAction;
+    state.pendingAction = null;
+    if (typeof pending === 'function') {
+      setTimeout(() => {
+        try { pending(); } catch (e) { console.error('[사장님 톡] 후속 동작 실패', e); }
+      }, 320);
+    }
+  }
+
+  function clearSignupErrors() {
+    ['signupIdError', 'signupNicknameError', 'signupPasswordError', 'signupError']
+      .forEach((id) => { const el = $(id); if (el) el.textContent = ''; });
+    ['signupId', 'signupNickname', 'signupPassword', 'signupPasswordConfirm']
+      .forEach((id) => $(id).classList.remove('invalid'));
+  }
+
+  async function handleLoginSubmit(event) {
+    event.preventDefault();
+    const userId = normalizeUserId($('loginId').value);
+    const password = $('loginPassword').value;
+    $('loginError').textContent = '';
+    $('loginId').classList.remove('invalid');
+    $('loginPassword').classList.remove('invalid');
+
+    if (!userId) {
+      $('loginError').textContent = '아이디를 입력해 주세요.';
+      $('loginId').classList.add('invalid');
+      $('loginId').focus();
+      return;
+    }
+    if (!password) {
+      $('loginError').textContent = '비밀번호를 입력해 주세요.';
+      $('loginPassword').classList.add('invalid');
+      $('loginPassword').focus();
+      return;
+    }
+
+    const btn = $('loginSubmit');
+    const prev = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '확인 중…';
+    try {
+      const res = await attemptLogin(userId, password);
+      if (!res.ok) {
+        $('loginError').textContent = res.message || '아이디 또는 비밀번호가 맞지 않아요.';
+        $('loginPassword').classList.add('invalid');
+        $('loginPassword').focus();
+        $('loginPassword').select();
+        return;
+      }
+      $('loginPassword').value = '';
+      completeAuth(res.session, `${res.session.nickname}님, 환영해요!`);
+    } catch (err) {
+      console.error('[사장님 톡] 로그인 실패', err);
+      $('loginError').textContent = '로그인 처리 중 문제가 생겼어요. 잠시 후 다시 시도해 주세요.';
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prev;
+    }
+  }
+
+  async function handleSignupSubmit(event) {
+    event.preventDefault();
+    clearSignupErrors();
+    const userId = normalizeUserId($('signupId').value);
+    const nickname = $('signupNickname').value.trim();
+    const password = $('signupPassword').value;
+    const passwordConfirm = $('signupPasswordConfirm').value;
+
+    let firstInvalid = null;
+    const fail = (inputId, errorId, message) => {
+      if (errorId) $(errorId).textContent = message;
+      if (inputId) {
+        $(inputId).classList.add('invalid');
+        if (!firstInvalid) firstInvalid = $(inputId);
+      }
+    };
+
+    if (!/^[a-z0-9_]{4,20}$/.test(userId)) {
+      fail('signupId', 'signupIdError', '아이디는 영문 소문자·숫자·밑줄(_) 4~20자로 정해 주세요.');
+    } else if (userId === ADMIN_ID) {
+      fail('signupId', 'signupIdError', '이미 사용 중인 아이디예요.');
+    }
+    if (nickname.length < 2 || nickname.length > 12) {
+      fail('signupNickname', 'signupNicknameError', '닉네임은 2~12자로 입력해 주세요.');
+    }
+    if (password.length < 6) {
+      fail('signupPassword', 'signupPasswordError', '비밀번호는 6자 이상으로 정해 주세요.');
+    } else if (password.length > 64) {
+      fail('signupPassword', 'signupPasswordError', '비밀번호는 64자까지 입력할 수 있어요.');
+    } else if (passwordConfirm !== password) {
+      fail('signupPasswordConfirm', 'signupPasswordError', '비밀번호가 서로 맞지 않아요.');
+    } else if (!passwordConfirm) {
+      fail('signupPasswordConfirm', 'signupPasswordError', '비밀번호 확인을 한 번 더 입력해 주세요.');
+    }
+
+    if (firstInvalid) {
+      firstInvalid.focus();
+      return;
+    }
+
+    const btn = $('signupSubmit');
+    const prev = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '가입 중…';
+    try {
+      const salt = randomSaltHex();
+      const passwordHash = await sha256Hex(`${salt}:${password}`);
+      const res = await api.registerAccount({ userId, nickname, salt, passwordHash });
+      if (!res || !res.ok) {
+        if (res && res.reason === 'duplicate') {
+          fail('signupId', 'signupIdError', '이미 사용 중인 아이디예요.');
+          $('signupId').focus();
+        } else if (res && res.reason === 'storage') {
+          $('signupError').textContent = '브라우저 저장 공간이 부족해 가입 정보를 저장하지 못했어요.';
+        } else {
+          $('signupError').textContent = '회원가입 처리 중 문제가 생겼어요. 잠시 후 다시 시도해 주세요.';
+        }
+        return;
+      }
+
+      let session = res.session;
+      if (!session) {
+        const login = await api.loginAccount(userId, passwordHash);
+        if (login && login.ok) session = login.session;
+      }
+      if (!session) {
+        $('signupError').textContent = '가입은 됐지만 자동 로그인에 문제가 생겼어요. 로그인 탭에서 다시 로그인해 주세요.';
+        setAuthMode('login');
+        $('loginId').value = userId;
+        return;
+      }
+      $('signupForm').reset();
+      completeAuth(session, '회원가입 완료! 환영해요');
+    } catch (err) {
+      console.error('[사장님 톡] 회원가입 실패', err);
+      $('signupError').textContent = '회원가입 처리 중 문제가 생겼어요. 잠시 후 다시 시도해 주세요.';
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prev;
+    }
+  }
+
+  function openAccount() {
+    const s = state.session;
+    if (!s) return;
+    const name = s.nickname || s.userId;
+    $('accountAvatar').textContent = name.trim().charAt(0) || '?';
+    $('accountNickname').textContent = name;
+    $('accountRole').textContent = s.role === 'admin' ? '관리자' : '회원';
+    $('accountRole').classList.toggle('admin', s.role === 'admin');
+    $('accountUserId').textContent = `@${s.userId}`;
+    openOverlay($('accountOverlay'));
+  }
+
+  function logout() {
+    setSession(null);
+    closeOverlay($('accountOverlay'));
+    toast('로그아웃했어요');
+    if (!$('composeOverlay').hidden) closeCompose();
+    if (!$('resourceOverlay').hidden) closeResource();
+  }
+
+  /* ===================== 오버레이 관리 ===================== */
+  const overlayTimers = new WeakMap();
+
+  function openOverlay(overlay) {
+    clearTimeout(overlayTimers.get(overlay));
+    overlay.hidden = false;
+    document.body.classList.add('modal-open');
+    void overlay.offsetWidth;
+    overlay.classList.add('open');
+  }
+
+  function closeOverlay(overlay) {
+    if (overlay.hidden) return;
+    overlay.classList.remove('open');
+    const timer = setTimeout(() => {
+      overlay.hidden = true;
+      if ($('composeOverlay').hidden && $('resourceOverlay').hidden && $('authOverlay').hidden &&
+          $('accountOverlay').hidden && $('confirmOverlay').hidden) {
+        document.body.classList.remove('modal-open');
+      }
+    }, 260);
+    overlayTimers.set(overlay, timer);
+  }
+
+  /* ===================== 테마 (기본 = 다크 블랙) ===================== */
+  function getStoredTheme() {
+    try {
+      const v = localStorage.getItem(LS.theme);
+      return v === 'light' ? 'light' : 'dark';
+    } catch (e) { return 'dark'; }
+  }
+
+  function effectiveTheme() {
+    return getStoredTheme() === 'light' ? 'light' : 'dark';
+  }
+
+  function updateThemeButton() {
+    const btn = $('themeToggle');
+    if (!btn) return;
+    const dark = effectiveTheme() === 'dark';
+    btn.setAttribute('aria-label', dark ? '라이트 모드로 전환' : '다크 모드로 전환');
+    btn.title = dark ? '라이트 모드' : '다크 모드';
+    btn.innerHTML = dark ? ICONS.sun : ICONS.moon; // 정적 상수
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', dark ? '#0D0E11' : '#F5F4F0');
+  }
+
+  function applyStoredTheme() {
+    if (getStoredTheme() === 'light') document.documentElement.dataset.theme = 'light';
+    else delete document.documentElement.dataset.theme;
+    updateThemeButton();
+  }
+
+  function toggleTheme() {
+    const next = effectiveTheme() === 'dark' ? 'light' : 'dark';
+    try { localStorage.setItem(LS.theme, next); } catch (e) { /* 무시 */ }
+    if (next === 'light') document.documentElement.dataset.theme = 'light';
+    else delete document.documentElement.dataset.theme;
+    updateThemeButton();
+  }
+
+  /* ===================== 모드 UI ===================== */
+  function setupModeUI() {
+    const modeBar = document.querySelector('.mode-bar');
+    const badge = $('modeBadge');
+    const previewNote = $('previewNote');
+    const resetBtn = $('resetPreviewBtn');
+    const mb = maxFileMB();
+
+    const bannerSpan = document.querySelector('#resourceBanner .resource-banner-text span');
+    if (bannerSpan) bannerSpan.textContent = `서식·가이드·메뉴 사진처럼 도움이 되는 파일을 자유롭게 올려주세요. 최대 ${mb}MB.`;
+    const resZoneSmall = document.querySelector('#resourceFileZone .file-zone-text small');
+    if (resZoneSmall) resZoneSmall.textContent = `jpg · png · pdf · hwp · xlsx · zip 등 · 최대 ${mb}MB`;
+    const compZoneSmall = document.querySelector('#composeFileZone .file-zone-text small');
+    if (compZoneSmall) compZoneSmall.textContent = `이미지·문서 첨부 · 최대 ${mb}MB · 1개`;
+
+    if (PREVIEW_MODE) {
+      modeBar.hidden = false;
+      badge.hidden = false;
+      if (CFG.DEMO_MODE_WHEN_EMPTY === false) {
+        badge.classList.add('error');
+        $('modeBadgeText').textContent = 'DB 연결 필요 · config.js에 Supabase 키를 넣어주세요';
+      } else {
+        $('modeBadgeText').textContent = '미리보기 모드 · DB 연결 전';
+      }
+      previewNote.hidden = false;
+      resetBtn.hidden = false;
+    } else {
+      modeBar.hidden = true;
+      badge.hidden = true;
+      previewNote.hidden = true;
+      resetBtn.hidden = true;
+    }
+  }
+
+  /* ===================== 피드 렌더링 ===================== */
+  function renderStats() {
+    $('statPosts').textContent = String(state.posts.length);
+    $('statComments').textContent = String(
+      state.posts.reduce((sum, p) => sum + (p.commentCount || 0), 0)
+    );
+  }
+
+  function filteredPosts() {
+    const q = state.query.trim().toLowerCase();
+    return state.posts.filter((p) => {
+      if (state.category === '자료실') {
+        if (!p.file) return false;
+      } else if (state.category !== '전체' && p.category !== state.category) {
+        return false;
+      }
+      if (!q) return true;
+      return [p.title, p.body, p.nickname, p.file ? p.file.file_name : '']
+        .some((t) => String(t || '').toLowerCase().includes(q));
+    });
+  }
+
+  function renderSkeletonCards(container, count) {
+    for (let i = 0; i < count; i++) {
+      const card = div('skeleton-card');
+      card.setAttribute('aria-hidden', 'true');
+      card.innerHTML =
+        '<div class="sk sk-1"></div>' +
+        '<div class="sk sk-2"></div>' +
+        '<div class="sk sk-3"></div>' +
+        '<div class="sk sk-4"></div>' +
+        '<div class="sk-foot"><div class="sk sk-5"></div><div class="sk sk-6"></div></div>';
+      container.append(card);
+    }
+  }
+
+  function buildLikeButton(post) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'like-btn' + (post.liked ? ' liked' : '');
+    btn.dataset.likePost = String(post.id);
+    btn.setAttribute('aria-pressed', String(Boolean(post.liked)));
+    btn.setAttribute('aria-label', '좋아요');
+    btn.append(iconEl('heart'), span('like-count', String(post.likeCount || 0)));
+    btn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      toggleLike(post);
+    });
+    return btn;
+  }
+
+  function buildCommentCount(post) {
+    const node = span('meta-item');
+    node.append(iconEl('comment'), span('comment-num', String(post.commentCount || 0)));
+    const num = node.querySelector('.comment-num');
+    num.dataset.commentPost = String(post.id);
+    return node;
+  }
+
+  function buildCardFile(file) {
+    const row = div('card-file');
+    const ext = fileExt(file.file_name);
+    if (isImageFile(file)) {
+      const img = document.createElement('img');
+      img.className = 'card-thumb';
+      img.src = file.url || resolveFileHref(file);
+      img.alt = '';
+      img.loading = 'lazy';
+      row.append(img);
+    } else {
+      row.append(extBadge(ext));
+    }
+    const info = div('card-file-info');
+    info.append(
+      span('card-file-name', file.file_name),
+      span('card-file-sub', `${ext.toUpperCase() || 'FILE'} · ${formatBytes(file.size_bytes)}`)
+    );
+    row.append(info);
+    return row;
+  }
+
+  function buildPostCard(post, index, animate) {
+    const card = document.createElement('article');
+    card.className = 'post-card';
+    card.tabIndex = 0;
+    card.setAttribute('role', 'button');
+    card.setAttribute('aria-label', `${post.category} 글: ${post.title}`);
+    card.dataset.postId = String(post.id);
+    if (animate) card.style.animationDelay = `${Math.min(index || 0, 8) * 28}ms`;
+    else card.style.animation = 'none';
+
+    card.addEventListener('click', () => navigateToPost(post.id));
+    card.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        navigateToPost(post.id);
+      }
+    });
+
+    const top = div('card-top');
+    top.append(catBadge(post.category), timeEl(post.created_at));
+
+    const title = document.createElement('h2');
+    title.className = 'card-title';
+    title.textContent = post.title;
+
+    const body = document.createElement('p');
+    body.className = 'card-body';
+    body.textContent = post.body;
+
+    const foot = div('card-foot');
+    const author = div('author');
+    author.append(avatarEl(post.nickname, 24), span('author-name', post.nickname));
+    if (post.author_id === ADMIN_ID) author.append(span('author-badge', '관리자'));
+
+    const actions = div('card-actions');
+    actions.append(buildLikeButton(post), buildCommentCount(post));
+
+    foot.append(author, actions);
+    card.append(top, title, body);
+    if (post.file) card.append(buildCardFile(post.file));
+    card.append(foot);
+    return card;
+  }
+
+  function buildFeedError() {
+    const box = div('detail-error');
+    const h = document.createElement('h2');
+    h.textContent = '글을 불러오지 못했어요';
+    const p = document.createElement('p');
+    p.textContent = '네트워크나 DB 연결을 확인한 뒤 다시 시도해 주세요.';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-primary';
+    btn.textContent = '다시 시도';
+    btn.addEventListener('click', () => refreshPosts());
+    box.append(h, p, btn);
+    return box;
+  }
+
+  function updateWriteLabels() {
+    const isResource = state.category === '자료실';
+    $('headerWriteLabel').textContent = isResource ? '자료 올리기' : '글쓰기';
+    $('fabWriteLabel').textContent = isResource ? '자료 올리기' : '글쓰기';
+    $('headerWriteBtn').setAttribute('aria-label', isResource ? '자료실에 자료 올리기' : '새 글 쓰기');
+    $('fabWrite').setAttribute('aria-label', isResource ? '자료실에 자료 올리기' : '새 글 쓰기');
+    $('resourceBanner').hidden = !isResource;
+  }
+
+  function renderFeed(options) {
+    const opts = options || {};
+    const animate = opts.animate !== false;
+    renderStats();
+    updateWriteLabels();
+
+    const listBox = $('feedList');
+    const empty = $('feedEmpty');
+    const countEl = $('feedCount');
+    listBox.textContent = '';
+
+    if (state.loading) {
+      countEl.textContent = '불러오는 중…';
+      empty.hidden = true;
+      renderSkeletonCards(listBox, 3);
+      return;
+    }
+
+    if (state.loadError) {
+      countEl.textContent = '';
+      empty.hidden = true;
+      listBox.append(buildFeedError());
+      return;
+    }
+
+    const q = state.query.trim();
+    const list = filteredPosts();
+
+    if (q) countEl.textContent = `‘${q}’ 검색 결과 ${list.length}개`;
+    else if (state.category === '전체') countEl.textContent = `전체 글 ${list.length}개`;
+    else countEl.textContent = `${state.category} · ${list.length}개`;
+
+    if (!list.length) {
+      empty.hidden = false;
+      if (q) {
+        $('emptyTitle').textContent = '검색 결과가 없어요';
+        $('emptyDesc').textContent = `‘${q}’에 맞는 글이 없어요. 다른 검색어로 찾아보거나 첫 글을 남겨보세요.`;
+        $('emptyWriteBtn').textContent = state.category === '자료실' ? '자료 올리기' : '글쓰기';
+      } else if (state.category === '자료실') {
+        $('emptyTitle').textContent = '등록된 자료가 아직 없어요';
+        $('emptyDesc').textContent = '서식·가이드·메뉴 사진처럼 도움이 되는 파일을 첫 번째로 올려보세요.';
+        $('emptyWriteBtn').textContent = '첫 자료 올리기';
+      } else if (state.category !== '전체') {
+        $('emptyTitle').textContent = `‘${state.category}’ 글이 아직 없어요`;
+        $('emptyDesc').textContent = '이 주제로 첫 이야기를 꺼내보세요.';
+        $('emptyWriteBtn').textContent = `${state.category} 글 쓰기`;
+      } else {
+        $('emptyTitle').textContent = '아직 글이 없어요';
+        $('emptyDesc').textContent = '첫 글을 남겨 소통을 시작해 보세요.';
+        $('emptyWriteBtn').textContent = '첫 글 쓰기';
+      }
+      return;
+    }
+
+    empty.hidden = true;
+    const fragment = document.createDocumentFragment();
+    list.forEach((post, i) => fragment.append(buildPostCard(post, i, animate)));
+    listBox.append(fragment);
+  }
+
+  function renderChips() {
+    const box = $('categoryChips');
+    box.textContent = '';
+    CATEGORIES.forEach((cat) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chip' + (state.category === cat ? ' active' : '');
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('aria-selected', String(state.category === cat));
+      btn.textContent = cat;
+      btn.addEventListener('click', () => {
+        if (state.category === cat) return;
+        state.category = cat;
+        renderChips();
+        renderFeed();
+      });
+      box.append(btn);
+    });
+    updateWriteLabels();
+  }
+
+  async function refreshPosts(options) {
+    const opts = options || {};
+    const silent = Boolean(opts.silent);
+    if (!silent) {
+      state.loading = true;
+      state.loadError = false;
+      renderFeed();
+    }
+    try {
+      const posts = await api.listPosts(clientId);
+      state.posts = posts;
+      state.loading = false;
+      state.loadError = false;
+      renderFeed({ animate: !silent });
+    } catch (err) {
+      console.error('[사장님 톡] 글 목록을 불러오지 못했어요', err);
+      if (!silent) {
+        state.loading = false;
+        state.loadError = true;
+        renderFeed();
+      }
+    }
+  }
+
+  /* ===================== 좋아요 ===================== */
+  function syncPostInState(post) {
+    const listPost = state.posts.find((p) => p.id === post.id);
+    if (listPost && listPost !== post) {
+      listPost.liked = post.liked;
+      listPost.likeCount = post.likeCount;
+      listPost.commentCount = post.commentCount;
+    }
+    if (state.detail && state.detail.post && state.detail.post.id === post.id && state.detail.post !== post) {
+      state.detail.post.liked = post.liked;
+      state.detail.post.likeCount = post.likeCount;
+      state.detail.post.commentCount = post.commentCount;
+    }
+    renderStats();
+  }
+
+  function syncPostDom(post) {
+    document.querySelectorAll(`[data-like-post="${post.id}"]`).forEach((btn) => {
+      btn.classList.toggle('liked', Boolean(post.liked));
+      btn.setAttribute('aria-pressed', String(Boolean(post.liked)));
+      const count = btn.querySelector('.like-count');
+      if (count) count.textContent = String(post.likeCount);
+    });
+    document.querySelectorAll(`[data-comment-post="${post.id}"]`).forEach((el) => {
+      el.textContent = String(post.commentCount);
+    });
+    const detailInfo = $('detailCommentInfo');
+    if (detailInfo && state.detail && state.detail.post && state.detail.post.id === post.id) {
+      detailInfo.textContent = `댓글 ${post.commentCount}개`;
+    }
+    const commentTotal = $('commentTotal');
+    if (commentTotal && state.detail && state.detail.post && state.detail.post.id === post.id) {
+      commentTotal.textContent = String(post.commentCount);
+    }
+    renderStats();
+  }
+
+  function pulseLikeButtons(postId) {
+    document.querySelectorAll(`[data-like-post="${postId}"]`).forEach((btn) => {
+      btn.classList.remove('pop');
+      void btn.offsetWidth;
+      btn.classList.add('pop');
+      setTimeout(() => btn.classList.remove('pop'), 460);
+    });
+  }
+
+  async function toggleLike(post) {
+    if (state.liking.has(post.id)) return;
+    state.liking.add(post.id);
+
+    const prev = { liked: post.liked, likeCount: post.likeCount };
+    post.liked = !post.liked;
+    post.likeCount = Math.max(0, post.likeCount + (post.liked ? 1 : -1));
+    syncPostInState(post);
+    syncPostDom(post);
+    if (post.liked) pulseLikeButtons(post.id);
+
+    try {
+      const res = await api.toggleLike(post.id, clientId);
+      post.liked = res.liked;
+      post.likeCount = res.count;
+      syncPostInState(post);
+      syncPostDom(post);
+    } catch (err) {
+      console.error('[사장님 톡] 좋아요 처리 실패', err);
+      post.liked = prev.liked;
+      post.likeCount = prev.likeCount;
+      syncPostInState(post);
+      syncPostDom(post);
+      toast('좋아요 처리에 실패했어요. 잠시 후 다시 시도해 주세요.', 'error');
+    } finally {
+      state.liking.delete(post.id);
+    }
+  }
+
+  /* ===================== 파일 표시 / 다운로드 ===================== */
+  function buildAttachmentCard(file) {
+    const card = div('attachment-card');
+    const ext = fileExt(file.file_name);
+    const isImage = isImageFile(file);
+
+    if (isImage) {
+      const image = document.createElement('img');
+      image.className = 'attachment-img';
+      image.src = file.url || resolveFileHref(file);
+      image.alt = file.file_name;
+      image.loading = 'lazy';
+      image.addEventListener('click', () => openFilePreview(file));
+      card.append(image);
+    }
+
+    const row = div('attachment-row');
+    row.append(extBadge(ext));
+
+    const info = div('attachment-info');
+    info.append(
+      span('attachment-name', file.file_name),
+      span('attachment-sub', `${ext.toUpperCase() || 'FILE'} · ${formatBytes(file.size_bytes)}`)
+    );
+
+    const actions = div('attachment-actions');
+    const previewBtn = document.createElement('button');
+    previewBtn.type = 'button';
+    previewBtn.className = 'btn btn-quiet btn-xs';
+    previewBtn.textContent = '미리보기';
+    previewBtn.addEventListener('click', () => openFilePreview(file));
+    const dlBtn = document.createElement('button');
+    dlBtn.type = 'button';
+    dlBtn.className = 'btn btn-primary btn-xs';
+    dlBtn.textContent = '다운로드';
+    dlBtn.addEventListener('click', () => downloadFile(file));
+    actions.append(previewBtn, dlBtn);
+
+    row.append(info, actions);
+    card.append(row);
+    return card;
+  }
+
+  function openFilePreview(file) {
+    const href = resolveFileHref(file);
+    if (!href) {
+      toast('파일을 열 수 없어요.', 'error');
+      return;
+    }
+    const win = window.open(href, '_blank', 'noopener');
+    if (!win) toast('새 창이 차단됐어요. 다운로드 버튼으로 확인해 주세요.');
+  }
+
+  function downloadFile(file) {
+    const href = resolveFileHref(file);
+    if (!href) {
+      toast('파일을 내려받을 수 없어요.', 'error');
+      return;
+    }
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = file.file_name || 'download';
+    a.rel = 'noopener';
+    document.body.append(a);
+    a.click();
+    a.remove();
+    toast('다운로드를 시작했어요');
+  }
+
+  /* ===================== 상세 화면 ===================== */
+  function parsePostHash() {
+    const m = location.hash.match(/^#post\/(\d+)$/);
+    return m ? Number(m[1]) : null;
+  }
+
+  function navigateToPost(id) {
+    state.feedScrollY = window.scrollY;
+    history.pushState({ post: id }, '', `#post/${id}`);
+    openDetail(id);
+  }
+
+  function goBackToFeed() {
+    if (history.state && history.state.post != null) {
+      history.back();
+    } else {
+      history.replaceState(null, '', location.pathname + location.search);
+      showFeedView();
+    }
+  }
+
+  function showFeedView() {
+    if ($('feedView').hidden === false && $('detailView').hidden === true) return;
+    document.body.classList.remove('view-detail');
+    $('detailView').hidden = true;
+    $('feedView').hidden = false;
+    $('detailContent').textContent = '';
+    $('deletePostBtn').hidden = true;
+    state.currentPostId = null;
+    state.detail = null;
+    document.title = BASE_TITLE;
+    window.scrollTo(0, state.feedScrollY || 0);
+  }
+
+  function renderDetailLoading() {
+    const wrap = $('detailContent');
+    wrap.textContent = '';
+    const box = div('detail-skeleton');
+    box.setAttribute('aria-hidden', 'true');
+    box.innerHTML =
+      '<div class="sk sk-1"></div>' +
+      '<div class="sk sk-2" style="height:26px"></div>' +
+      '<div class="sk sk-3"></div>' +
+      '<div class="sk sk-3"></div>' +
+      '<div class="sk sk-4"></div>' +
+      '<div class="sk sk-3"></div>';
+    wrap.append(box);
+  }
+
+  function renderDetailError() {
+    const wrap = $('detailContent');
+    wrap.textContent = '';
+    const box = div('detail-error');
+    const h = document.createElement('h2');
+    h.textContent = '글을 불러오지 못했어요';
+    const p = document.createElement('p');
+    p.textContent = '잠시 후 다시 시도해 주세요.';
+    const actions = document.createElement('div');
+    actions.style.display = 'flex';
+    actions.style.gap = '8px';
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'btn btn-primary';
+    retry.textContent = '다시 시도';
+    retry.addEventListener('click', () => { if (state.currentPostId != null) openDetail(state.currentPostId); });
+    const back = document.createElement('button');
+    back.type = 'button';
+    back.className = 'btn btn-quiet';
+    back.textContent = '목록으로';
+    back.addEventListener('click', goBackToFeed);
+    actions.append(retry, back);
+    box.append(h, p, actions);
+    wrap.append(box);
+  }
+
+  function renderDetailNotFound() {
+    const wrap = $('detailContent');
+    wrap.textContent = '';
+    $('deletePostBtn').hidden = true;
+    const box = div('detail-error');
+    const h = document.createElement('h2');
+    h.textContent = '글을 찾을 수 없어요';
+    const p = document.createElement('p');
+    p.textContent = '삭제되었거나 없는 글이에요.';
+    const back = document.createElement('button');
+    back.type = 'button';
+    back.className = 'btn btn-primary';
+    back.textContent = '목록으로';
+    back.addEventListener('click', goBackToFeed);
+    box.append(h, p, back);
+    wrap.append(box);
+  }
+
+  async function openDetail(id) {
+    const wasDetail = !$('detailView').hidden;
+    if (!wasDetail) state.feedScrollY = window.scrollY;
+    state.currentPostId = id;
+    state.detail = null;
+    document.body.classList.add('view-detail');
+    $('feedView').hidden = true;
+    $('detailView').hidden = false;
+    $('deletePostBtn').hidden = true;
+    renderDetailLoading();
+    window.scrollTo(0, 0);
+
+    try {
+      const data = await api.getPost(id, clientId);
+      if (state.currentPostId !== id) return; // 그 사이 다른 글로 이동
+      if (!data) {
+        renderDetailNotFound();
+        return;
+      }
+      data.post.commentCount = data.comments.length;
+      state.detail = data;
+
+      const listPost = state.posts.find((p) => p.id === id);
+      if (listPost) {
+        listPost.likeCount = data.post.likeCount;
+        listPost.liked = data.post.liked;
+        listPost.commentCount = data.comments.length;
+      }
+
+      document.title = `${data.post.title} · 김경영 요리연구소`;
+      renderDetail();
+      syncPostDom(data.post);
+    } catch (err) {
+      console.error('[사장님 톡] 글을 불러오지 못했어요', err);
+      if (state.currentPostId === id) renderDetailError();
+    }
+  }
+
+  function buildCommentForm(draft) {
+    const form = document.createElement('form');
+    form.className = 'comment-form';
+    form.id = 'commentForm';
+    form.noValidate = true;
+    form.innerHTML =
+      '<label class="sr-only" for="commentBody">댓글 내용</label>' +
+      '<textarea id="commentBody" class="input textarea comment-textarea" rows="3" maxlength="500" placeholder="따뜻한 댓글을 남겨주세요."></textarea>' +
+      '<div class="comment-form-foot">' +
+        '<span class="comment-writer"></span>' +
+        '<button class="btn btn-primary comment-submit" type="submit">등록</button>' +
+      '</div>' +
+      '<p class="field-error comment-error" id="commentFormError" role="alert"></p>';
+
+    const bodyEl = form.querySelector('#commentBody');
+    const errEl = form.querySelector('#commentFormError');
+    const writerEl = form.querySelector('.comment-writer');
+
+    if (state.session) {
+      const strong = document.createElement('strong');
+      strong.textContent = state.session.nickname;
+      writerEl.append(strong, document.createTextNode(' 님으로 작성돼요'));
+    }
+    if (draft && draft.body) bodyEl.value = draft.body;
+
+    bodyEl.addEventListener('input', () => {
+      bodyEl.classList.remove('invalid');
+      errEl.textContent = '';
+    });
+    bodyEl.addEventListener('keydown', (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+        event.preventDefault();
+        form.requestSubmit();
+      }
+    });
+    form.addEventListener('submit', handleCommentSubmit);
+    return form;
+  }
+
+  function buildCommentLoginPrompt() {
+    const box = div('comment-login-prompt');
+    const p = document.createElement('p');
+    p.textContent = '댓글을 남기려면 로그인이 필요해요.';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-primary';
+    btn.textContent = '로그인하고 댓글 쓰기';
+    btn.addEventListener('click', () => {
+      requireLogin(() => {
+        const ta = document.getElementById('commentBody');
+        if (ta) ta.focus({ preventScroll: true });
+      });
+    });
+    box.append(p, btn);
+    return box;
+  }
+
+  function buildCommentNode(comment) {
+    const item = div('comment');
+    item.dataset.commentId = String(comment.id);
+    item.append(avatarEl(comment.nickname, 30));
+
+    const main = div('comment-main');
+    const head = div('comment-head');
+    head.append(span('comment-author', comment.nickname));
+    if (comment.author_id === ADMIN_ID) head.append(span('author-badge', '관리자'));
+    head.append(timeEl(comment.created_at));
+
+    if (canDelete(comment)) {
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'comment-delete';
+      del.textContent = '삭제';
+      del.setAttribute('aria-label', `${comment.nickname}님의 댓글 삭제`);
+      del.addEventListener('click', () => requestDeleteComment(comment));
+      head.append(del);
+    }
+
+    const body = div('comment-body', comment.body);
+    main.append(head, body);
+    item.append(main);
+    return item;
+  }
+
+  function renderDetail(options) {
+    const opts = options || {};
+    const d = state.detail;
+    if (!d) return;
+    const wrap = $('detailContent');
+
+    const prevScroll = window.scrollY;
+    const oldBody = document.getElementById('commentBody');
+    const draft = oldBody && opts.keepDraft ? { body: oldBody.value } : null;
+
+    wrap.textContent = '';
+    const post = d.post;
+    const comments = d.comments;
+
+    /* ----- 글 본문 ----- */
+    const article = document.createElement('article');
+    article.className = 'post-full';
+
+    const top = div('card-top');
+    top.append(catBadge(post.category), timeEl(post.created_at));
+
+    const title = document.createElement('h1');
+    title.className = 'post-title';
+    title.textContent = post.title;
+
+    const meta = div('post-meta');
+    meta.append(avatarEl(post.nickname, 28), span('post-author', post.nickname));
+    if (post.author_id === ADMIN_ID) meta.append(span('author-badge', '관리자'));
+
+    const body = div('post-body', post.body);
+
+    article.append(top, title, meta, body);
+
+    if (post.file) article.append(buildAttachmentCard(post.file));
+
+    const actions = div('post-actions');
+    actions.append(buildLikeButton(post));
+    const info = span('detail-comment-info', `댓글 ${post.commentCount}개`);
+    info.id = 'detailCommentInfo';
+    actions.append(info);
+    article.append(actions);
+
+    /* ----- 댓글 ----- */
+    const section = document.createElement('section');
+    section.className = 'comments';
+    section.setAttribute('aria-label', '댓글');
+
+    const heading = document.createElement('h2');
+    heading.className = 'comments-title';
+    heading.append(document.createTextNode('댓글 '));
+    const total = span('comment-total', String(comments.length));
+    total.id = 'commentTotal';
+    heading.append(total);
+    section.append(heading);
+
+    const list = div('comment-list');
+    if (!comments.length) {
+      list.append(div('comment-empty', '아직 댓글이 없어요. 첫 댓글을 남겨보세요.'));
+    } else {
+      comments.forEach((c) => list.append(buildCommentNode(c)));
+    }
+    section.append(list);
+
+    if (state.session) section.append(buildCommentForm(draft));
+    else section.append(buildCommentLoginPrompt());
+
+    wrap.append(article, section);
+
+    $('deletePostBtn').hidden = !canDelete(post);
+
+    if (opts.keepScroll) window.scrollTo(0, prevScroll);
+    if (opts.focusComment) {
+      const ta = document.getElementById('commentBody');
+      if (ta) ta.focus({ preventScroll: true });
+    }
+  }
+
+  /* ===================== 댓글 등록 ===================== */
+  async function handleCommentSubmit(event) {
+    event.preventDefault();
+    if (state.commenting || !state.detail || !state.session) return;
+
+    const post = state.detail.post;
+    const form = event.currentTarget;
+    const bodyEl = form.querySelector('#commentBody');
+    const errEl = form.querySelector('#commentFormError');
+    const submitBtn = form.querySelector('.comment-submit');
+    const body = bodyEl.value.trim();
+
+    errEl.textContent = '';
+    bodyEl.classList.remove('invalid');
+    if (!body) {
+      errEl.textContent = '댓글 내용을 입력해 주세요.';
+      bodyEl.classList.add('invalid');
+      bodyEl.focus();
+      return;
+    }
+
+    state.commenting = true;
+    submitBtn.disabled = true;
+    submitBtn.textContent = '등록 중';
+    try {
+      const created = await api.createComment({
+        post_id: post.id,
+        body,
+        nickname: state.session.nickname,
+        author_id: state.session.userId
+      });
+      state.detail.comments.push(created);
+      post.commentCount = state.detail.comments.length;
+      syncPostInState(post);
+      state.commenting = false;
+      renderDetail({ keepScroll: true, focusComment: true });
+      syncPostDom(post);
+      toast('댓글을 등록했어요');
+      refreshPosts({ silent: true });
+    } catch (err) {
+      console.error('[사장님 톡] 댓글 등록 실패', err);
+      state.commenting = false;
+      submitBtn.disabled = false;
+      submitBtn.textContent = '등록';
+      errEl.textContent = '댓글을 등록하지 못했어요. 잠시 후 다시 시도해 주세요.';
+    }
+  }
+
+  /* ===================== 삭제 확인 / 삭제 ===================== */
+  function openConfirm(opts) {
+    $('confirmTitle').textContent = opts.title || '삭제할까요?';
+    $('confirmDesc').textContent = opts.desc || '삭제한 내용은 되돌릴 수 없어요.';
+    $('confirmOk').textContent = opts.okText || '삭제하기';
+    $('confirmOk').disabled = false;
+    state.confirmAction = opts.onOk || null;
+    openOverlay($('confirmOverlay'));
+    setTimeout(() => {
+      if (!$('confirmOverlay').hidden) $('confirmOk').focus({ preventScroll: true });
+    }, 140);
+  }
+
+  function closeConfirm() {
+    closeOverlay($('confirmOverlay'));
+    state.confirmAction = null;
+  }
+
+  async function runConfirmAction() {
+    const action = state.confirmAction;
+    if (typeof action !== 'function') return;
+    const btn = $('confirmOk');
+    btn.disabled = true;
+    try {
+      await action();
+    } catch (err) {
+      console.error('[사장님 톡] 삭제 실패', err);
+      toast('삭제하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+    } finally {
+      btn.disabled = false;
+      closeConfirm();
+    }
+  }
+
+  function requestDeletePost() {
+    const d = state.detail;
+    if (!d) return;
+    if (!state.session) {
+      requireLogin(() => requestDeletePost());
+      return;
+    }
+    if (!canDelete(d.post)) {
+      toast('작성자만 삭제할 수 있어요.', 'error');
+      return;
+    }
+    const postId = d.post.id;
+    openConfirm({
+      title: '글을 삭제할까요?',
+      desc: '이 글에 달린 댓글과 첨부 파일도 함께 삭제되며 되돌릴 수 없어요.',
+      okText: '글 삭제',
+      onOk: async () => {
+        const res = await api.deletePost(postId, state.session);
+        if (!res.ok) {
+          if (res.reason === 'forbidden') toast('작성자만 삭제할 수 있어요.', 'error');
+          else if (res.reason === 'not_found') toast('이미 삭제된 글이에요.', 'error');
+          else toast('삭제하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+          return;
+        }
+        state.posts = state.posts.filter((p) => p.id !== postId);
+        state.detail = null;
+        state.currentPostId = null;
+        renderFeed();
+        toast('글을 삭제했어요');
+        goBackToFeed();
+        refreshPosts({ silent: true });
+      }
+    });
+  }
+
+  function requestDeleteComment(comment) {
+    if (!state.session) {
+      requireLogin(() => requestDeleteComment(comment));
+      return;
+    }
+    if (!canDelete(comment)) {
+      toast('작성자만 삭제할 수 있어요.', 'error');
+      return;
+    }
+    openConfirm({
+      title: '댓글을 삭제할까요?',
+      desc: '삭제한 댓글은 되돌릴 수 없어요.',
+      okText: '댓글 삭제',
+      onOk: async () => {
+        const res = await api.deleteComment(comment.id, state.session);
+        if (!res.ok) {
+          if (res.reason === 'forbidden') toast('작성자만 삭제할 수 있어요.', 'error');
+          else if (res.reason === 'not_found') toast('이미 삭제된 댓글이에요.', 'error');
+          else toast('삭제하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+          return;
+        }
+        if (state.detail) {
+          state.detail.comments = state.detail.comments.filter((c) => c.id !== comment.id);
+          state.detail.post.commentCount = state.detail.comments.length;
+          syncPostInState(state.detail.post);
+          renderDetail({ keepScroll: true, keepDraft: true });
+          syncPostDom(state.detail.post);
+        }
+        toast('댓글을 삭제했어요');
+        refreshPosts({ silent: true });
+      }
+    });
+  }
+
+  /* ===================== 파일 선택 UI ===================== */
+  function renderSelectedFile(kind) {
+    const picked = kind === 'resource' ? state.resourceFile : state.composeFile;
+    const box = $(kind === 'resource' ? 'resourceFileSelected' : 'composeFileSelected');
+    box.textContent = '';
+    if (!picked) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+
+    if (String(picked.mime || '').startsWith('image/') || IMAGE_EXTS.has(picked.ext)) {
+      const img = document.createElement('img');
+      img.className = 'file-thumb';
+      img.src = picked.dataUrl;
+      img.alt = picked.name;
+      box.append(img);
+    } else {
+      box.append(extBadge(picked.ext));
+    }
+
+    const info = div('file-info');
+    info.append(
+      span('file-name', picked.name),
+      span('file-sub', `${(picked.ext || 'file').toUpperCase()} · ${formatBytes(picked.size)}`)
+    );
+
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'file-remove';
+    remove.setAttribute('aria-label', '첨부 파일 제거');
+    remove.innerHTML = ICONS.x; // 정적 상수
+    remove.addEventListener('click', () => {
+      if (kind === 'resource') {
+        state.resourceFile = null;
+        $('resourceFileInput').value = '';
+        $('resourceFileError').textContent = '';
+      } else {
+        state.composeFile = null;
+        $('composeFileInput').value = '';
+        $('postFileError').textContent = '';
+      }
+      renderSelectedFile(kind);
+    });
+
+    box.append(info, remove);
+  }
+
+  async function handleFilePicked(kind, fileList) {
+    const file = fileList && fileList[0];
+    if (!file) return;
+    const errId = kind === 'resource' ? 'resourceFileError' : 'postFileError';
+    $(errId).textContent = '';
+
+    const msg = validatePickedFile(file);
+    if (msg) {
+      $(errId).textContent = msg;
+      if (kind === 'resource') $('resourceFileInput').value = '';
+      else $('composeFileInput').value = '';
+      return;
+    }
+
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      const picked = {
+        file,
+        name: file.name,
+        size: file.size,
+        mime: file.type || guessMime(file.name),
+        ext: fileExt(file.name),
+        dataUrl
+      };
+      if (kind === 'resource') state.resourceFile = picked;
+      else state.composeFile = picked;
+      renderSelectedFile(kind);
+    } catch (err) {
+      $(errId).textContent = '파일을 읽지 못했어요. 다른 파일로 시도해 주세요.';
+    }
+  }
+
+  function pickedToApiFile(picked) {
+    if (!picked) return null;
+    return {
+      name: picked.name,
+      size: picked.size,
+      mime: picked.mime,
+      ext: picked.ext,
+      dataUrl: picked.dataUrl,
+      blob: picked.file
+    };
+  }
+
+  /* ===================== 카테고리 선택 UI ===================== */
+  function renderCategoryPicker(boxId, selected, onSelect) {
+    const box = $(boxId);
+    box.textContent = '';
+    WRITE_CATEGORIES.forEach((cat) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cat-option';
+      btn.setAttribute('role', 'radio');
+      btn.setAttribute('aria-checked', String(selected === cat));
+      btn.textContent = cat;
+      btn.addEventListener('click', () => onSelect(cat));
+      box.append(btn);
+    });
+  }
+
+  function renderComposeCategories() {
+    renderCategoryPicker('composeCategories', state.composeCategory, (cat) => {
+      state.composeCategory = cat;
+      $('postCategoryError').textContent = '';
+      renderComposeCategories();
+    });
+  }
+
+  function renderResourceCategories() {
+    renderCategoryPicker('resourceCategories', state.resourceCategory, (cat) => {
+      state.resourceCategory = cat;
+      $('resourceCategoryError').textContent = '';
+      renderResourceCategories();
+    });
+  }
+
+  /* ===================== 글쓰기 시트 ===================== */
+  function updateCounters() {
+    $('postTitleCount').textContent = `${$('postTitle').value.length}/80`;
+    $('postBodyCount').textContent = `${$('postBody').value.length}/5000`;
+  }
+
+  function clearComposeErrors() {
+    ['postTitle', 'postBody'].forEach((id) => {
+      const err = $(`${id}Error`);
+      if (err) err.textContent = '';
+      const input = $(id);
+      if (input) input.classList.remove('invalid');
+    });
+    $('postCategoryError').textContent = '';
+    $('postFileError').textContent = '';
+  }
+
+  function openCompose() {
+    if (!state.session) {
+      requireLogin(() => openCompose());
+      return;
+    }
+    clearComposeErrors();
+    $('postTitle').value = '';
+    $('postBody').value = '';
+    $('composeFileInput').value = '';
+    state.composeFile = null;
+    renderSelectedFile('compose');
+    state.composeCategory = (state.category !== '전체' && state.category !== '자료실') ? state.category : '자유';
+    renderComposeCategories();
+    updateCounters();
+    $('composeWriter').textContent = `${state.session.nickname}(${state.session.userId}) 님으로 작성돼요.`;
+    openOverlay($('composeOverlay'));
+    setTimeout(() => {
+      if (!$('composeOverlay').hidden) $('postTitle').focus({ preventScroll: true });
+    }, 150);
+  }
+
+  function closeCompose() {
+    closeOverlay($('composeOverlay'));
+  }
+
+  async function handleComposeSubmit(event) {
+    event.preventDefault();
+    if (state.composing) return;
+    if (!state.session) {
+      closeCompose();
+      requireLogin(() => openCompose());
+      return;
+    }
+
+    clearComposeErrors();
+    const category = state.composeCategory;
+    const title = $('postTitle').value.trim();
+    const body = $('postBody').value.trim();
+
+    let firstInvalid = null;
+    const fail = (inputId, errorId, message) => {
+      $(errorId).textContent = message;
+      if (inputId) {
+        $(inputId).classList.add('invalid');
+        if (!firstInvalid) firstInvalid = $(inputId);
+      }
+    };
+
+    if (!WRITE_CATEGORIES.includes(category)) fail(null, 'postCategoryError', '카테고리를 선택해 주세요.');
+    if (title.length < 2) fail('postTitle', 'postTitleError', '제목은 2자 이상 입력해 주세요.');
+    else if (title.length > 80) fail('postTitle', 'postTitleError', '제목은 80자까지 입력할 수 있어요.');
+    if (body.length < 2) fail('postBody', 'postBodyError', '본문을 입력해 주세요.');
+
+    if (firstInvalid) {
+      firstInvalid.focus();
+      return;
+    }
+
+    state.composing = true;
+    const btn = $('composeSubmit');
+    const prevLabel = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '등록 중…';
+
+    try {
+      const created = await api.createPost({
+        category,
+        title,
+        body,
+        nickname: state.session.nickname,
+        author_id: state.session.userId,
+        file: pickedToApiFile(state.composeFile)
+      });
+
+      state.posts = [created, ...state.posts.filter((p) => p.id !== created.id)];
+      state.category = '전체';
+      state.query = '';
+      $('searchInput').value = '';
+      $('searchClear').hidden = true;
+
+      $('postTitle').value = '';
+      $('postBody').value = '';
+      $('composeFileInput').value = '';
+      state.composeFile = null;
+      renderSelectedFile('compose');
+      updateCounters();
+
+      state.composing = false;
+      btn.disabled = false;
+      btn.textContent = prevLabel;
+      closeCompose();
+      renderChips();
+      renderFeed();
+      toast('글을 등록했어요');
+      requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'smooth' }));
+      refreshPosts({ silent: true });
+    } catch (err) {
+      console.error('[사장님 톡] 글 등록 실패', err);
+      state.composing = false;
+      btn.disabled = false;
+      btn.textContent = prevLabel;
+      if (err && err.code === 'QUOTA') {
+        toast('브라우저 저장 공간이 부족해요. 더 작은 파일로 다시 시도해 주세요.', 'error');
+      } else {
+        toast('글을 등록하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+      }
+    }
+  }
+
+  /* ===================== 자료실 전용 업로드 시트 ===================== */
+  function updateResourceCounters() {
+    $('resourceTitleCount').textContent = `${$('resourceTitleInput').value.length}/80`;
+    $('resourceDescCount').textContent = `${$('resourceDesc').value.length}/500`;
+  }
+
+  function clearResourceErrors() {
+    $('resourceTitleError').textContent = '';
+    $('resourceDescError').textContent = '';
+    $('resourceFileError').textContent = '';
+    $('resourceCategoryError').textContent = '';
+    $('resourceTitleInput').classList.remove('invalid');
+    $('resourceDesc').classList.remove('invalid');
+  }
+
+  function openResourceCompose() {
+    if (!state.session) {
+      requireLogin(() => openResourceCompose());
+      return;
+    }
+    clearResourceErrors();
+    $('resourceTitleInput').value = '';
+    $('resourceDesc').value = '';
+    $('resourceFileInput').value = '';
+    state.resourceFile = null;
+    renderSelectedFile('resource');
+    state.resourceCategory = (state.category !== '전체' && state.category !== '자료실') ? state.category : '자유';
+    renderResourceCategories();
+    updateResourceCounters();
+    $('resourceWriter').textContent = `${state.session.nickname}(${state.session.userId}) 님으로 올라가요.`;
+    openOverlay($('resourceOverlay'));
+  }
+
+  function closeResource() {
+    closeOverlay($('resourceOverlay'));
+  }
+
+  async function handleResourceSubmit(event) {
+    event.preventDefault();
+    if (state.resourcing) return;
+    if (!state.session) {
+      closeResource();
+      requireLogin(() => openResourceCompose());
+      return;
+    }
+
+    clearResourceErrors();
+    const title = $('resourceTitleInput').value.trim();
+    const desc = $('resourceDesc').value.trim();
+    const category = state.resourceCategory;
+
+    let firstInvalid = null;
+    const fail = (inputId, errorId, message) => {
+      $(errorId).textContent = message;
+      if (inputId) {
+        $(inputId).classList.add('invalid');
+        if (!firstInvalid) firstInvalid = $(inputId);
+      }
+    };
+
+    if (!state.resourceFile) fail(null, 'resourceFileError', '올릴 파일을 선택해 주세요.');
+    if (title.length < 2) fail('resourceTitleInput', 'resourceTitleError', '제목은 2자 이상 입력해 주세요.');
+    else if (title.length > 80) fail('resourceTitleInput', 'resourceTitleError', '제목은 80자까지 입력할 수 있어요.');
+    if (desc.length < 2) fail('resourceDesc', 'resourceDescError', '설명을 2자 이상 입력해 주세요.');
+    else if (desc.length > 500) fail('resourceDesc', 'resourceDescError', '설명은 500자까지 입력할 수 있어요.');
+    if (!WRITE_CATEGORIES.includes(category)) fail(null, 'resourceCategoryError', '카테고리를 선택해 주세요.');
+
+    if (firstInvalid) {
+      firstInvalid.focus();
+      return;
+    }
+
+    state.resourcing = true;
+    const btn = $('resourceSubmit');
+    const prevLabel = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '올리는 중…';
+
+    try {
+      const created = await api.createPost({
+        category,
+        title,
+        body: desc,
+        nickname: state.session.nickname,
+        author_id: state.session.userId,
+        file: pickedToApiFile(state.resourceFile)
+      });
+
+      state.posts = [created, ...state.posts.filter((p) => p.id !== created.id)];
+      state.category = '자료실';
+      state.query = '';
+      $('searchInput').value = '';
+      $('searchClear').hidden = true;
+
+      $('resourceTitleInput').value = '';
+      $('resourceDesc').value = '';
+      $('resourceFileInput').value = '';
+      state.resourceFile = null;
+      renderSelectedFile('resource');
+      updateResourceCounters();
+
+      state.resourcing = false;
+      btn.disabled = false;
+      btn.textContent = prevLabel;
+      closeResource();
+      renderChips();
+      renderFeed();
+      toast('자료를 올렸어요');
+      requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'smooth' }));
+      refreshPosts({ silent: true });
+    } catch (err) {
+      console.error('[사장님 톡] 자료 업로드 실패', err);
+      state.resourcing = false;
+      btn.disabled = false;
+      btn.textContent = prevLabel;
+      if (err && err.code === 'QUOTA') {
+        toast('브라우저 저장 공간이 부족해요. 더 작은 파일로 다시 시도해 주세요.', 'error');
+      } else {
+        toast('자료를 올리지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+      }
+    }
+  }
+
+  function primaryWriteAction() {
+    if (state.category === '자료실') openResourceCompose();
+    else openCompose();
+  }
+
+  /* ===================== 이벤트 연결 ===================== */
+  function wireEvents() {
+    /* 테마 */
+    $('themeToggle').addEventListener('click', toggleTheme);
+
+    /* 인증 */
+    $('authBtn').addEventListener('click', () => openAuth('login'));
+    $('userChip').addEventListener('click', openAccount);
+    $('authClose').addEventListener('click', closeAuth);
+    $('authTabLogin').addEventListener('click', () => setAuthMode('login'));
+    $('authTabSignup').addEventListener('click', () => setAuthMode('signup'));
+    $('goSignup').addEventListener('click', () => setAuthMode('signup'));
+    $('goLogin').addEventListener('click', () => setAuthMode('login'));
+    $('loginForm').addEventListener('submit', handleLoginSubmit);
+    $('signupForm').addEventListener('submit', handleSignupSubmit);
+    $('loginId').addEventListener('input', () => { $('loginError').textContent = ''; $('loginId').classList.remove('invalid'); });
+    $('loginPassword').addEventListener('input', () => { $('loginError').textContent = ''; $('loginPassword').classList.remove('invalid'); });
+    ['signupId', 'signupNickname', 'signupPassword', 'signupPasswordConfirm'].forEach((id) => {
+      $(id).addEventListener('input', () => { $(id).classList.remove('invalid'); });
+    });
+    $('accountClose').addEventListener('click', () => closeOverlay($('accountOverlay')));
+    $('accountLogout').addEventListener('click', logout);
+
+    /* 검색 */
+    let searchTimer = null;
+    $('searchInput').addEventListener('input', (event) => {
+      const value = event.target.value;
+      $('searchClear').hidden = !value;
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => {
+        state.query = value;
+        renderFeed({ animate: false });
+      }, 110);
+    });
+    $('searchClear').addEventListener('click', () => {
+      const input = $('searchInput');
+      input.value = '';
+      state.query = '';
+      $('searchClear').hidden = true;
+      renderFeed({ animate: false });
+      input.focus();
+    });
+
+    /* 글쓰기 / 자료실 진입 */
+    $('headerWriteBtn').addEventListener('click', primaryWriteAction);
+    $('fabWrite').addEventListener('click', primaryWriteAction);
+    $('emptyWriteBtn').addEventListener('click', primaryWriteAction);
+    $('resourceOpenBtn').addEventListener('click', openResourceCompose);
+
+    /* 글쓰기 시트 */
+    $('composeClose').addEventListener('click', closeCompose);
+    $('composeCancel').addEventListener('click', closeCompose);
+    $('composeForm').addEventListener('submit', handleComposeSubmit);
+    $('composeFileInput').addEventListener('change', (event) => handleFilePicked('compose', event.target.files));
+    $('postTitle').addEventListener('input', () => {
+      $('postTitle').classList.remove('invalid');
+      $('postTitleError').textContent = '';
+      updateCounters();
+    });
+    $('postBody').addEventListener('input', () => {
+      $('postBody').classList.remove('invalid');
+      $('postBodyError').textContent = '';
+      updateCounters();
+    });
+
+    /* 자료실 업로드 시트 */
+    $('resourceClose').addEventListener('click', closeResource);
+    $('resourceCancel').addEventListener('click', closeResource);
+    $('resourceForm').addEventListener('submit', handleResourceSubmit);
+    $('resourceFileInput').addEventListener('change', (event) => handleFilePicked('resource', event.target.files));
+    $('resourceTitleInput').addEventListener('input', () => {
+      $('resourceTitleInput').classList.remove('invalid');
+      $('resourceTitleError').textContent = '';
+      updateResourceCounters();
+    });
+    $('resourceDesc').addEventListener('input', () => {
+      $('resourceDesc').classList.remove('invalid');
+      $('resourceDescError').textContent = '';
+      updateResourceCounters();
+    });
+
+    /* 상세 화면 */
+    $('backBtn').addEventListener('click', goBackToFeed);
+    $('deletePostBtn').addEventListener('click', requestDeletePost);
+
+    /* 삭제 확인 */
+    $('confirmCancel').addEventListener('click', closeConfirm);
+    $('confirmOk').addEventListener('click', runConfirmAction);
+
+    /* 오버레이 바깥 클릭 */
+    [
+      ['composeOverlay', closeCompose],
+      ['resourceOverlay', closeResource],
+      ['authOverlay', closeAuth],
+      ['accountOverlay', () => closeOverlay($('accountOverlay'))],
+      ['confirmOverlay', closeConfirm]
+    ].forEach(([id, fn]) => {
+      $(id).addEventListener('click', (event) => {
+        if (event.target === $(id)) fn();
+      });
+    });
+
+    /* 브랜드 홈 / 해시 이동 / ESC */
+    $('brandHome').addEventListener('click', (event) => {
+      event.preventDefault();
+      if (!$('detailView').hidden) goBackToFeed();
+      else window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+
+    window.addEventListener('popstate', () => {
+      const id = parsePostHash();
+      if (id != null) openDetail(id);
+      else showFeedView();
+    });
+
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      if (!$('confirmOverlay').hidden) closeConfirm();
+      else if (!$('accountOverlay').hidden) closeOverlay($('accountOverlay'));
+      else if (!$('authOverlay').hidden) closeAuth();
+      else if (!$('resourceOverlay').hidden) closeResource();
+      else if (!$('composeOverlay').hidden) closeCompose();
+    });
+
+    /* 미리보기 초기화 */
+    $('resetPreviewBtn').addEventListener('click', () => {
+      if (!PREVIEW_MODE) return;
+      if (!window.confirm('예시 데이터를 처음 상태로 되돌릴까요? 지금까지 쓴 글·댓글·파일은 사라지고, 가입한 계정과 로그인 상태는 유지돼요.')) return;
+      try { previewDb.reset(); } catch (e) { toast('초기화하지 못했어요.', 'error'); return; }
+      state.category = '전체';
+      state.query = '';
+      $('searchInput').value = '';
+      $('searchClear').hidden = true;
+      renderChips();
+      refreshPosts().then(() => toast('예시 데이터를 초기화했어요'));
+    });
+  }
+
+  /* ===================== 초기화 ===================== */
+  async function init() {
+    state.session = loadStoredSession();
+    applyStoredTheme();
+    updateAuthUI();
+    setupModeUI();
+    renderChips();
+    renderComposeCategories();
+    renderResourceCategories();
+    updateCounters();
+    updateResourceCounters();
+    wireEvents();
+    state.loading = true;
+    renderFeed();
+
+    await refreshPosts();
+
+    const initialId = parsePostHash();
+    if (initialId != null) openDetail(initialId);
+  }
+
+  // 디버그/테스트용 핸들 (앱 동작에는 영향 없음, 민감 정보 없음)
+  window.__BOSS_TALK__ = {
+    mode: PREVIEW_MODE ? 'preview' : 'supabase',
+    errors: runtimeErrors,
+    sha256Hex,
+    sha256Fallback,
+    makePasswordHash,
+    getSession: () => state.session,
+    version: '2.0.0'
+  };
+
+  init().catch((err) => {
+    console.error('[사장님 톡] 초기화 실패', err);
+    runtimeErrors.push(String(err));
+    state.loading = false;
+    state.loadError = true;
+    renderFeed();
+  });
+})();
