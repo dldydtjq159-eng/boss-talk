@@ -18,8 +18,8 @@
      (Supabase 모드라면 schema.sql 의 accounts 관리자 행도 함께 갱신하세요.)
    ========================================================= */
 window.BOSS_TALK_CONFIG = {
-  SUPABASE_URL: '',        // 예: 'https://abcdefghijklmnop.supabase.co'
-  SUPABASE_ANON_KEY: '',   // 예: 'eyJhbGciOi...' 또는 'sb_publishable_...'
+  SUPABASE_URL: 'https://guawkpivpccpjdrcvwve.supabase.co',
+  SUPABASE_ANON_KEY: 'sb_publishable_2TaR6L-MER7uM8PUV6A31g_WnwSMSmK',
   DEMO_MODE_WHEN_EMPTY: true,
 
   // 관리자 계정 (아이디는 공개 가능, 비밀번호는 랜덤 솔트 + SHA-256 해시만 저장)

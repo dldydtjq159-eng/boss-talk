@@ -148,6 +148,7 @@
     if (!s || !s.userId) return false;
     if (isOwnerId(s.userId)) return true;
     if (s.role === 'admin') return true;
+    if (!PREVIEW_MODE) return false; // Supabase 모드에서는 서버 DB accounts.role 기준
     return readAdminGrants().includes(normalizeUserId(s.userId));
   }
 
@@ -823,10 +824,20 @@
         ok: true,
         session: { userId: input.userId, nickname: input.nickname, role: 'member', token }
       };
+    },
+
+    /* ----- 관리자 대시보드(미리보기 모드에서는 서버 DB 없음) ----- */
+    async getDashboardSnapshot() {
+      return null;
     }
   };
 
   /* ===================== 저장소 어댑터: Supabase REST + Storage ===================== */
+  function isSchemaMissingError(err) {
+    const msg = String((err && err.message) || err || '');
+    return /PGRST202|PGRST205|Could not find the (table|function)|schema cache/i.test(msg);
+  }
+
   async function sbRequest(path, options) {
     const opts = options || {};
     const headers = Object.assign({
@@ -1144,6 +1155,37 @@
         }
       });
       return normalizeRpcSession(data);
+    },
+
+    /* ----- 관리자 전용 RPC (토큰 검증은 항상 서버 DB) ----- */
+    async getDashboardSnapshot(token) {
+      if (!token) return null;
+      const data = await sbRequest('/rest/v1/rpc/get_dashboard_snapshot', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: { p_token: token }
+      });
+      return (data && typeof data === 'object' && !Array.isArray(data)) ? data : null;
+    },
+
+    async listAccountsAsAdmin(token) {
+      if (!token) return null;
+      const data = await sbRequest('/rest/v1/rpc/list_accounts_as_admin', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: { p_token: token }
+      });
+      return Array.isArray(data) ? data : null;
+    },
+
+    async setAccountRoleAsAdmin(token, targetUserId, role) {
+      if (!token) return { ok: false, reason: 'forbidden' };
+      const data = await sbRequest('/rest/v1/rpc/set_account_role_as_admin', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: { p_token: token, p_target_user_id: targetUserId, p_role: role }
+      });
+      return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
     }
   };
 
@@ -1158,6 +1200,13 @@
     query: '',
     loading: true,
     loadError: false,
+    dbNotReady: false,
+    dashboardData: null,
+    dashboardStatus: 'idle',
+    dashboardToken: null,
+    roleAccounts: null,
+    roleLoading: false,
+    roleError: '',
     feedScrollY: 0,
     currentPostId: null,
     detail: null,
@@ -1183,7 +1232,9 @@
       if (!s || !s.userId) return null;
       const userId = normalizeUserId(s.userId);
       if (userId === ADMIN_ID) {
-        return { userId: ADMIN_ID, nickname: ADMIN_NICKNAME, role: 'admin', token: s.token || 'local-admin' };
+        const rawToken = s.token || null;
+        const token = PREVIEW_MODE ? 'local-admin' : (rawToken && rawToken !== 'local-admin' ? rawToken : null);
+        return { userId: ADMIN_ID, nickname: ADMIN_NICKNAME, role: 'admin', token };
       }
       if (PREVIEW_MODE) {
         const acc = previewAccounts.read().find((a) => a.userId === userId);
@@ -1194,7 +1245,7 @@
       return {
         userId,
         nickname: s.nickname || userId,
-        role: (s.role === 'admin' || readAdminGrants().includes(userId)) ? 'admin' : 'member',
+        role: s.role === 'admin' ? 'admin' : 'member',
         token: s.token || null
       };
     } catch (e) {
@@ -1241,6 +1292,7 @@
     }
     if (!admin && $('roleOverlay') && !$('roleOverlay').hidden) closeOverlay($('roleOverlay'));
     updateDashAccess();
+    loadDashboardData();
     if (!$('detailView').hidden && state.detail) {
       renderDetail({ keepScroll: true, keepDraft: true });
     }
@@ -1487,7 +1539,10 @@
     openOverlay($('accountOverlay'));
   }
 
-  /* ===================== 관리자 권한 관리 ===================== */
+  /* ===================== 관리자 권한 관리 =====================
+     · 미리보기 모드: localStorage 'bossTalk.adminGrants.v1'
+     · Supabase 모드: 서버 RPC list_accounts_as_admin / set_account_role_as_admin
+       (accounts.role 을 실시간으로 갱신) */
   function getRegisteredMembers() {
     return PREVIEW_MODE ? previewAccounts.read() : [];
   }
@@ -1512,46 +1567,112 @@
     return rows;
   }
 
+  function collectRoleRowsFromAccounts(accounts) {
+    const rows = [];
+    const seen = new Set();
+    (Array.isArray(accounts) ? accounts : []).forEach((acc) => {
+      const id = normalizeUserId(acc && acc.user_id);
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      if (isOwnerId(id)) {
+        rows.push({ userId: ADMIN_ID, nickname: acc.nickname || ADMIN_NICKNAME, level: 'owner', registered: true });
+      } else {
+        const admin = String(acc.role || 'member') === 'admin';
+        rows.push({ userId: id, nickname: acc.nickname || id, level: admin ? 'admin' : 'member', registered: true });
+      }
+    });
+    if (!seen.has(ADMIN_ID)) {
+      rows.unshift({ userId: ADMIN_ID, nickname: ADMIN_NICKNAME, level: 'owner', registered: true });
+    }
+    return rows;
+  }
+
+  function buildRoleRow(row) {
+    const li = document.createElement('li');
+    li.className = 'role-row';
+
+    const info = div('role-row-info');
+    const nameRow = div('role-row-name');
+    nameRow.append(span('role-row-nick', row.nickname));
+    const badge = span(
+      'role-badge' + (row.level === 'owner' ? ' admin owner' : row.level === 'admin' ? ' admin' : ''),
+      row.level === 'owner' ? '최고 관리자' : row.level === 'admin' ? '관리자' : '일반 회원'
+    );
+    nameRow.append(badge);
+    if (!row.registered) nameRow.append(span('role-badge pre', '사전 지정'));
+    info.append(nameRow, span('role-row-id', `@${row.userId}${row.registered ? '' : ' · 아직 가입 전'}`));
+
+    const actionBox = div('role-row-action');
+    if (row.level === 'owner') {
+      actionBox.append(span('role-self-note', '본인 권한은 회수 불가'));
+    } else {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-sm ' + (row.level === 'admin' ? 'btn-role-revoke' : 'btn-role-grant');
+      btn.textContent = row.level === 'admin' ? '권한 회수' : '관리자 부여';
+      btn.dataset.roleAction = row.level === 'admin' ? 'revoke' : 'grant';
+      btn.dataset.userId = row.userId;
+      actionBox.append(btn);
+    }
+    li.append(info, actionBox);
+    return li;
+  }
+
   function renderRoleList() {
     const list = $('roleList');
     if (!list) return;
     list.textContent = '';
-    collectRoleRows().forEach((row) => {
+
+    if (PREVIEW_MODE) {
+      collectRoleRows().forEach((row) => list.append(buildRoleRow(row)));
+      return;
+    }
+
+    const addRoleMessage = (text, addClass) => {
       const li = document.createElement('li');
-      li.className = 'role-row';
+      li.className = 'role-empty' + (addClass ? ' ' + addClass : '');
+      li.textContent = text;
+      list.append(li);
+    };
 
-      const info = div('role-row-info');
-      const nameRow = div('role-row-name');
-      nameRow.append(span('role-row-nick', row.nickname));
-      const badge = span(
-        'role-badge' + (row.level === 'owner' ? ' admin owner' : row.level === 'admin' ? ' admin' : ''),
-        row.level === 'owner' ? '최고 관리자' : row.level === 'admin' ? '관리자' : '일반 회원'
-      );
-      nameRow.append(badge);
-      if (!row.registered) nameRow.append(span('role-badge pre', '사전 지정'));
-      info.append(nameRow, span('role-row-id', `@${row.userId}${row.registered ? '' : ' · 아직 가입 전'}`));
+    if (Array.isArray(state.roleAccounts)) {
+      collectRoleRowsFromAccounts(state.roleAccounts).forEach((row) => list.append(buildRoleRow(row)));
+      if (state.roleError) addRoleMessage(state.roleError);
+    } else if (state.roleLoading) {
+      addRoleMessage('계정 목록을 불러오는 중…');
+    } else if (state.roleError) {
+      addRoleMessage(state.roleError);
+    } else {
+      addRoleMessage('계정 목록이 아직 없어요.');
+    }
+  }
 
-      const actionBox = div('role-row-action');
-      if (row.level === 'owner') {
-        actionBox.append(span('role-self-note', '본인 권한은 회수 불가'));
+  async function loadAccountsFromServer() {
+    if (PREVIEW_MODE) return;
+    const s = state.session;
+    if (!s || !s.token || !isAdminUser()) return;
+    state.roleLoading = true;
+    state.roleError = '';
+    renderRoleList();
+    try {
+      const accounts = await api.listAccountsAsAdmin(s.token);
+      if (!state.session || state.session.token !== s.token) return;
+      if (Array.isArray(accounts)) {
+        state.roleAccounts = accounts;
       } else {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'btn btn-sm ' + (row.level === 'admin' ? 'btn-role-revoke' : 'btn-role-grant');
-        btn.textContent = row.level === 'admin' ? '권한 회수' : '관리자 부여';
-        btn.dataset.roleAction = row.level === 'admin' ? 'revoke' : 'grant';
-        btn.dataset.userId = row.userId;
-        actionBox.append(btn);
+        state.roleAccounts = null;
+        state.roleError = '관리자 권한을 확인하지 못했어요. 다시 로그인해 주세요.';
       }
-      li.append(info, actionBox);
-      list.append(li);
-    });
-
-    if (!PREVIEW_MODE) {
-      const li = document.createElement('li');
-      li.className = 'role-empty';
-      li.textContent = 'DB 모드에서는 이 브라우저에서 지정한 아이디만 표시돼요. 다른 계정 권한은 accounts.role 값을 admin/member로 바꿔 주세요.';
-      list.append(li);
+    } catch (err) {
+      if (isSchemaMissingError(err)) {
+        state.roleError = '서버 DB 초기화가 아직 완료되지 않았어요. Supabase SQL Editor에서 schema.sql을 실행해 주세요.';
+      } else {
+        console.warn('[사장님 톡] 계정 목록을 불러오지 못했어요', err);
+        state.roleError = '계정 목록을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.';
+      }
+    } finally {
+      state.roleLoading = false;
+      renderRoleList();
     }
   }
 
@@ -1564,9 +1685,43 @@
     try { previewAccounts.write(list); } catch (e) { /* 무시 */ }
   }
 
-  function grantAdminRole(userId) {
+  function roleFailureMessage(reason) {
+    if (reason === 'owner_locked') return '최고 관리자의 권한은 바꿀 수 없어요.';
+    if (reason === 'not_found') return '아직 가입하지 않은 아이디예요. 가입 후 권한을 부여할 수 있어요.';
+    if (reason === 'forbidden') return '관리자 권한이 있는 계정만 변경할 수 있어요.';
+    if (reason === 'invalid_role') return '알 수 없는 권한이에요.';
+    if (reason === 'db_setup') return '서버 DB 초기화가 아직 완료되지 않았어요. Supabase SQL Editor에서 schema.sql을 실행해 주세요.';
+    return '권한을 변경하지 못했어요. 잠시 후 다시 시도해 주세요.';
+  }
+
+  async function setRoleAction(userId, role) {
+    const s = state.session;
+    if (!s || !s.token) return { ok: false, reason: 'forbidden' };
+    try {
+      const res = await api.setAccountRoleAsAdmin(s.token, userId, role);
+      if (res && res.ok) {
+        if (state.session && normalizeUserId(state.session.userId) === normalizeUserId(userId)) {
+          setSession(Object.assign({}, state.session, { role }));
+        }
+        await loadAccountsFromServer();
+        updateDashAccess();
+        return { ok: true };
+      }
+      return { ok: false, reason: (res && res.reason) || 'unknown' };
+    } catch (err) {
+      console.warn('[사장님 톡] 관리자 권한을 변경하지 못했어요', err);
+      return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+    }
+  }
+
+  async function grantAdminRole(userId) {
     const id = normalizeUserId(userId);
-    if (!id || isOwnerId(id)) return false;
+    if (!id || isOwnerId(id)) return { ok: false, reason: 'owner_locked' };
+    if (!PREVIEW_MODE) {
+      const res = await setRoleAction(id, 'admin');
+      if (res.ok) toast(`${id} 계정에 관리자 권한을 줬어요`);
+      return res;
+    }
     const grants = readAdminGrants();
     if (!grants.includes(id)) writeAdminGrants(grants.concat(id));
     applyRoleToPreviewAccount(id, 'admin');
@@ -1576,14 +1731,19 @@
     renderRoleList();
     updateDashAccess();
     toast(`${id} 계정에 관리자 권한을 줬어요`);
-    return true;
+    return { ok: true };
   }
 
-  function revokeAdminRole(userId) {
+  async function revokeAdminRole(userId) {
     const id = normalizeUserId(userId);
     if (isOwnerId(id)) {
       toast('최고 관리자의 권한은 회수할 수 없어요', 'error');
-      return false;
+      return { ok: false, reason: 'owner_locked' };
+    }
+    if (!PREVIEW_MODE) {
+      const res = await setRoleAction(id, 'member');
+      if (res.ok) toast(`${id} 계정의 관리자 권한을 회수했어요`);
+      return res;
     }
     writeAdminGrants(readAdminGrants().filter((x) => x !== id));
     applyRoleToPreviewAccount(id, 'member');
@@ -1593,7 +1753,7 @@
     renderRoleList();
     updateDashAccess();
     toast(`${id} 계정의 관리자 권한을 회수했어요`);
-    return true;
+    return { ok: true };
   }
 
   function openRoleModal() {
@@ -1605,9 +1765,10 @@
     $('roleAddInput').classList.remove('invalid');
     renderRoleList();
     openOverlay($('roleOverlay'));
+    if (!PREVIEW_MODE) loadAccountsFromServer();
   }
 
-  function handleRoleAddSubmit(event) {
+  async function handleRoleAddSubmit(event) {
     event.preventDefault();
     const input = $('roleAddInput');
     const err = $('roleAddError');
@@ -1618,14 +1779,27 @@
       err.textContent = msg;
       input.classList.add('invalid');
       input.focus();
+      return undefined;
     };
     if (!id) return invalid('아이디를 입력해 주세요.');
     if (!/^[a-z0-9_]{4,20}$/.test(id)) return invalid('아이디는 영문 소문자·숫자·밑줄(_) 4~20자예요.');
     if (isOwnerId(id)) return invalid('최고 관리자 아이디는 이미 관리자예요.');
-    if (readAdminGrants().includes(id)) return invalid('이미 관리자로 지정된 아이디예요.');
-    grantAdminRole(id);
-    input.value = '';
-    return undefined;
+    const alreadyAdmin = PREVIEW_MODE
+      ? readAdminGrants().includes(id)
+      : (Array.isArray(state.roleAccounts) && state.roleAccounts.some((a) => normalizeUserId(a.user_id) === id && String(a.role) === 'admin'));
+    if (alreadyAdmin) return invalid('이미 관리자로 지정된 아이디예요.');
+
+    const btn = $('roleAddBtn');
+    const prev = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '처리 중…'; }
+    try {
+      const res = await grantAdminRole(id);
+      if (!res.ok) return invalid(roleFailureMessage(res.reason));
+      input.value = '';
+      return undefined;
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = prev; }
+    }
   }
 
   function logout() {
@@ -1715,6 +1889,7 @@
     if (PREVIEW_MODE) {
       modeBar.hidden = false;
       badge.hidden = false;
+      badge.classList.remove('ok');
       if (CFG.DEMO_MODE_WHEN_EMPTY === false) {
         badge.classList.add('error');
         $('modeBadgeText').textContent = 'DB 연결 필요 · config.js에 Supabase 키를 넣어주세요';
@@ -1724,8 +1899,11 @@
       previewNote.hidden = false;
       resetBtn.hidden = false;
     } else {
-      modeBar.hidden = true;
-      badge.hidden = true;
+      modeBar.hidden = false;
+      badge.hidden = false;
+      badge.classList.remove('error');
+      badge.classList.add('ok');
+      $('modeBadgeText').textContent = 'Supabase 연결됨';
       previewNote.hidden = true;
       resetBtn.hidden = true;
     }
@@ -1896,7 +2074,9 @@
     const listBox = $('feedList');
     const empty = $('feedEmpty');
     const countEl = $('feedCount');
+    const emptyWriteBtn = $('emptyWriteBtn');
     listBox.textContent = '';
+    if (emptyWriteBtn) emptyWriteBtn.hidden = false;
 
     if (state.loading) {
       countEl.textContent = '불러오는 중…';
@@ -1909,6 +2089,15 @@
       countEl.textContent = '';
       empty.hidden = true;
       listBox.append(buildFeedError());
+      return;
+    }
+
+    if (state.dbNotReady) {
+      countEl.textContent = '';
+      empty.hidden = false;
+      $('emptyTitle').textContent = '서버 DB 초기화가 아직 완료되지 않았어요';
+      $('emptyDesc').textContent = 'Supabase SQL Editor에서 schema.sql을 실행해 주세요.';
+      if (emptyWriteBtn) emptyWriteBtn.hidden = true;
       return;
     }
 
@@ -1982,6 +2171,99 @@
     });
   }
 
+  /* ===================== 관리자 대시보드 데이터 (Supabase RPC) =====================
+     · 공개 저장소에는 매출 데이터가 존재하지 않습니다.
+     · 관리자 로그인 토큰으로 get_dashboard_snapshot RPC를 호출해 받은 payload만
+       메모리(state.dashboardData + BOSS_DASHBOARD DATA)에 올리고 렌더합니다.
+     · 로그아웃 / 일반 회원 / 권한 회수 시 즉시 메모리와 화면을 비웁니다. */
+  let dashRequestSeq = 0;
+
+  function clearDashboardMemory() {
+    state.dashboardData = null;
+    state.dashboardStatus = 'idle';
+    state.dashboardToken = null;
+    if (window.BOSS_DASHBOARD) window.BOSS_DASHBOARD.clearData();
+  }
+
+  async function loadDashboardData(force) {
+    const s = state.session;
+    const admin = isAdminUser();
+    const token = admin && s ? s.token : null;
+
+    if (!admin || !token || PREVIEW_MODE) {
+      dashRequestSeq++;
+      clearDashboardMemory();
+      return;
+    }
+
+    if (!force && state.dashboardToken === token &&
+        (state.dashboardStatus === 'ready' || state.dashboardStatus === 'loading')) {
+      return;
+    }
+
+    const seq = ++dashRequestSeq;
+    state.dashboardToken = token;
+    state.dashboardStatus = 'loading';
+    if (window.BOSS_DASHBOARD && !window.BOSS_DASHBOARD.hasData()) {
+      window.BOSS_DASHBOARD.clearData();
+    }
+
+    try {
+      const data = await api.getDashboardSnapshot(token);
+      if (seq !== dashRequestSeq) return;
+
+      if (data && data.baemin && data.coupang) {
+        state.dashboardData = data;
+        state.dashboardStatus = 'ready';
+        if (window.BOSS_DASHBOARD) window.BOSS_DASHBOARD.setData(data);
+        return;
+      }
+
+      // null 반환: 스냅샷 시드 전(초기화 전) 또는 관리자 권한이 아닌 토큰
+      state.dashboardData = null;
+      state.dashboardStatus = 'empty';
+      if (window.BOSS_DASHBOARD) window.BOSS_DASHBOARD.clearData();
+
+      if (!isOwnerId(s.userId)) {
+        try {
+          const accounts = await api.listAccountsAsAdmin(token);
+          if (seq !== dashRequestSeq) return;
+          if (!accounts && state.session && state.session.token === token) {
+            setSession(Object.assign({}, state.session, { role: 'member' }));
+            toast('관리자 권한이 회수되어 대시보드가 잠겼어요', 'error');
+          }
+        } catch (e) { /* DB 미초기화 등은 위 안내 문구로 충분 */ }
+      }
+    } catch (err) {
+      if (seq !== dashRequestSeq) return;
+      state.dashboardData = null;
+      if (isSchemaMissingError(err)) {
+        state.dashboardStatus = 'empty';
+        if (window.BOSS_DASHBOARD) window.BOSS_DASHBOARD.clearData();
+        return;
+      }
+      console.warn('[사장님 톡] 대시보드 데이터를 불러오지 못했어요', err);
+      state.dashboardStatus = 'error';
+      if (window.BOSS_DASHBOARD) {
+        window.BOSS_DASHBOARD.showNotice('대시보드 데이터를 불러오지 못했어요. 잠시 후 새로고침해 주세요.');
+      }
+    }
+  }
+
+  async function refreshSessionRoleFromServer() {
+    if (PREVIEW_MODE) return;
+    const s = state.session;
+    if (!s || !s.token || isOwnerId(s.userId)) return;
+    try {
+      const accounts = await api.listAccountsAsAdmin(s.token);
+      if (!state.session || state.session.token !== s.token) return;
+      const role = Array.isArray(accounts) ? 'admin' : 'member';
+      if (state.session.role !== role) {
+        setSession(Object.assign({}, state.session, { role }));
+      }
+    } catch (e) { /* DB 초기화 전이면 loadDashboardData 안내로 처리 */ }
+  }
+
   function renderChips() {
     const box = $('categoryChips');
     box.textContent = '';
@@ -2016,8 +2298,17 @@
       state.posts = posts;
       state.loading = false;
       state.loadError = false;
+      state.dbNotReady = false;
       renderFeed({ animate: !silent });
     } catch (err) {
+      if (isSchemaMissingError(err)) {
+        state.posts = [];
+        state.loading = false;
+        state.loadError = false;
+        state.dbNotReady = true;
+        renderFeed();
+        return;
+      }
       console.error('[사장님 톡] 글 목록을 불러오지 못했어요', err);
       if (!silent) {
         state.loading = false;
@@ -3334,12 +3625,22 @@
       $('roleAddError').textContent = '';
       $('roleAddInput').classList.remove('invalid');
     });
-    $('roleList').addEventListener('click', (event) => {
+    $('roleList').addEventListener('click', async (event) => {
       const btn = event.target.closest('button[data-role-action]');
-      if (!btn) return;
+      if (!btn || btn.disabled) return;
       const userId = btn.dataset.userId;
-      if (btn.dataset.roleAction === 'grant') grantAdminRole(userId);
-      else if (btn.dataset.roleAction === 'revoke') revokeAdminRole(userId);
+      btn.disabled = true;
+      try {
+        if (btn.dataset.roleAction === 'grant') {
+          const res = await grantAdminRole(userId);
+          if (!res.ok) toast(roleFailureMessage(res.reason), 'error');
+        } else if (btn.dataset.roleAction === 'revoke') {
+          const res = await revokeAdminRole(userId);
+          if (!res.ok) toast(roleFailureMessage(res.reason), 'error');
+        }
+      } finally {
+        btn.disabled = false;
+      }
     });
     $('baeminLockLogin').addEventListener('click', () => openAuth('login'));
     $('coupangLockLogin').addEventListener('click', () => openAuth('login'));
@@ -3477,6 +3778,11 @@
     state.loading = true;
     renderFeed();
 
+    // Supabase 모드: 저장된 세션이 일반 회원이면 서버 기준으로 관리자 승격 여부 확인
+    if (state.session && state.session.role !== 'admin') {
+      refreshSessionRoleFromServer();
+    }
+
     await refreshPosts();
 
     const initialId = parsePostHash();
@@ -3491,7 +3797,10 @@
     sha256Fallback,
     makePasswordHash,
     getSession: () => state.session,
-    version: '2.1.0'
+    dashboardStatus: () => state.dashboardStatus,
+    hasDashboardData: () => Boolean(state.dashboardData),
+    reloadDashboard: () => loadDashboardData(true),
+    version: '2.2.0'
   };
 
   init().catch((err) => {

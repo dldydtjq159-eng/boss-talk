@@ -2,7 +2,12 @@
    김경영 요리연구소 · 사장님 톡 — dashboard.js
    배민·쿠팡 탭 인라인 대시보드 렌더러
 
-   · 데이터: dashboard-data.js (window.BOSS_TALK_DASHBOARD)
+   · 데이터는 공개 저장소에 두지 않습니다.
+     app.js 가 관리자 로그인 토큰으로 Supabase RPC
+     (get_dashboard_snapshot)를 호출해 받은 payload만
+     BOSS_DASHBOARD.setData(data) 로 넘겨받아 메모리에서 렌더합니다.
+   · 로그아웃 / 일반 회원 / 권한 회수 시 clearData() 로
+     메모리(DATA)와 화면을 즉시 비웁니다.
    · 표시 여부(관리자 전용 잠금)는 app.js의 updateDashAccess()가
      #baeminDashCard / #coupangDashCard 의 hidden 속성을 제어합니다.
    · 모든 숫자·문자열은 textContent로만 화면에 표시합니다.
@@ -10,8 +15,13 @@
 (() => {
   'use strict';
 
-  const DATA = window.BOSS_TALK_DASHBOARD;
-  if (!DATA) return;
+  const PLATFORMS = [
+    { key: 'baemin', rootId: 'baeminDashCard' },
+    { key: 'coupang', rootId: 'coupangDashCard' }
+  ];
+  const SETUP_NOTICE = '서버 DB 초기화가 아직 완료되지 않았어요. Supabase SQL Editor에서 schema.sql을 실행해 주세요.';
+
+  let DATA = null;
 
   const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
 
@@ -283,6 +293,7 @@
 
   /* ===================== 카드 전체 렌더 ===================== */
   function render(platform) {
+    if (!DATA) return;
     const d = DATA[platform];
     if (!d) return;
     const root = document.getElementById(platform === 'baemin' ? 'baeminDashCard' : 'coupangDashCard');
@@ -313,8 +324,48 @@
     }
   }
 
-  render('baemin');
-  render('coupang');
+  /* ===================== 안내 문구 (데이터 없음 / 초기화 전) ===================== */
+  function renderNotice(root, message) {
+    root.textContent = '';
+    const box = el('div', 'dash-notice');
+    box.setAttribute('role', 'status');
+    box.append(el('span', 'dash-notice-icon', '🔒'), el('p', 'dash-notice-text', message));
+    root.append(box);
+  }
 
-  window.__BOSS_TALK_DASH__ = { version: '1.0.0', rendered: ['baemin', 'coupang'] };
+  function showNotice(message) {
+    const text = message || SETUP_NOTICE;
+    PLATFORMS.forEach(({ rootId }) => {
+      const root = document.getElementById(rootId);
+      if (root) renderNotice(root, text);
+    });
+  }
+
+  function clearData() {
+    DATA = null;
+    showNotice(SETUP_NOTICE);
+  }
+
+  function setData(data) {
+    if (!data || typeof data !== 'object' || !data.baemin || !data.coupang) {
+      clearData();
+      return false;
+    }
+    DATA = data;
+    PLATFORMS.forEach(({ key }) => render(key));
+    return true;
+  }
+
+  window.BOSS_DASHBOARD = {
+    version: '2.0.0',
+    setupNotice: SETUP_NOTICE,
+    setData,
+    clearData,
+    showNotice,
+    hasData: () => Boolean(DATA)
+  };
+  window.__BOSS_TALK_DASH__ = { version: '2.0.0', hasData: () => Boolean(DATA) };
+
+  /* 시작 상태: 데이터 로드 전 — 초기화 안내 문구 */
+  clearData();
 })();

@@ -5,14 +5,22 @@
 --         이 파일 전체를 붙여넣고 [Run] 한 번 누르면 끝!
 --
 -- 구성
---   1) 테이블: posts / comments / post_likes / files / accounts
+--   1) 테이블: posts / comments / post_likes / files / accounts / dashboard_snapshots
 --   2) 인덱스
 --   3) 권한 (비밀번호 해시·토큰 컬럼은 익명에게 노출하지 않음)
 --   4) RLS 정책 (읽기·작성 허용, 삭제는 토큰 확인 RPC로만)
---   5) RPC: 회원가입/로그인/삭제 (SECURITY DEFINER)
+--   5) RPC: 회원가입/로그인/삭제 + 관리자 대시보드·권한 관리 (SECURITY DEFINER)
 --   6) 관리자 계정 시드 (랜덤 솔트 + SHA-256 해시만 저장, 평문 없음)
 --   7) Storage 버킷 'boss-talk-files' 안내 + 정책
 --   8) 예시 글 정리 (author_id = 'seed' 예시 글 삭제)
+--
+-- ▶ 대시보드 스냅샷(public.dashboard_snapshots)
+--    · 배민·쿠팡 정산/일일 판매금액 데이터는 이 테이블에만 저장하며
+--      anon·authenticated 는 직접 SELECT/INSERT 할 수 없습니다(정책 없음).
+--      오직 관리자 토큰을 검증하는 SECURITY DEFINER RPC
+--      get_dashboard_snapshot(p_token) 로만 내려받습니다.
+--    · 초기 스냅샷 데이터(실제 매출 숫자)는 공개 저장소에 넣지 않으며,
+--      관리자 전용 별도 SQL(로컬 전달 파일)로 한 번만 적재합니다.
 --
 -- ▶ Storage 버킷: Dashboard → Storage → New bucket 에서
 --    이름 'boss-talk-files', Public bucket 체크 후 Create 해 주세요.
@@ -93,6 +101,17 @@ create table if not exists public.accounts (
   token text not null unique,
   created_at timestamptz not null default now()
 );
+
+-- 관리자 전용 대시보드 스냅샷 (배민·쿠팡 정산/일일 판매금액 payload)
+-- · 직접 SELECT/INSERT/UPDATE/DELETE 정책 없음 (RLS 켜고 정책 0개)
+-- · 오직 SECURITY DEFINER RPC get_dashboard_snapshot(p_token) 로만 조회
+create table if not exists public.dashboard_snapshots (
+  id text primary key,
+  payload jsonb not null,
+  updated_at timestamptz not null default now()
+);
+revoke all on public.dashboard_snapshots from anon, authenticated;
+alter table public.dashboard_snapshots enable row level security;
 
 -- ---------------------------------------------------------
 -- 2) 인덱스
@@ -373,17 +392,135 @@ begin
 end;
 $$;
 
+-- 5-6) 관리자 대시보드 스냅샷 조회: 관리자(role = 'admin') 토큰일 때만 payload 반환
+create or replace function public.get_dashboard_snapshot(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_role text;
+  v_payload jsonb;
+begin
+  select role into v_role
+  from public.accounts
+  where token = coalesce(p_token, '')
+  limit 1;
+
+  if v_role is null or v_role <> 'admin' then
+    return null;
+  end if;
+
+  select payload into v_payload
+  from public.dashboard_snapshots
+  where id = 'latest'
+  limit 1;
+
+  return v_payload;
+end;
+$$;
+
+-- 5-7) 관리자 계정 목록: 관리자 토큰일 때만 반환 (salt / password_hash / token 절대 미포함)
+create or replace function public.list_accounts_as_admin(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_role text;
+  v_list jsonb;
+begin
+  select role into v_role
+  from public.accounts
+  where token = coalesce(p_token, '')
+  limit 1;
+
+  if v_role is null or v_role <> 'admin' then
+    return null;
+  end if;
+
+  select jsonb_agg(
+    jsonb_build_object(
+      'user_id', user_id,
+      'nickname', nickname,
+      'role', role,
+      'created_at', created_at
+    )
+    order by case when user_id = 'dldydtjq159' then 0 else 1 end, created_at asc
+  )
+  into v_list
+  from public.accounts;
+
+  return coalesce(v_list, '[]'::jsonb);
+end;
+$$;
+
+-- 5-8) 관리자 권한 부여/회수: 관리자 토큰일 때만, 최고 관리자(dldydtjq159)는 변경 불가
+create or replace function public.set_account_role_as_admin(
+  p_token text,
+  p_target_user_id text,
+  p_role text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_role text;
+  v_target text := lower(btrim(coalesce(p_target_user_id, '')));
+  v_new_role text := lower(btrim(coalesce(p_role, '')));
+  v_updated int := 0;
+begin
+  select role into v_role
+  from public.accounts
+  where token = coalesce(p_token, '')
+  limit 1;
+
+  if v_role is null or v_role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  if v_target = 'dldydtjq159' then
+    return jsonb_build_object('ok', false, 'reason', 'owner_locked');
+  end if;
+
+  if v_new_role is null or v_new_role not in ('admin', 'member') then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_role');
+  end if;
+
+  update public.accounts
+  set role = v_new_role
+  where user_id = v_target;
+
+  get diagnostics v_updated = row_count;
+  if v_updated = 0 then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  return jsonb_build_object('ok', true, 'user_id', v_target, 'role', v_new_role);
+end;
+$$;
+
 revoke all on function public.register_account(text, text, text, text) from public;
 revoke all on function public.get_account_salt(text) from public;
 revoke all on function public.login_account(text, text) from public;
 revoke all on function public.delete_post_as(bigint, text) from public;
 revoke all on function public.delete_comment_as(bigint, text) from public;
+revoke all on function public.get_dashboard_snapshot(text) from public;
+revoke all on function public.list_accounts_as_admin(text) from public;
+revoke all on function public.set_account_role_as_admin(text, text, text) from public;
 
 grant execute on function public.register_account(text, text, text, text) to anon, authenticated;
 grant execute on function public.get_account_salt(text) to anon, authenticated;
 grant execute on function public.login_account(text, text) to anon, authenticated;
 grant execute on function public.delete_post_as(bigint, text) to anon, authenticated;
 grant execute on function public.delete_comment_as(bigint, text) to anon, authenticated;
+grant execute on function public.get_dashboard_snapshot(text) to anon, authenticated;
+grant execute on function public.list_accounts_as_admin(text) to anon, authenticated;
+grant execute on function public.set_account_role_as_admin(text, text, text) to anon, authenticated;
 
 -- ---------------------------------------------------------
 -- 6) 관리자 계정 시드 (dldydtjq159 / role=admin)

@@ -453,7 +453,7 @@
         <button class="btn btn-primary role-add-btn" id="roleAddBtn" type="submit">관리자 추가</button>
       </div>
       <p class="field-error" id="roleAddError" role="alert"></p>
-      <p class="role-hint">아직 가입하지 않은 아이디도 미리 지정할 수 있어요. 지정한 권한은 이 브라우저에 저장되며, Supabase 연결 시에는 <code>schema.sql</code>의 <code>accounts.role</code> 컬럼도 <code>'admin'</code>으로 맞춰 주세요.</p>
+      <p class="role-hint">아직 가입하지 않은 아이디도 미리 지정할 수 있어요. Supabase 연결 시에는 권한 변경이 서버 DB(<code>accounts.role</code>)에 바로 저장되고, 미리보기 모드에서는 이 브라우저에 저장됩니다.</p>
     </form>
   </div>
 </div>
@@ -579,7 +579,6 @@
 <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="true"></div>
 
 <script src="config.js"></script>
-<script src="dashboard-data.js"></script>
 <script src="dashboard.js"></script>
 <script src="app.js"></script>
 </body>

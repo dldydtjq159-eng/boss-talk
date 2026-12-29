@@ -18,10 +18,9 @@
 | `index.html` | 페이지 뼈대 (모바일 우선, 뷰포트, Pretendard, 대문·로그인·자료실·작성 시트) |
 | `style.css` | 다크 블랙 기본 테마, 라이트 모드, 카드·칩·시트·댓글·첨부·애니메이션·토스트 |
 | `config.js` | Supabase 연결 설정 + 관리자 계정(랜덤 솔트 + SHA-256 해시) + 업로드 설정 |
-| `dashboard-data.js` | 배민·쿠팡이츠 정산·최근 7일 일일 판매금액 스냅샷 데이터(실제 조회값, 인증 정보 없음) |
-| `dashboard.js` | 배민·쿠팡 탭 인라인 대시보드 렌더러 (정산 예정·7일 막대 그래프·매장별·14일 입금 완료) |
+| `dashboard.js` | 배민·쿠팡 탭 인라인 대시보드 렌더러 — 관리자 토큰으로 Supabase RPC에서 받은 데이터만 메모리에서 렌더(매출 데이터는 저장소에 없음) |
 | `app.js` | 화면 동작 전체 — 인증, 관리자 권한(role), 게시글, 댓글, 좋아요, 파일 첨부, 자료실, Supabase 연동 |
-| `schema.sql` | Supabase SQL Editor에 붙여넣는 테이블·권한·RLS·RPC·Storage 정책·시드 |
+| `schema.sql` | Supabase SQL Editor에 붙여넣는 테이블·권한·RLS·RPC·Storage 정책·시드 (대시보드 스냅샷 테이블·관리자 RPC 포함) |
 | `.nojekyll` | GitHub Pages가 파일을 그대로 서빙하도록 하는 빈 파일 |
 
 ---
@@ -53,11 +52,14 @@
 - 왼쪽 메뉴 **SQL Editor → New query**
 - 이 저장소의 `schema.sql` **전체 내용을 복사해서 붙여넣고 [Run]**
 - `Success`가 뜨면 아래가 한 번에 만들어집니다.
-  - 테이블: `posts`, `comments`, `post_likes`, `files`, `accounts`
+  - 테이블: `posts`, `comments`, `post_likes`, `files`, `accounts`, `dashboard_snapshots`
   - 권한·RLS·삭제 RPC(`delete_post_as`, `delete_comment_as`), 가입/로그인 RPC(`register_account`, `login_account`, `get_account_salt`)
+  - 관리자 대시보드·권한 RPC(`get_dashboard_snapshot`, `list_accounts_as_admin`, `set_account_role_as_admin`)
   - 관리자 계정 시드(`dldydtjq159`, 해시만 저장)
   - Storage 버킷 `boss-talk-files` 생성 시도 + 정책
   - 예시 글 정리 (`author_id = 'seed'` 예시 글이 남아 있으면 삭제 — 빈 게시판으로 시작)
+
+> 🔐 **초기 대시보드 스냅샷 데이터(실제 매출 숫자)는 공개 저장소에 넣지 않습니다.** `dashboard_snapshots` 테이블은 관리자 토큰을 검증하는 RPC로만 조회되며, 초기 데이터는 관리자에게 별도로 전달되는 전용 SQL을 SQL Editor에서 한 번 실행해 적재합니다.
 
 ### 3단계. `config.js`에 키 넣기
 - Supabase → **Project Settings → API (또는 API Keys)** 에서 두 값을 복사
@@ -124,8 +126,9 @@ window.BOSS_TALK_CONFIG = {
   - `config.js`의 `adminAccount`와 `schema.sql`의 `accounts` 시드에 **랜덤 솔트(32자리 hex) + SHA-256(salt + ':' + 비밀번호) 해시(64자리 hex)**만 들어 있습니다.
 - **관리자 권한 관리**: 최고 관리자로 로그인하면 헤더·내 계정에 `권한 관리` 버튼이 생깁니다.
   - 일반 회원에게 `관리자 부여`, 일반 관리자에게 `권한 회수`, 아직 가입 전 아이디도 `아이디로 관리자 사전 지정`으로 미리 지정할 수 있습니다. 최고 관리자는 본인 권한을 회수할 수 없습니다.
-  - 부여 목록은 이 브라우저의 `localStorage`(`bossTalk.adminGrants.v1`)에 저장되고, Supabase 모드에서는 `accounts.role`을 `'admin'`/`'member'`로 맞춰 주세요.
-  - **배민·쿠팡 정산 대시보드는 관리자 권한이 있는 계정에만 보입니다.** 비로그인·일반 회원에게는 잠금 카드가 표시됩니다. (화면 잠금은 클라이언트 기준이며, `dashboard-data.js` 파일 자체는 공개 저장소에 있으므로 민감한 지표를 완전히 숨기려면 DB·서버 인증이 필요합니다.)
+  - Supabase 모드에서는 `list_accounts_as_admin` / `set_account_role_as_admin` RPC로 서버 DB `accounts.role`에 실시간 반영됩니다. (미리보기 모드에서는 이 브라우저의 `localStorage` `bossTalk.adminGrants.v1`에 저장)
+  - **배민·쿠팡 정산 대시보드는 관리자 권한이 있는 계정에만 보입니다.** 비로그인·일반 회원에게는 잠금 카드가 표시됩니다.
+  - 매출·정산 데이터는 공개 저장소에 저장하지 않습니다. Supabase `dashboard_snapshots` 테이블(RLS 켜고 직접 접근 정책 없음)에만 보관하며, 관리자 로그인 토큰을 검증하는 `get_dashboard_snapshot` RPC를 통과한 경우에만 메모리로 내려받아 렌더합니다. 로그아웃·일반 회원·권한 회수 시 메모리와 화면에서 즉시 지웁니다.
 - **일반 회원**: 회원가입 시에도 같은 방식(랜덤 솔트 + SHA-256 해시)으로만 저장합니다.
   - 미리보기 모드: 가입 계정은 이 브라우저의 `localStorage`에만 저장됩니다.
   - Supabase 모드: `accounts` 테이블에 저장되며, `accounts`는 anon이 직접 조회할 수 없고 `SECURITY DEFINER` RPC로만 접근합니다.
@@ -179,5 +182,8 @@ window.BOSS_TALK_CONFIG = {
 - [x] 빈 게시판 시작(예시 글 0개, 빈 안내 문구)
 - [x] 자료실 전용 탭 + 파일 업로드 폼 + 이미지 미리보기 / 다운로드 / 용량·확장자 표시
 - [x] 미리보기 모드(localStorage 2MB 제한 안내) / Supabase 모드(Storage `boss-talk-files`) 연동
+- [x] Supabase 실서버 연결(`config.js`에 Project URL + publishable key)
+- [x] 매출·정산 대시보드 데이터 공개 저장소 제거 → 관리자 토큰 RPC(`get_dashboard_snapshot`)로만 로드·메모리 렌더
+- [x] 관리자 권한 관리 Supabase DB 실시간 반영(`list_accounts_as_admin` / `set_account_role_as_admin`)
 - [x] 사용자 입력은 전부 `textContent`로만 출력 (XSS 방지)
 - [x] 콘솔 오류 0건
