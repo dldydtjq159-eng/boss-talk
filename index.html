@@ -14,7 +14,7 @@
 <meta name="description" content="김경영 요리연구소 사장님 톡 — 배달·자영업 사장님 소통방 &amp; 자료실. 매출·정산, 배민, 쿠팡, 식자재, 리뷰·CS, 자료 공유까지">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-<link rel="stylesheet" href="style.css?v=2.7.0">
+<link rel="stylesheet" href="style.css?v=2.8.0">
 <link rel="stylesheet" href="store-control.css?v=2.6.4">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2316181D'/%3E%3Crect x='0' y='0' width='8' height='64' fill='%23E23744'/%3E%3Cpath d='M18 20h34a5 5 0 0 1 5 5v17a5 5 0 0 1-5 5H37l-9 8v-8H18a5 5 0 0 1-5-5V25a5 5 0 0 1 5-5z' fill='%23F5C76A'/%3E%3Cpath d='M24 29h22M24 36h14' stroke='%2316181D' stroke-width='3.5' stroke-linecap='round'/%3E%3C/svg%3E">
 </head>
@@ -450,8 +450,8 @@
       </div>
       <label class="auth-auto-login" for="loginAutoLogin">
         <input type="checkbox" id="loginAutoLogin" name="autoLogin" checked>
-        <span class="auth-auto-login-text">자동 로그인</span>
-        <small class="auth-auto-login-hint">다음에도 로그인 없이 유지</small>
+        <span class="auth-auto-login-text">자동 로그인 (24시간 유지)</span>
+        <small class="auth-auto-login-hint">브라우저를 닫아도 24시간 동안 로그인 유지</small>
       </label>
       <p class="field-error form-error" id="loginError" role="alert"></p>
       <button class="btn btn-primary btn-block" id="loginSubmit" type="submit">로그인</button>
@@ -720,7 +720,7 @@
     <div class="role-head">
       <div>
         <h2 id="boardTitle">게시판 관리</h2>
-        <p class="dialog-desc role-desc">상단 탭에 보이는 고정 탭·게시판의 이름을 바꾸고, 게시판을 추가·삭제하거나 ↑↓로 순서를 바꿀 수 있어요. 게시판마다 상위 메뉴를 고르면 그 아래 하위 메뉴가 되고(한 단계까지), PC에서는 마우스를 올리면 펼쳐져요. 하위 메뉴가 있는 게시판은 삭제할 수 없어요.</p>
+        <p class="dialog-desc role-desc">상단 탭에 보이는 고정 탭·게시판의 이름을 바꾸고, 게시판을 추가·삭제하거나 ↑↓로 순서를 바꿀 수 있어요. 게시판마다 상위 메뉴를 고르면 그 아래 하위 메뉴가 되고(최대 3단계까지), PC에서는 마우스를 올리면 계단식으로 펼쳐져요. 하위 메뉴가 있는 게시판은 삭제할 수 없어요.</p>
       </div>
       <div class="role-head-actions">
         <button class="icon-btn role-refresh-btn" id="boardRefreshBtn" type="button" aria-label="게시판 목록 새로고침" title="게시판 목록 새로고침">↻</button>
@@ -814,6 +814,6 @@
 <script src="dashboard.js?v=2.6.4"></script>
 <script src="menu-catalog.js?v=2.6.4"></script>
 <script src="store-control.js?v=2.6.4"></script>
-<script src="app.js?v=2.7.0"></script>
+<script src="app.js?v=2.8.0"></script>
 </body>
 </html>

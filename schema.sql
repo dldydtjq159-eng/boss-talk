@@ -94,7 +94,7 @@ create table if not exists public.boards (
   sort_order int not null default 100,
   writable boolean not null default true,
   created_at timestamptz not null default now(),
-  -- 하위 메뉴: null 이면 최상위 메뉴, 값이 있으면 해당 부모 게시판 아래의 하위 메뉴 (1단계 깊이만 허용)
+  -- 하위 메뉴: null 이면 최상위(레벨 0), 값이 있으면 해당 부모 아래의 하위 메뉴 (최대 하위 3단계까지 허용)
   parent_name text
 );
 -- 기존 DB에 parent_name 컬럼이 없으면 추가합니다.
@@ -193,6 +193,7 @@ create index if not exists comments_post_id_created_at_idx on public.comments (p
 create index if not exists post_likes_post_id_idx on public.post_likes (post_id);
 create index if not exists files_post_id_idx on public.files (post_id);
 create index if not exists boards_sort_order_idx on public.boards (sort_order, name);
+create index if not exists boards_parent_name_idx on public.boards (parent_name);
 
 -- ---------------------------------------------------------
 -- 3) 권한
@@ -723,7 +724,7 @@ end;
 $$;
 
 -- 5-9) 게시판 추가: 관리자 토큰일 때만. 고정 탭 이름·중복·1~12자 벗어나면 거부
---      p_parent_name 이 있으면 해당 최상위 게시판의 '하위 메뉴'로 추가 (1단계 깊이만 허용)
+--      p_parent_name 이 있으면 해당 게시판(레벨 0~2)의 '하위 메뉴'로 추가 (최대 하위 3단계 허용)
 --      시그니처가 4인자 → 5인자로 바뀌었으므로 예전 함수를 먼저 지웁니다.
 drop function if exists public.add_board_as_admin(text, text, text, boolean);
 create or replace function public.add_board_as_admin(
@@ -743,7 +744,7 @@ declare
   v_name text := btrim(coalesce(p_name, ''));
   v_desc text := btrim(coalesce(p_description, ''));
   v_parent text := nullif(btrim(coalesce(p_parent_name, '')), '');
-  v_parent_parent text;
+  v_parent_depth int := 0;
   v_sort int;
   v_board public.boards%rowtype;
 begin
@@ -773,19 +774,31 @@ begin
     return jsonb_build_object('ok', false, 'reason', 'duplicate');
   end if;
 
-  -- 상위 메뉴 검증: 존재하는 최상위 게시판만 부모가 될 수 있음 (자기 자신·2단계 중첩 차단)
+  -- 상위 메뉴 검증: 존재하는 게시판(레벨 0~2)만 부모가 될 수 있음
   if v_parent is not null then
     if v_parent = v_name then
       return jsonb_build_object('ok', false, 'reason', 'invalid_parent');
     end if;
-    select b.parent_name into v_parent_parent
-    from public.boards b
-    where b.name = v_parent;
-    if not found then
+    if not exists (select 1 from public.boards where name = v_parent) then
       return jsonb_build_object('ok', false, 'reason', 'parent_not_found');
     end if;
-    if v_parent_parent is not null then
-      return jsonb_build_object('ok', false, 'reason', 'invalid_parent');
+
+    -- 부모의 레벨(최상위 = 0)을 재귀 CTE 로 계산
+    with recursive up as (
+      select b.name, b.parent_name, 0 as depth
+      from public.boards b
+      where b.name = v_parent
+      union all
+      select p.name, p.parent_name, up.depth + 1
+      from public.boards p
+      join up on p.name = up.parent_name
+      where up.depth < 10
+    )
+    select coalesce(max(depth), 0) into v_parent_depth from up;
+
+    -- 새 게시판의 레벨 = 부모 레벨 + 1. 3단계 하위(레벨 3)를 넘으면 거부
+    if v_parent_depth >= 3 then
+      return jsonb_build_object('ok', false, 'reason', 'max_depth_exceeded');
     end if;
   end if;
 
@@ -809,11 +822,11 @@ begin
 end;
 $$;
 
--- 5-9-2) 게시판의 상위 메뉴 지정/해제: 관리자 토큰일 때만.
+-- 5-9-2) 게시판의 상위 메뉴 지정/해제: 관리자 토큰일 때만 (최대 하위 3단계 · 순환 참조 차단)
 --        · p_parent_name 이 null/빈칸 → 최상위 메뉴로 승격
---        · 자기 자신 → invalid_parent · 없는 부모 → parent_not_found
---        · 하위 메뉴가 이미 있는 게시판을 다른 게시판 밑으로 옮기기 → has_children
---        · 부모가 될 게시판이 그 자체로 하위 메뉴면(2단계 중첩) → invalid_parent
+--        · 자기 자신·자기 자손을 부모로 지정 → invalid_parent
+--        · 없는 부모 → parent_not_found
+--        · 이동 후(본인 서브트리 포함) 전체 깊이가 3단계 하위를 초과 → max_depth_exceeded
 create or replace function public.set_board_parent_as_admin(
   p_token text,
   p_board_name text,
@@ -828,7 +841,9 @@ declare
   v_role text;
   v_name text := btrim(coalesce(p_board_name, ''));
   v_parent text := nullif(btrim(coalesce(p_parent_name, '')), '');
-  v_parent_parent text;
+  v_parent_depth int := 0;
+  v_height int := 0;
+  v_cycle boolean := false;
 begin
   select role into v_role
   from public.accounts
@@ -847,22 +862,54 @@ begin
     return jsonb_build_object('ok', false, 'reason', 'not_found');
   end if;
 
-  if v_parent is not null then
-    if v_parent = v_name then
-      return jsonb_build_object('ok', false, 'reason', 'invalid_parent');
-    end if;
-    select b.parent_name into v_parent_parent
+  if v_parent is null then
+    update public.boards set parent_name = null where name = v_name;
+    return jsonb_build_object('ok', true, 'name', v_name, 'parent_name', null);
+  end if;
+
+  if v_parent = v_name then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_parent');
+  end if;
+
+  if not exists (select 1 from public.boards where name = v_parent) then
+    return jsonb_build_object('ok', false, 'reason', 'parent_not_found');
+  end if;
+
+  -- 부모의 조상 사슬을 거슬러 올라가며 (1) 레벨 (2) 자기 자신·자손이 부모인지(순환) 검사
+  with recursive up as (
+    select b.name, b.parent_name, 0 as depth
     from public.boards b
-    where b.name = v_parent;
-    if not found then
-      return jsonb_build_object('ok', false, 'reason', 'parent_not_found');
-    end if;
-    if v_parent_parent is not null then
-      return jsonb_build_object('ok', false, 'reason', 'invalid_parent');
-    end if;
-    if exists (select 1 from public.boards where parent_name = v_name) then
-      return jsonb_build_object('ok', false, 'reason', 'has_children');
-    end if;
+    where b.name = v_parent
+    union all
+    select p.name, p.parent_name, up.depth + 1
+    from public.boards p
+    join up on p.name = up.parent_name
+    where up.depth < 10
+  )
+  select coalesce(max(depth), 0), coalesce(bool_or(name = v_name), false)
+    into v_parent_depth, v_cycle
+  from up;
+
+  if v_cycle then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_parent');
+  end if;
+
+  -- 본인 서브트리의 높이(자손 중 가장 깊은 거리, 리프면 0)
+  with recursive sub as (
+    select b.name, 0 as lvl
+    from public.boards b
+    where b.name = v_name
+    union all
+    select c.name, sub.lvl + 1
+    from public.boards c
+    join sub on c.parent_name = sub.name
+    where sub.lvl < 10
+  )
+  select coalesce(max(lvl), 0) into v_height from sub;
+
+  -- 이동 후 가장 깊은 자손의 레벨 = 부모 레벨 + 1 + 서브트리 높이 (최대 3)
+  if v_parent_depth + 1 + v_height > 3 then
+    return jsonb_build_object('ok', false, 'reason', 'max_depth_exceeded');
   end if;
 
   update public.boards set parent_name = v_parent where name = v_name;

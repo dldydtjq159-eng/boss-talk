@@ -137,36 +137,104 @@
     return state.boards.find((b) => b.name === name) || null;
   }
 
-  /* ----- 하위 메뉴(게시판 1단계 계층) -----
-     · parent_name 이 null/빈칸이면 최상위 메뉴, 값이 있으면 그 부모 아래의 하위 메뉴
-     · 부모가 사라진 게시판은 안전하게 최상위 메뉴로 취급 */
+  /* ----- 하위 메뉴(게시판 최대 3단계 계층) -----
+     · parent_name 이 null/빈칸이면 최상위(레벨 0), 값이 있으면 그 부모 아래의 하위 메뉴
+     · 최상위(0) → 하위 1단계(1) → 하위 2단계(2) → 하위 3단계(3) 까지 허용 (MAX_BOARD_DEPTH = 3)
+     · 부모가 사라진 게시판·자기 자신 참조는 안전하게 최상위 메뉴로 취급 */
+  const MAX_BOARD_DEPTH = 3;
+
   function hasBoard(name) {
     return state.boards.some((b) => b.name === name);
   }
 
+  // 실제로 유효한 부모 이름 (없는 부모·자기 자신이면 null = 최상위)
+  function parentNameOf(board) {
+    if (!board || !board.parent_name) return null;
+    if (board.parent_name === board.name) return null;
+    if (!hasBoard(board.parent_name)) return null;
+    return board.parent_name;
+  }
+
   function topLevelBoards() {
-    return state.boards.filter((b) => !b.parent_name || b.parent_name === b.name || !hasBoard(b.parent_name));
+    return state.boards.filter((b) => !parentNameOf(b));
   }
 
   function childrenOf(name) {
-    return state.boards.filter((b) => b.parent_name === name && b.name !== name);
+    return state.boards.filter((b) => parentNameOf(b) === name && b.name !== name);
   }
 
   function hasChildren(name) {
     return childrenOf(name).length > 0;
   }
 
-  // 화면 표시 순서: 최상위 메뉴 바로 뒤에 그 하위 메뉴들이 sort_order 순으로 이어집니다.
+  // 레벨(최상위 = 0). 잘못된 순환 참조가 있어도 무한 루프 없이 멈춥니다.
+  function boardLevel(name) {
+    let level = 0;
+    const seen = new Set([name]);
+    let cur = boardByName(name);
+    while (cur) {
+      const p = parentNameOf(cur);
+      if (!p || seen.has(p)) break;
+      seen.add(p);
+      level += 1;
+      if (level > 20) break;
+      cur = boardByName(p);
+    }
+    return level;
+  }
+
+  // 자기 자신을 제외한 모든 자손(하위 1~3단계)
+  function descendantsOf(name) {
+    const out = [];
+    const seen = new Set([name]);
+    const walk = (n) => {
+      childrenOf(n).forEach((c) => {
+        if (seen.has(c.name)) return;
+        seen.add(c.name);
+        out.push(c);
+        walk(c.name);
+      });
+    };
+    walk(name);
+    return out;
+  }
+
+  // 서브트리 높이(자손 중 가장 먼 거리, 리프면 0)
+  function subtreeHeight(name, guard) {
+    const seen = guard || new Set([name]);
+    const kids = childrenOf(name);
+    if (!kids.length) return 0;
+    let max = 0;
+    kids.forEach((k) => {
+      if (seen.has(k.name)) return;
+      seen.add(k.name);
+      max = Math.max(max, 1 + subtreeHeight(k.name, seen));
+    });
+    return max;
+  }
+
+  // 화면 표시 순서: 트리 순서(부모 → 하위1 → 하위2 → 하위3)
   function orderedBoards() {
     const out = [];
     const seen = new Set();
-    const push = (b) => { if (!seen.has(b.name)) { seen.add(b.name); out.push(b); } };
-    topLevelBoards().forEach((b) => {
+    const push = (b) => { if (b && !seen.has(b.name)) { seen.add(b.name); out.push(b); } };
+    const walk = (b) => {
       push(b);
-      childrenOf(b.name).forEach(push);
-    });
+      childrenOf(b.name).forEach((c) => {
+        if (!seen.has(c.name)) walk(c);
+      });
+    };
+    topLevelBoards().forEach(walk);
     state.boards.forEach(push);
     return out;
+  }
+
+  // 선택 드롭다운용 들여쓰기 라벨: 레벨 1 → '↳ ', 레벨 2 → '　↳ ', 레벨 3 → '　　↳ '
+  function boardOptionLabel(boardOrName) {
+    const name = typeof boardOrName === 'string' ? boardOrName : (boardOrName && boardOrName.name);
+    if (!name) return '';
+    const level = boardLevel(name);
+    return (level > 0 ? '　'.repeat(level - 1) + '↳ ' : '') + labelOf(name);
   }
 
   // 상단 탭 전체 목록: 고정 탭 + 최상위 일반 게시판(sort_order 순) — 하위 메뉴는 드롭다운에 보입니다
@@ -174,9 +242,9 @@
     return FIXED_TABS.concat(topLevelBoards().map((b) => b.name));
   }
 
-  // 글쓰기에서 고를 수 있는 카테고리: '원가율 계산' + 글쓰기 허용 게시판
+  // 글쓰기에서 고를 수 있는 카테고리: '원가율 계산' + 글쓰기 허용 게시판 (트리 순서)
   function writeCategories() {
-    const writable = state.boards
+    const writable = orderedBoards()
       .filter((b) => b.writable && !FIXED_TABS.includes(b.name))
       .map((b) => b.name);
     return ['원가율 계산'].concat(writable);
@@ -981,7 +1049,17 @@
         if (parent === vName) return { ok: false, reason: 'invalid_parent' };
         const p = boards.find((b) => b.name === parent);
         if (!p) return { ok: false, reason: 'parent_not_found' };
-        if (p.parent_name) return { ok: false, reason: 'invalid_parent' };
+        // 부모의 레벨(최상위 = 0) 계산 — 레벨 3 아래로는 새 메뉴를 만들 수 없음
+        let pLevel = 0;
+        let cur = p;
+        const seen = new Set([p.name]);
+        while (cur && cur.parent_name && !seen.has(cur.parent_name)) {
+          seen.add(cur.parent_name);
+          pLevel += 1;
+          cur = boards.find((b) => b.name === cur.parent_name);
+          if (!cur) break;
+        }
+        if (pLevel >= MAX_BOARD_DEPTH) return { ok: false, reason: 'max_depth_exceeded' };
       }
       const maxSort = boards.reduce((m, b) => Math.max(m, Number(b.sort_order) || 0), 0);
       const board = {
@@ -1029,8 +1107,33 @@
         if (parent === vName) return { ok: false, reason: 'invalid_parent' };
         const p = boards.find((b) => b.name === parent);
         if (!p) return { ok: false, reason: 'parent_not_found' };
-        if (p.parent_name) return { ok: false, reason: 'invalid_parent' };
-        if (boards.some((b) => b.parent_name === vName)) return { ok: false, reason: 'has_children' };
+        // 순환 참조: 부모 또는 부모의 조상에 자기 자신이 있으면 거부
+        let up = p;
+        const seenUp = new Set();
+        while (up) {
+          if (up.name === vName) return { ok: false, reason: 'invalid_parent' };
+          if (seenUp.has(up.name)) break;
+          seenUp.add(up.name);
+          up = up.parent_name ? boards.find((b) => b.name === up.parent_name) : null;
+        }
+        // 부모 레벨 계산
+        let pLevel = 0;
+        let cur = p;
+        const seenLv = new Set([p.name]);
+        while (cur && cur.parent_name && !seenLv.has(cur.parent_name)) {
+          seenLv.add(cur.parent_name);
+          pLevel += 1;
+          cur = boards.find((b) => b.name === cur.parent_name);
+          if (!cur) break;
+        }
+        // 본인 서브트리 높이 계산
+        const heightOf = (root, guard) => {
+          const kids = boards.filter((b) => b.parent_name === root && b.name !== root && !guard.has(b.name));
+          if (!kids.length) return 0;
+          return 1 + Math.max(...kids.map((k) => { guard.add(k.name); return heightOf(k.name, guard); }));
+        };
+        const height = heightOf(vName, new Set([vName]));
+        if (pLevel + 1 + height > MAX_BOARD_DEPTH) return { ok: false, reason: 'max_depth_exceeded' };
       }
       board.parent_name = parent;
       db.boards = sortBoards(boards);
@@ -1684,6 +1787,7 @@
     renamingKey: null,
     renamingBusy: false,
     sessionRemember: true,
+    sessionAutoExpired: false,
     feedScrollY: 0,
     currentPostId: null,
     detail: null,
@@ -1706,10 +1810,44 @@
   };
 
   /* ===================== 세션 =====================
-     · '자동 로그인' 체크 ON  → 세션 토큰을 localStorage 에 저장 (앱/브라우저를 껐다 켜도 유지)
+     · '자동 로그인' 체크 ON  → 세션 토큰을 localStorage 에 저장하고 24시간(expiresAt) 유지
+       (브라우저를 닫았다 다시 열어도 24시간 동안 로그인 유지)
      · '자동 로그인' 체크 OFF → 세션 토큰을 sessionStorage 에만 저장 (탭을 닫으면 자동 로그아웃)
+     · 만료(expiresAt 경과) 시 두 저장소를 모두 비우고 자동 로그아웃 + 다시 로그인 안내
      · 비밀번호·비밀번호 해시는 어느 저장소에도 저장하지 않습니다 — 세션 토큰만 저장합니다.
      · 초기 로드 시 localStorage → sessionStorage 순서로 복원합니다. */
+  const AUTO_LOGIN_TTL_MS = 24 * 60 * 60 * 1000; // 24시간
+  let sessionExpiryTimer = null;
+
+  function isSessionExpired(session) {
+    const s = session || state.session;
+    if (!s) return false;
+    const exp = Number(s.expiresAt);
+    return Number.isFinite(exp) && exp > 0 && exp <= Date.now();
+  }
+
+  function scheduleSessionExpiryTimer() {
+    if (sessionExpiryTimer) {
+      clearTimeout(sessionExpiryTimer);
+      sessionExpiryTimer = null;
+    }
+    const s = state.session;
+    if (!s) return;
+    const exp = Number(s.expiresAt);
+    if (!Number.isFinite(exp) || exp <= 0) return;
+    const delay = exp - Date.now();
+    if (delay <= 0) {
+      handleAutoLoginExpired();
+      return;
+    }
+    // setTimeout 최대 지연(약 24.8일)을 넘으면 아직 걸지 않습니다 (24시간은 안전)
+    if (delay > 2147483000) return;
+    sessionExpiryTimer = setTimeout(() => {
+      sessionExpiryTimer = null;
+      if (state.session && isSessionExpired(state.session)) handleAutoLoginExpired();
+    }, delay + 200);
+  }
+
   function readAutoLoginPref() {
     try {
       const v = localStorage.getItem(LS.autoLogin);
@@ -1739,23 +1877,43 @@
       if (!raw) return null;
       const s = JSON.parse(raw);
       if (!s || !s.userId) return null;
+
+      // 24시간 자동 로그인 만료 검사 — 지났으면 두 저장소를 즉시 비우고 재로그인 안내
+      if (s.expiresAt !== undefined && s.expiresAt !== null) {
+        const exp = Number(s.expiresAt);
+        if (!Number.isFinite(exp) || exp <= Date.now()) {
+          try { localStorage.removeItem(LS.session); } catch (e) { /* 무시 */ }
+          try { sessionStorage.removeItem(LS.session); } catch (e) { /* 무시 */ }
+          state.sessionAutoExpired = true;
+          return null;
+        }
+      } else if (remember) {
+        // 업데이트 전에 저장된 자동 로그인 세션은 지금부터 24시간으로 만료 시각을 잡아 둡니다.
+        s.expiresAt = Date.now() + AUTO_LOGIN_TTL_MS;
+        try {
+          localStorage.setItem(LS.session, JSON.stringify(s));
+          sessionStorage.removeItem(LS.session);
+        } catch (e) { /* 무시 */ }
+      }
+
       const userId = normalizeUserId(s.userId);
       if (userId === ADMIN_ID) {
         const rawToken = s.token || null;
         const token = PREVIEW_MODE ? 'local-admin' : (rawToken && rawToken !== 'local-admin' ? rawToken : null);
-        return { userId: ADMIN_ID, nickname: ADMIN_NICKNAME, role: 'admin', token };
+        return { userId: ADMIN_ID, nickname: ADMIN_NICKNAME, role: 'admin', token, expiresAt: s.expiresAt || null };
       }
       if (PREVIEW_MODE) {
         const acc = previewAccounts.read().find((a) => a.userId === userId);
         if (!acc) return null;
         const admin = acc.role === 'admin' || readAdminGrants().includes(acc.userId);
-        return { userId: acc.userId, nickname: acc.nickname, role: admin ? 'admin' : 'member', token: s.token || acc.token || null };
+        return { userId: acc.userId, nickname: acc.nickname, role: admin ? 'admin' : 'member', token: s.token || acc.token || null, expiresAt: s.expiresAt || null };
       }
       return {
         userId,
         nickname: s.nickname || userId,
         role: s.role === 'admin' ? 'admin' : 'member',
-        token: s.token || null
+        token: s.token || null,
+        expiresAt: s.expiresAt || null
       };
     } catch (e) {
       return null;
@@ -1786,6 +1944,16 @@
     state.session = session;
     persistSession(session);
     updateAuthUI();
+    scheduleSessionExpiryTimer();
+  }
+
+  // 주요 보호 액션 진입 시 24시간 만료를 한 번 더 확인합니다.
+  function ensureActiveSession() {
+    if (state.session && isSessionExpired(state.session)) {
+      handleAutoLoginExpired();
+      return false;
+    }
+    return true;
   }
 
   function canDelete(item) {
@@ -1859,6 +2027,7 @@
   }
 
   function requireLogin(action) {
+    if (!ensureActiveSession()) return;
     if (state.session) {
       action();
       return;
@@ -1875,7 +2044,10 @@
     applyAutoLoginPref();
     $('loginError').textContent = '';
     const expiredNotice = $('authExpiredNotice');
-    if (expiredNotice) expiredNotice.hidden = true;
+    if (expiredNotice) {
+      expiredNotice.hidden = true;
+      expiredNotice.textContent = '로그인 정보가 만료됐어요. 다시 로그인해 주세요.';
+    }
     clearSignupErrors();
     ['loginId', 'loginPassword', 'signupId', 'signupNickname', 'signupInviteCode', 'signupPassword', 'signupPasswordConfirm']
       .forEach((id) => $(id).classList.remove('invalid'));
@@ -1912,7 +2084,16 @@
   function completeAuth(session, message, remember) {
     const expiredNotice = $('authExpiredNotice');
     if (expiredNotice) expiredNotice.hidden = true;
-    setSession(session, typeof remember === 'boolean' ? remember : true);
+    const rememberOn = typeof remember === 'boolean' ? remember : true;
+    const nextSession = Object.assign({}, session);
+    if (rememberOn) {
+      // 자동 로그인 ON: 지금으로부터 24시간 뒤 만료
+      nextSession.expiresAt = Date.now() + AUTO_LOGIN_TTL_MS;
+    } else {
+      // 자동 로그인 OFF: sessionStorage 에만 저장(브라우저 닫으면 종료) — 24시간 만료 없음
+      delete nextSession.expiresAt;
+    }
+    setSession(nextSession, rememberOn);
     closeOverlay($('authOverlay'));
     toast(message);
     const pending = state.pendingAction;
@@ -2071,6 +2252,7 @@
   }
 
   function openAccount() {
+    if (!ensureActiveSession()) return;
     const s = state.session;
     if (!s) return;
     const name = s.nickname || s.userId;
@@ -2361,6 +2543,7 @@
   }
 
   async function grantAdminRole(userId) {
+    if (!ensureActiveSession()) return { ok: false, reason: 'expired' };
     const id = normalizeUserId(userId);
     if (!id || isOwnerId(id)) return { ok: false, reason: 'owner_locked' };
     if (!PREVIEW_MODE) {
@@ -2381,6 +2564,7 @@
   }
 
   async function revokeAdminRole(userId) {
+    if (!ensureActiveSession()) return { ok: false, reason: 'expired' };
     const id = normalizeUserId(userId);
     if (isOwnerId(id)) {
       toast('최고 관리자의 권한은 회수할 수 없어요', 'error');
@@ -2413,6 +2597,7 @@
   }
 
   async function kickAccountAction(userId, nickname) {
+    if (!ensureActiveSession()) return false;
     const id = normalizeUserId(userId);
     const s = state.session;
     if (!s || !isAdminUser()) {
@@ -2471,6 +2656,7 @@
   }
 
   function openRoleModal() {
+    if (!ensureActiveSession()) return;
     if (!isAdminUser()) {
       toast('관리자 권한이 있는 계정만 열 수 있어요', 'error');
       return;
@@ -2487,6 +2673,7 @@
 
   async function handleRoleAddSubmit(event) {
     event.preventDefault();
+    if (!ensureActiveSession()) return;
     const input = $('roleAddInput');
     const err = $('roleAddError');
     const id = normalizeUserId(input.value);
@@ -2529,9 +2716,10 @@
     if (reason === 'locked') return '고정 탭 이름은 게시판으로 쓸 수 없어요.';
     if (reason === 'duplicate') return '이미 있는 게시판 이름이에요.';
     if (reason === 'not_found') return '이미 삭제된 게시판이에요.';
-    if (reason === 'invalid_parent') return '하위 메뉴는 상위 메뉴가 될 수 없어요. 하위 메뉴는 한 단계 아래까지만 만들 수 있어요.';
+    if (reason === 'invalid_parent') return '자기 자신이나 하위 메뉴를 상위 메뉴로 고를 수 없어요.';
     if (reason === 'parent_not_found') return '상위 메뉴를 찾을 수 없어요. 새로고침 후 다시 시도해 주세요.';
-    if (reason === 'has_children') return '하위 메뉴가 있는 게시판은 옮기거나 삭제할 수 없어요. 하위 메뉴를 먼저 정리해 주세요.';
+    if (reason === 'max_depth_exceeded') return '하위 메뉴는 최대 3단계까지 만들 수 있어요. 하위 메뉴가 있는 메뉴는 더 깊은 곳으로 옮길 수 없어요.';
+    if (reason === 'has_children') return '하위 메뉴가 있는 게시판은 삭제할 수 없어요. 하위 메뉴를 먼저 정리해 주세요.';
     if (reason === 'db_setup') return '서버 DB에 게시판 저장소가 아직 없어요. Supabase SQL Editor에서 boss-talk-boards-migration.sql을 실행해 주세요.';
     return '게시판을 바꾸지 못했어요. 잠시 후 다시 시도해 주세요.';
   }
@@ -2720,8 +2908,9 @@
 
   // 같은 상위(부모) 아래에서의 형제 게시판 목록 — ↑/↓ 순서 이동은 같은 단계 안에서만 일어납니다.
   function siblingBoards(board) {
-    if (board && board.parent_name) {
-      const kids = childrenOf(board.parent_name);
+    const parentName = parentNameOf(board);
+    if (parentName) {
+      const kids = childrenOf(parentName);
       if (kids.some((b) => b.name === board.name)) return kids;
     }
     return topLevelBoards();
@@ -2729,16 +2918,21 @@
 
   function buildBoardRow(board, index, total) {
     if (state.renamingKey === board.name) return buildBoardRenameRow(board.name, labelOf(board.name));
+    const depth = boardLevel(board.name);
+    const parentName = parentNameOf(board);
     const li = document.createElement('li');
-    li.className = 'board-row' + (board.parent_name ? ' board-row--child' : '');
+    li.className = 'board-row' + (depth > 0 ? ' board-row--child board-row--depth' + Math.min(depth, MAX_BOARD_DEPTH) : '');
     li.dataset.boardName = board.name;
+    li.dataset.depth = String(depth);
+    li.style.paddingLeft = `${11 + depth * 12}px`; // 트리 들여쓰기
     const label = labelOf(board.name);
     const kids = childrenOf(board.name);
     const info = div('board-row-info');
     const nameRow = div('board-row-name');
-    if (board.parent_name) nameRow.append(span('board-row-parent-tag', `↳ ${labelOf(board.parent_name)}`));
+    if (parentName) nameRow.append(span('board-row-parent-tag', `↳ ${labelOf(parentName)}`));
     nameRow.append(span('board-row-title', label));
     if (state.tabLabels[board.name]) nameRow.append(span('board-row-default', `기본 ${board.name}`));
+    if (depth > 0) nameRow.append(span('board-badge depth', `하위${depth}`));
     if (kids.length) nameRow.append(span('board-badge child', `하위 메뉴 ${kids.length}`));
     nameRow.append(span('board-badge ' + (board.writable ? 'write' : 'locked'), board.writable ? '글쓰기 허용' : '읽기 전용'));
     info.append(nameRow);
@@ -2776,7 +2970,7 @@
     actions.append(btn);
     li.append(info, actions);
 
-    // 상위 메뉴(부모) 선택 — 다른 최상위 게시판 아래 하위 메뉴로 옮기거나 최상위로 되돌립니다.
+    // 상위 메뉴(부모) 선택 — 자기 자신·자기 자손·깊이 초과 대상을 뺀 레벨 0~2 메뉴로 자유롭게 이동
     const parentRow = document.createElement('label');
     parentRow.className = 'board-row-parent';
     parentRow.append(span('board-parent-cap', '상위 메뉴'));
@@ -2791,17 +2985,16 @@
       select.append(o);
     };
     addOpt('', '없음 — 최상위 메뉴');
-    topLevelBoards().forEach((top) => {
-      if (top.name === board.name) return;
-      addOpt(top.name, labelOf(top.name));
+    const selfHeight = subtreeHeight(board.name);
+    const blocked = new Set([board.name].concat(descendantsOf(board.name).map((d) => d.name)));
+    orderedBoards().forEach((cand) => {
+      if (blocked.has(cand.name)) return;
+      const candDepth = boardLevel(cand.name);
+      if (candDepth + 1 + selfHeight > MAX_BOARD_DEPTH) return; // 옮기면 3단계 초과
+      addOpt(cand.name, boardOptionLabel(cand.name));
     });
-    select.value = board.parent_name || '';
-    if (kids.length) {
-      select.disabled = true;
-      select.title = '하위 메뉴가 있는 게시판은 최상위에만 둘 수 있어요';
-    } else {
-      select.disabled = busy;
-    }
+    select.value = parentName || '';
+    select.disabled = busy;
     parentRow.append(select);
     li.append(parentRow);
     return li;
@@ -2872,19 +3065,22 @@
       none.value = '';
       none.textContent = '없음 — 최상위 메뉴';
       parentInput.append(none);
-      topLevelBoards().forEach((top) => {
+      // 하위 메뉴를 더 만들 수 있는 레벨 0~2 게시판까지 들여쓰기와 함께 표시 (레벨 3은 제외)
+      orderedBoards().forEach((cand) => {
+        if (boardLevel(cand.name) >= MAX_BOARD_DEPTH) return;
         const o = document.createElement('option');
-        o.value = top.name;
-        o.textContent = labelOf(top.name);
+        o.value = cand.name;
+        o.textContent = boardOptionLabel(cand.name);
         parentInput.append(o);
       });
-      parentInput.value = (prev && topLevelBoards().some((t) => t.name === prev)) ? prev : '';
+      parentInput.value = (prev && Array.from(parentInput.options).some((o) => o.value === prev)) ? prev : '';
       parentInput.disabled = disabled;
     }
     if (addBtn) addBtn.disabled = disabled;
   }
 
   function openBoardModal() {
+    if (!ensureActiveSession()) return;
     if (!isAdminUser()) {
       toast('관리자 권한이 있는 계정만 열 수 있어요', 'error');
       return;
@@ -2901,6 +3097,7 @@
 
   async function handleBoardAddSubmit(event) {
     event.preventDefault();
+    if (!ensureActiveSession()) return;
     const nameInput = $('boardNameInput');
     const descInput = $('boardDescInput');
     const writableInput = $('boardWritableInput');
@@ -2929,7 +3126,7 @@
       if (parentName === name) return invalid(boardFailureMessage('invalid_parent'));
       const parentBoard = boardByName(parentName);
       if (!parentBoard) return invalid(boardFailureMessage('parent_not_found'));
-      if (parentBoard.parent_name) return invalid(boardFailureMessage('invalid_parent'));
+      if (boardLevel(parentName) >= MAX_BOARD_DEPTH) return invalid(boardFailureMessage('max_depth_exceeded'));
     }
 
     const btn = $('boardAddBtn');
@@ -2961,8 +3158,9 @@
       writableInput.checked = true;
       if (parentInput) parentInput.value = '';
       refreshBoardViews();
+      const addedDepth = board.parent_name ? boardLevel(board.name) : 0;
       toast(board.parent_name
-        ? `'${labelOf(board.parent_name)}' 아래에 '${board.name}' 하위 메뉴를 추가했어요`
+        ? `'${labelOf(board.parent_name)}' 아래 하위${addedDepth}단계로 '${board.name}' 메뉴를 추가했어요`
         : `'${board.name}' 게시판을 추가했어요`);
       return undefined;
     } catch (ex) {
@@ -2974,6 +3172,7 @@
   }
 
   function requestDeleteBoard(name) {
+    if (!ensureActiveSession()) return;
     if (!isAdminUser()) {
       toast('관리자 권한이 있는 계정만 게시판을 삭제할 수 있어요', 'error');
       return;
@@ -2998,6 +3197,7 @@
   }
 
   async function deleteBoardAction(name) {
+    if (!ensureActiveSession()) return false;
     const s = state.session;
     if (!s) return false;
     let res;
@@ -3038,6 +3238,7 @@
   }
 
   async function moveBoard(name, direction) {
+    if (!ensureActiveSession()) return;
     if (state.boardReordering || state.boardUpdating || state.boardLoading || state.boardFallback) return;
     if (!isAdminUser()) {
       toast('관리자 권한이 있는 계정만 게시판 순서를 바꿀 수 있어요.', 'error');
@@ -3055,23 +3256,25 @@
     const moved = nextSiblings.splice(index, 1)[0];
     nextSiblings.splice(target, 0, moved);
 
-    // 최상위 순서 + 각 최상위 뒤에 하위 메뉴 순서를 이어 붙여 전체 순서를 다시 만듭니다.
-    const ordered = [];
+    // 바뀔 형제 그룹(nextSiblings)을 해당 부모의 자식 순서로 반영해 트리 전체 순서를 다시 만듭니다.
+    const parentKey = parentNameOf(board);
+    const childListOf = (nodeName) => (parentKey && nodeName === parentKey ? nextSiblings : childrenOf(nodeName));
+    const nextOrdered = [];
     const seen = new Set();
-    const push = (b) => { if (b && !seen.has(b.name)) { seen.add(b.name); ordered.push(b); } };
-    if (board.parent_name) {
-      topLevelBoards().forEach((top) => {
-        push(top);
-        (top.name === board.parent_name ? nextSiblings : childrenOf(top.name)).forEach(push);
+    const push = (b) => { if (b && !seen.has(b.name)) { seen.add(b.name); nextOrdered.push(b); } };
+    const walk = (b) => {
+      push(b);
+      childListOf(b.name).forEach((child) => {
+        if (!seen.has(child.name)) walk(child);
       });
+    };
+    if (parentKey) {
+      topLevelBoards().forEach(walk);
     } else {
-      nextSiblings.forEach((top) => {
-        push(top);
-        childrenOf(top.name).forEach(push);
-      });
+      nextSiblings.forEach(walk);
     }
     state.boards.forEach(push);
-    const reordered = sortBoards(ordered.map((b, i) => Object.assign({}, b, { sort_order: (i + 1) * 10 })));
+    const reordered = sortBoards(nextOrdered.map((b, i) => Object.assign({}, b, { sort_order: (i + 1) * 10 })));
 
     state.boards = reordered;
     state.boardReordering = true;
@@ -3102,6 +3305,7 @@
 
   /* ----- 상위 메뉴(부모) 지정/변경 ----- */
   async function changeBoardParent(name, parentRaw) {
+    if (!ensureActiveSession()) return;
     if (state.boardReordering || state.boardUpdating || state.boardLoading || state.boardFallback) return;
     if (!isAdminUser()) {
       toast('관리자 권한이 있는 계정만 상위 메뉴를 바꿀 수 있어요.', 'error');
@@ -3112,10 +3316,30 @@
     if (!board) return;
     const parentName = String(parentRaw || '').trim() || null;
     if ((board.parent_name || null) === parentName) return;
-    if (parentName && childrenOf(name).length) {
-      toast(boardFailureMessage('has_children'), 'error');
-      renderBoardList();
-      return;
+    if (parentName) {
+      if (parentName === name) {
+        toast(boardFailureMessage('invalid_parent'), 'error');
+        renderBoardList();
+        return;
+      }
+      const target = boardByName(parentName);
+      if (!target) {
+        toast(boardFailureMessage('parent_not_found'), 'error');
+        renderBoardList();
+        return;
+      }
+      // 순환 참조: 자기 자신·자기 자손 아래로는 옮길 수 없음
+      if (parentName === name || descendantsOf(name).some((d) => d.name === parentName)) {
+        toast(boardFailureMessage('invalid_parent'), 'error');
+        renderBoardList();
+        return;
+      }
+      // 이동 후 본인 서브트리를 포함한 최대 깊이가 3단계를 넘으면 거부
+      if (boardLevel(parentName) + 1 + subtreeHeight(name) > MAX_BOARD_DEPTH) {
+        toast(boardFailureMessage('max_depth_exceeded'), 'error');
+        renderBoardList();
+        return;
+      }
     }
     const previous = state.boards.map((b) => Object.assign({}, b));
     state.boardUpdating = true;
@@ -3131,9 +3355,12 @@
         toast(boardFailureMessage((res && res.reason) || 'unknown'), 'error');
         return;
       }
-      toast(parentName
-        ? `‘${labelOf(name)}’을(를) ‘${labelOf(parentName)}’ 아래 하위 메뉴로 옮겼어요`
-        : `‘${labelOf(name)}’을(를) 최상위 메뉴로 옮겼어요`);
+      if (parentName) {
+        const movedDepth = boardLevel(name);
+        toast(`‘${labelOf(name)}’을(를) ‘${labelOf(parentName)}’ 아래 하위${movedDepth}단계로 옮겼어요`);
+      } else {
+        toast(`‘${labelOf(name)}’을(를) 최상위 메뉴로 옮겼어요`);
+      }
     } catch (ex) {
       console.warn('[사장님 톡] 상위 메뉴를 바꾸지 못했어요', ex);
       state.boards = previous;
@@ -3146,6 +3373,7 @@
 
   /* ----- 탭·게시판 이름 수정 (인라인 폼) ----- */
   function startBoardRename(key) {
+    if (!ensureActiveSession()) return;
     if (!isAdminUser()) {
       toast('관리자 권한이 있는 계정만 이름을 바꿀 수 있어요.', 'error');
       return;
@@ -3179,6 +3407,7 @@
     const form = event.target;
     if (!form || !form.dataset || !form.dataset.boardRenameForm) return;
     event.preventDefault();
+    if (!ensureActiveSession()) return;
     const key = form.dataset.boardRenameForm;
     const errEl = form.querySelector('[data-board-rename-error]');
     const input = form.querySelector('.board-rename-input');
@@ -3275,7 +3504,39 @@
     state.pendingAction = null;
     openAuth('login');
     const notice = $('authExpiredNotice');
-    if (notice) notice.hidden = false;
+    if (notice) {
+      notice.textContent = '로그인 정보가 만료됐어요. 다시 로그인해 주세요.';
+      notice.hidden = false;
+    }
+  }
+
+  /* 자동 로그인 24시간(expiresAt)이 지났을 때:
+     두 저장소를 모두 비우고 즉시 자동 로그아웃 + 다시 로그인 안내를 띄웁니다. */
+  function handleAutoLoginExpired() {
+    const msg = '24시간이 지나 자동 로그아웃됐어요. 다시 로그인해 주세요.';
+    if (sessionExpiryTimer) {
+      clearTimeout(sessionExpiryTimer);
+      sessionExpiryTimer = null;
+    }
+    state.sessionAutoExpired = false;
+    dashRequestSeq++;
+    setSession(null);
+    ['accountOverlay', 'roleOverlay', 'boardOverlay'].forEach((id) => {
+      const overlay = $(id);
+      if (overlay && !overlay.hidden) closeOverlay(overlay);
+    });
+    if (!$('composeOverlay').hidden) closeCompose();
+    if (!$('resourceOverlay').hidden) closeResource();
+    if (!$('recipeOverlay').hidden) closeRecipeCompose();
+    if (window.BOSS_DASHBOARD) window.BOSS_DASHBOARD.showNotice(window.BOSS_DASHBOARD.expiredNotice);
+    toast(msg, 'error');
+    state.pendingAction = null;
+    openAuth('login');
+    const notice = $('authExpiredNotice');
+    if (notice) {
+      notice.textContent = msg;
+      notice.hidden = false;
+    }
   }
 
   /* ===================== 오버레이 관리 ===================== */
@@ -3787,6 +4048,7 @@
   }
 
   function openRecipeCompose(opts) {
+    if (!ensureActiveSession()) return;
     const o = opts && typeof opts === 'object' ? opts : {};
     if (!state.session) {
       requireLogin(() => openRecipeCompose(o));
@@ -3841,6 +4103,7 @@
 
   async function handleRecipeSubmit(event) {
     event.preventDefault();
+    if (!ensureActiveSession()) return;
     if (state.composingRecipe) return;
     if (!state.session) {
       closeRecipeCompose();
@@ -4431,9 +4694,11 @@
   }
 
   /* ===================== 상단 탭 칩 · 하위 메뉴 드롭다운 =====================
-     · PC(호버·≥768px): 최상위 메뉴에 마우스를 가리키면 아래로 다크 드롭다운이 열립니다
-       (▾ 배지를 누르면 고정/해제, 부모 칩을 누르면 부모 게시판으로 이동)
-     · 모바일(터치): 부모 칩을 탭하면 하위 메뉴 시트가 아래에서 펼쳐집니다 (부모 게시판 포함) */
+     · PC(호버·≥768px): 최상위 메뉴에 마우스를 가리키면 아래로 다크 드롭다운이 열리고,
+       하위가 또 있는 항목(▸)에 마우스를 가리키면 오른쪽으로 계단식 플라이아웃(하위2 → 하위3)이 열립니다.
+       화면 오른쪽 끝을 넘으면 왼쪽으로 자동 플립. (▾ 배지를 누르면 고정/해제, 부모 칩 클릭=부모 게시판)
+     · 모바일(터치): 부모 칩을 탭하면 하위 메뉴 시트가 아래에서 펼쳐지고
+       하위 1 → 2 → 3단계까지 트리 들여쓰기로 한 번에 탭 이동할 수 있습니다. */
   const chipUi = { hoverCloseTimer: null, sheetKey: null };
 
   function isHoverDesktop() {
@@ -4446,25 +4711,47 @@
     return state.posts.filter((p) => normalizeCategory(p.category) === name).length;
   }
 
+  function viewportWidth() {
+    return window.innerWidth || document.documentElement.clientWidth || 0;
+  }
+
+  // 드롭다운/플라이아웃이 화면 오른쪽 끝을 넘으면 왼쪽으로 자동 플립
+  function flipIfOverflow(wrap, panel) {
+    if (!wrap || !panel) return;
+    wrap.classList.remove('flip-left');
+    const rect = panel.getBoundingClientRect();
+    if (rect.right > viewportWidth() - 8) wrap.classList.add('flip-left');
+  }
+
   function openChipDropdown(item, cat) {
     if (!item) return;
     clearTimeout(chipUi.hoverCloseTimer);
     document.querySelectorAll('.chip-item.open').forEach((other) => {
       if (other === item) return;
-      other.classList.remove('open');
-      const t = other.querySelector('.chip');
-      if (t) t.setAttribute('aria-expanded', 'false');
+      closeChipDropdown(other);
     });
     item.classList.add('open');
     const trigger = item.querySelector('.chip');
     if (trigger) trigger.setAttribute('aria-expanded', 'true');
+    const dd = item.querySelector(':scope > .chip-dropdown');
+    if (dd) flipIfOverflow(item, dd);
   }
 
   function closeChipDropdown(item) {
     if (!item) return;
     item.classList.remove('open');
+    item.classList.remove('flip-left');
+    item.querySelectorAll('.chip-dropdown-sub.sub-open').forEach((s) => s.classList.remove('sub-open'));
     const trigger = item.querySelector('.chip');
     if (trigger) trigger.setAttribute('aria-expanded', 'false');
+  }
+
+  function openSubmenuFlyout(wrap) {
+    if (!wrap) return;
+    const sub = wrap.querySelector(':scope > .chip-submenu');
+    if (!sub) return;
+    wrap.classList.add('sub-open');
+    flipIfOverflow(wrap, sub);
   }
 
   function closeChipDropdowns() {
@@ -4484,13 +4771,25 @@
     renderFeed();
   }
 
-  function buildDropdownItem(kid) {
+  function buildDropdownItem(kid, depth) {
+    const level = Number(depth) || 1;
+    const kids = childrenOf(kid.name);
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'chip-dropdown-item' + (state.category === kid.name ? ' active' : '');
+    btn.className = 'chip-dropdown-item' + (state.category === kid.name ? ' active' : '')
+      + (kids.length ? ' chip-dropdown-item--parent' : '');
     btn.setAttribute('role', 'menuitem');
     btn.dataset.subKey = kid.name;
-    btn.append(span('chip-dropdown-title', labelOf(kid.name)));
+    btn.dataset.depth = String(level);
+    if (kids.length) btn.setAttribute('aria-haspopup', 'true');
+    const titleRow = div('chip-dropdown-titlerow');
+    titleRow.append(span('chip-dropdown-title', labelOf(kid.name)));
+    if (kids.length) {
+      const arrow = span('chip-dropdown-arrow', '▸');
+      arrow.setAttribute('aria-hidden', 'true');
+      titleRow.append(arrow);
+    }
+    btn.append(titleRow);
     const metaBits = [];
     if (kid.description) metaBits.push(kid.description);
     metaBits.push(`글 ${boardPostCount(kid.name)}개`);
@@ -4500,17 +4799,38 @@
       event.stopPropagation();
       selectCategory(kid.name);
     });
-    return btn;
+    if (!kids.length) return btn;
+
+    const sub = div('chip-submenu');
+    sub.setAttribute('role', 'menu');
+    sub.setAttribute('aria-label', `${labelOf(kid.name)} 하위 메뉴`);
+    kids.forEach((child) => sub.append(buildDropdownItem(child, level + 1)));
+    const wrap = div('chip-dropdown-sub');
+    wrap.dataset.parentKey = kid.name;
+    wrap.append(btn, sub);
+    wrap.addEventListener('mouseenter', () => openSubmenuFlyout(wrap));
+    wrap.addEventListener('focusin', () => openSubmenuFlyout(wrap));
+    return wrap;
   }
 
-  function buildSheetItem(board, isParent) {
+  function buildSheetItem(board, opts) {
+    const o = opts || {};
+    const isParent = Boolean(o.isParent);
+    const depth = Number(o.depth) || 0;
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'submenu-item' + (state.category === board.name ? ' active' : '') + (isParent ? ' submenu-item--parent' : '');
+    btn.className = 'submenu-item' + (state.category === board.name ? ' active' : '')
+      + (isParent ? ' submenu-item--parent' : '')
+      + (depth > 0 ? ' submenu-item--depth submenu-item--depth' + Math.min(depth, MAX_BOARD_DEPTH) : '');
     btn.dataset.subKey = board.name;
+    btn.dataset.depth = String(depth);
     btn.setAttribute('role', 'menuitem');
+    if (depth > 0) btn.style.paddingLeft = `${12 + (depth - 1) * 14}px`; // 트리 들여쓰기
     const main = div('submenu-item-main');
-    main.append(span('submenu-item-title', labelOf(board.name)));
+    const titleRow = div('submenu-item-titlerow');
+    titleRow.append(span('submenu-item-title', labelOf(board.name)));
+    if (depth > 0) titleRow.append(span('submenu-item-badge', `하위${depth}`));
+    main.append(titleRow);
     const metaBits = [];
     if (isParent) metaBits.push('상위 게시판');
     if (board.description) metaBits.push(board.description);
@@ -4536,12 +4856,18 @@
     closeChipDropdowns();
     chipUi.sheetKey = parentKey;
     title.textContent = labelOf(parentKey);
-    const kids = childrenOf(parentKey);
-    if (sub) sub.textContent = `하위 메뉴 ${kids.length}개`;
+    const allKids = descendantsOf(parentKey);
+    if (sub) sub.textContent = `하위 메뉴 ${allKids.length}개 · 최대 3단계`;
     list.textContent = '';
     const parentBoard = boardByName(parentKey) || { name: parentKey, description: '', writable: true };
-    list.append(buildSheetItem(parentBoard, true));
-    kids.forEach((kid) => list.append(buildSheetItem(kid, false)));
+    list.append(buildSheetItem(parentBoard, { isParent: true, depth: 0 }));
+    const walk = (name, depth) => {
+      childrenOf(name).forEach((kid) => {
+        list.append(buildSheetItem(kid, { depth }));
+        walk(kid.name, depth + 1);
+      });
+    };
+    walk(parentKey, 1);
     openOverlay(overlay);
   }
 
@@ -4560,7 +4886,7 @@
       const label = labelOf(cat);
       const kids = hasChildren(cat) ? childrenOf(cat) : [];
       const active = state.category === cat;
-      const inGroup = kids.some((k) => k.name === state.category);
+      const inGroup = descendantsOf(cat).some((k) => k.name === state.category);
 
       if (!kids.length) {
         const btn = document.createElement('button');
@@ -4609,7 +4935,7 @@
       const dropdown = div('chip-dropdown');
       dropdown.setAttribute('role', 'menu');
       dropdown.setAttribute('aria-label', `${label} 하위 메뉴`);
-      kids.forEach((kid) => dropdown.append(buildDropdownItem(kid)));
+      kids.forEach((kid) => dropdown.append(buildDropdownItem(kid, 1)));
 
       item.append(btn, dropdown);
 
@@ -4711,6 +5037,7 @@
   }
 
   async function toggleLike(post) {
+    if (!ensureActiveSession()) return;
     if (state.liking.has(post.id)) return;
     state.liking.add(post.id);
 
@@ -5110,6 +5437,7 @@
   /* ===================== 댓글 등록 ===================== */
   async function handleCommentSubmit(event) {
     event.preventDefault();
+    if (!ensureActiveSession()) return;
     if (state.commenting || !state.detail || !state.session) return;
 
     const post = state.detail.post;
@@ -5190,6 +5518,7 @@
   }
 
   function requestDeletePost() {
+    if (!ensureActiveSession()) return;
     const d = state.detail;
     if (!d) return;
     if (!state.session) {
@@ -5225,6 +5554,7 @@
   }
 
   function requestDeleteComment(comment) {
+    if (!ensureActiveSession()) return;
     if (!state.session) {
       requireLogin(() => requestDeleteComment(comment));
       return;
@@ -5408,6 +5738,7 @@
   }
 
   function openCompose(draft) {
+    if (!ensureActiveSession()) return;
     const d = draft && typeof draft === 'object' ? draft : null;
     if (!state.session) {
       requireLogin(() => openCompose(d));
@@ -5441,6 +5772,7 @@
 
   async function handleComposeSubmit(event) {
     event.preventDefault();
+    if (!ensureActiveSession()) return;
     if (state.composing) return;
     if (!state.session) {
       closeCompose();
@@ -5543,6 +5875,7 @@
   }
 
   function openResourceCompose() {
+    if (!ensureActiveSession()) return;
     if (!state.session) {
       requireLogin(() => openResourceCompose());
       return;
@@ -5566,6 +5899,7 @@
 
   async function handleResourceSubmit(event) {
     event.preventDefault();
+    if (!ensureActiveSession()) return;
     if (state.resourcing) return;
     if (!state.session) {
       closeResource();
@@ -5924,6 +6258,7 @@
       return;
     }
     const openDraft = () => openCompose(buildCalcDraft());
+    if (!ensureActiveSession()) return;
     if (!state.session) {
       requireLogin(openDraft);
       return;
@@ -6507,6 +6842,9 @@
   /* ===================== 초기화 ===================== */
   async function init() {
     state.session = loadStoredSession();
+    const autoExpired = Boolean(state.sessionAutoExpired);
+    state.sessionAutoExpired = false;
+    scheduleSessionExpiryTimer();
     await loadTabLabels();
     if (window.BOSS_STORE_CONTROL) {
       window.BOSS_STORE_CONTROL.mount({
@@ -6534,6 +6872,9 @@
     state.loading = true;
     renderFeed();
 
+    // 저장된 자동 로그인의 24시간이 지났으면 로그인 모달 + 안내 토스트
+    if (autoExpired) setTimeout(() => handleAutoLoginExpired(), 300);
+
     // Supabase 모드: 저장된 세션이 일반 회원이면 서버 기준으로 관리자 승격 여부 확인
     if (state.session && state.session.role !== 'admin') {
       refreshSessionRoleFromServer();
@@ -6541,6 +6882,14 @@
 
     await loadBoards();
     await refreshPosts();
+
+    // 탭을 다시 활성화하거나 포커스를 받을 때도 24시간 만료를 확인합니다.
+    ['focus', 'pageshow'].forEach((ev) => window.addEventListener(ev, () => {
+      if (state.session && isSessionExpired(state.session)) handleAutoLoginExpired();
+    }));
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && state.session && isSessionExpired(state.session)) handleAutoLoginExpired();
+    });
 
     const initialId = parsePostHash();
     if (initialId != null) openDetail(initialId);
@@ -6567,7 +6916,7 @@
     parseRecipe,
     serializeRecipeBody,
     recipeScale: () => state.recipeScale,
-    version: '2.7.0'
+    version: '2.8.0'
   };
 
   init().catch((err) => {
