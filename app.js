@@ -242,12 +242,17 @@
     return FIXED_TABS.concat(topLevelBoards().map((b) => b.name));
   }
 
-  // 글쓰기에서 고를 수 있는 카테고리: '원가율 계산' + 글쓰기 허용 게시판 (트리 순서)
-  function writeCategories() {
+  // 글쓰기에서 고를 수 있는 카테고리: '원가율 계산' + 글쓰기 허용 게시판 (트리 순서) — 현재 등급 허용 범위 안에서만
+  function writeCategories(includeResource) {
+    const role = currentRole();
+    if (role === 'guest') return [];
+    if (role === 'member') return ['자료실'];
     const writable = orderedBoards()
-      .filter((b) => b.writable && !FIXED_TABS.includes(b.name))
+      .filter((b) => b.writable && !FIXED_TABS.includes(b.name) && canAccessCategory(b.name, role))
       .map((b) => b.name);
-    return ['원가율 계산'].concat(writable);
+    const base = ['원가율 계산'].concat(writable);
+    if (role === 'vip' && includeResource) return ['자료실'].concat(base);
+    return base;
   }
 
   function isWriteBlocked(category) {
@@ -266,8 +271,9 @@
   }
 
   function ensureValidCategory() {
-    if (FIXED_TABS.includes(state.category)) return;
-    if (!state.boards.some((b) => b.name === state.category)) state.category = '전체';
+    const role = currentRole();
+    if (role === 'guest') { state.category = '전체'; return; }
+    if (!canAccessCategory(state.category, role)) state.category = defaultCategoryForRole(role);
   }
 
   /* ===================== 탭·게시판 표시 이름(라벨) =====================
@@ -386,6 +392,98 @@
     if (s.role === 'admin') return true;
     if (!PREVIEW_MODE) return false; // Supabase 모드에서는 서버 DB accounts.role 기준
     return readAdminGrants().includes(normalizeUserId(s.userId));
+  }
+
+  /* ===================== 회원 등급제 (admin / vip / member / 비회원) =====================
+     · admin(관리자): 전체 메뉴 + 메인 좌 배민 / 우 쿠팡 7일 판매 그래프·정산 대시보드
+     · vip: 원가율 계산 · 식자재 · 레시피 · 자료실 4개 탭만
+     · member(일반): 자료실 탭만
+     · guest(비회원): 메뉴 탭 전부 숨김 + 로그인 안내 카드만 */
+  const ROLE_LABEL = { admin: '관리자', vip: 'VIP', member: '일반' };
+  const VIP_ALLOWED_TABS = ['원가율 계산', '식자재', '레시피', '자료실'];
+
+  function normalizeRole(role) {
+    const r = String(role || '').toLowerCase();
+    if (r === 'admin' || r === 'vip') return r;
+    return 'member';
+  }
+
+  function currentRole() {
+    if (!state.session) return 'guest';
+    if (isAdminUser()) return 'admin';
+    return normalizeRole(state.session.role) === 'vip' ? 'vip' : 'member';
+  }
+
+  function canAccessCategory(category, roleInput) {
+    const role = roleInput || currentRole();
+    const cat = String(category || '');
+    if (!cat || role === 'guest') return false;
+    if (role === 'admin') return true;
+    if (cat === '전체') return false;
+    if (role === 'member') return cat === '자료실';
+    // vip: 원가율 계산 · 식자재 · 레시피 · 자료실 (+ 식자재/레시피 하위 메뉴)
+    if (VIP_ALLOWED_TABS.includes(cat)) return true;
+    let cur = boardByName(cat);
+    const seen = new Set([cat]);
+    while (cur) {
+      const p = parentNameOf(cur);
+      if (!p || seen.has(p)) break;
+      seen.add(p);
+      if (VIP_ALLOWED_TABS.includes(p)) return true;
+      cur = boardByName(p);
+    }
+    return false;
+  }
+
+  function categoriesForRole(roleInput) {
+    const role = roleInput || currentRole();
+    if (role === 'guest') return [];
+    const all = allCategories();
+    if (role === 'admin') return all;
+    if (role === 'member') return all.includes('자료실') ? ['자료실'] : [];
+    // vip: 요청된 4개 탭 순서대로 (존재하는 탭만)
+    const allowed = all.filter((c) => canAccessCategory(c, role));
+    const ordered = VIP_ALLOWED_TABS.filter((c) => allowed.includes(c));
+    allowed.forEach((c) => { if (!ordered.includes(c)) ordered.push(c); });
+    return ordered;
+  }
+
+  function defaultCategoryForRole(roleInput) {
+    const role = roleInput || currentRole();
+    if (role === 'member') return '자료실';
+    if (role === 'vip') return '원가율 계산';
+    return '전체';
+  }
+
+  // 글 열람 권한: 카테고리 허용 여부 + 자료실(파일 첨부 글)은 모든 로그인 등급이 열람 가능
+  function canViewPost(post, roleInput) {
+    if (!post) return false;
+    const role = roleInput || currentRole();
+    if (role === 'admin') return true;
+    if (role === 'guest') return false;
+    if (canAccessCategory(normalizeCategory(post.category || ''), role)) return true;
+    return Boolean(post.file);
+  }
+
+  // 역할에 맞게 화면(탭·메인·쓰기 버튼·열린 글)을 다시 맞춥니다.
+  function applyRoleView(opts) {
+    const o = opts || {};
+    const role = currentRole();
+    const feedViewEl = $('feedView');
+    if (feedViewEl) feedViewEl.classList.toggle('guest-mode', role === 'guest');
+    const chipsWrap = $('chipsWrap');
+    if (chipsWrap) chipsWrap.hidden = role === 'guest';
+    if (role === 'guest' || o.resetCategory || !canAccessCategory(state.category, role)) {
+      state.category = defaultCategoryForRole(role);
+    }
+    if (state.detail && state.detail.post && !canViewPost(state.detail.post, role)) {
+      history.replaceState(null, '', location.pathname + location.search);
+      showFeedView();
+    }
+    renderChips();
+    renderFeed({ animate: false });
+    renderComposeCategories();
+    renderResourceCategories();
   }
 
   function maxFileMB() {
@@ -1649,6 +1747,22 @@
       return (data && typeof data === 'object' && !Array.isArray(data)) ? data : null;
     },
 
+    // 로그인 토큰의 현재 등급만 조회 (admin / vip / member) — RPC 미적용 시 ok:false
+    async getMyRole(token) {
+      if (!token) return { ok: false, role: null };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/get_my_role', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: { p_token: token }
+        });
+        const role = typeof data === 'string' && data ? normalizeRole(data) : null;
+        return { ok: true, role };
+      } catch (err) {
+        return { ok: false, role: null };
+      }
+    },
+
     async listAccountsAsAdmin(token) {
       if (!token) return null;
       const data = await sbRequest('/rest/v1/rpc/list_accounts_as_admin', {
@@ -1906,12 +2020,13 @@
         const acc = previewAccounts.read().find((a) => a.userId === userId);
         if (!acc) return null;
         const admin = acc.role === 'admin' || readAdminGrants().includes(acc.userId);
-        return { userId: acc.userId, nickname: acc.nickname, role: admin ? 'admin' : 'member', token: s.token || acc.token || null, expiresAt: s.expiresAt || null };
+        const role = admin ? 'admin' : (acc.role === 'vip' ? 'vip' : 'member');
+        return { userId: acc.userId, nickname: acc.nickname, role, token: s.token || acc.token || null, expiresAt: s.expiresAt || null };
       }
       return {
         userId,
         nickname: s.nickname || userId,
-        role: s.role === 'admin' ? 'admin' : 'member',
+        role: normalizeRole(s.role),
         token: s.token || null,
         expiresAt: s.expiresAt || null
       };
@@ -1945,6 +2060,7 @@
     persistSession(session);
     updateAuthUI();
     scheduleSessionExpiryTimer();
+    applyRoleView({ resetCategory: true });
   }
 
   // 주요 보호 액션 진입 시 24시간 만료를 한 번 더 확인합니다.
@@ -1981,10 +2097,13 @@
       const name = state.session.nickname || state.session.userId;
       $('userChipName').textContent = name;
       $('userChipAvatar').textContent = name.trim().charAt(0) || '?';
-      $('userChipAvatar').style.background = admin
+      const roleNow = currentRole();
+      $('userChipAvatar').style.background = roleNow === 'admin'
         ? 'linear-gradient(140deg, #F5C76A, #E23744)'
+        : roleNow === 'vip'
+        ? 'linear-gradient(140deg, #A78BFA, #60A5FA)'
         : `linear-gradient(140deg, ${avatarColor(name)}, ${avatarColor(name + 'x')})`;
-      $('userChip').setAttribute('aria-label', `${name}님 계정 열기`);
+      $('userChip').setAttribute('aria-label', `${name}님 계정 열기 (${roleNow === 'admin' ? '관리자' : roleNow === 'vip' ? 'VIP' : '일반'} 등급)`);
     }
     if (!admin && $('roleOverlay') && !$('roleOverlay').hidden) closeOverlay($('roleOverlay'));
     if (!admin && $('boardOverlay') && !$('boardOverlay').hidden) closeOverlay($('boardOverlay'));
@@ -2257,10 +2376,12 @@
     if (!s) return;
     const name = s.nickname || s.userId;
     const admin = isAdminUser(s);
+    const roleNow = currentRole();
     $('accountAvatar').textContent = name.trim().charAt(0) || '?';
     $('accountNickname').textContent = name;
-    $('accountRole').textContent = isOwnerId(s.userId) ? '최고 관리자' : (admin ? '관리자' : '일반 회원');
+    $('accountRole').textContent = isOwnerId(s.userId) ? '최고 관리자' : (roleNow === 'admin' ? '관리자' : roleNow === 'vip' ? 'VIP' : '일반 회원');
     $('accountRole').classList.toggle('admin', admin);
+    $('accountRole').classList.toggle('vip', !admin && roleNow === 'vip');
     $('accountRole').classList.toggle('owner', isOwnerId(s.userId));
     $('accountUserId').textContent = `@${s.userId}`;
     const accountRoleBtn = $('accountRoleBtn');
@@ -2286,10 +2407,11 @@
       if (!id || seen.has(id)) return;
       seen.add(id);
       const admin = acc.role === 'admin' || grants.includes(id);
+      const level = admin ? 'admin' : (acc.role === 'vip' ? 'vip' : 'member');
       rows.push({
         userId: id,
         nickname: acc.nickname || id,
-        level: admin ? 'admin' : 'member',
+        level,
         registered: true,
         createdAt: acc.created_at || null
       });
@@ -2320,8 +2442,9 @@
         row.userId = ADMIN_ID;
         row.nickname = acc.nickname || ADMIN_NICKNAME;
         row.level = 'owner';
-      } else if (String(acc.role || 'member') === 'admin') {
-        row.level = 'admin';
+      } else {
+        const r = String(acc.role || 'member').toLowerCase();
+        row.level = r === 'admin' ? 'admin' : r === 'vip' ? 'vip' : 'member';
       }
       rows.push(row);
     });
@@ -2359,12 +2482,14 @@
     const box = $('roleSummary');
     if (!box) return;
     if (!Array.isArray(allRows)) {
-      box.textContent = '총 —명 · 관리자 —명';
+      box.textContent = '총 —명 · 관리자 —명 · VIP —명 · 일반 —명';
       return;
     }
     const total = allRows.length;
     const adminCount = allRows.filter((row) => row.level === 'owner' || row.level === 'admin').length;
-    let text = `총 ${total}명 · 관리자 ${adminCount}명`;
+    const vipCount = allRows.filter((row) => row.level === 'vip').length;
+    const memberCount = allRows.filter((row) => row.level === 'member').length;
+    let text = `총 ${total}명 · 관리자 ${adminCount}명 · VIP ${vipCount}명 · 일반 ${memberCount}명`;
     if (state.roleQuery.trim()) text += ` · 검색 ${shownRows.length}명`;
     box.textContent = text;
   }
@@ -2385,10 +2510,9 @@
     const info = div('role-row-info');
     const nameRow = div('role-row-name');
     nameRow.append(span('role-row-nick', row.nickname));
-    const badge = span(
-      'role-badge' + (row.level === 'owner' ? ' admin owner' : row.level === 'admin' ? ' admin' : ''),
-      row.level === 'owner' ? '최고 관리자' : row.level === 'admin' ? '관리자' : '일반 회원'
-    );
+    const levelClass = row.level === 'owner' ? ' admin owner' : row.level === 'admin' ? ' admin' : row.level === 'vip' ? ' vip' : ' member';
+    const levelText = row.level === 'owner' ? '최고 관리자' : row.level === 'admin' ? '관리자' : row.level === 'vip' ? 'VIP' : '일반';
+    const badge = span('role-badge' + levelClass, levelText);
     nameRow.append(badge);
     if (!row.registered) nameRow.append(span('role-badge pre', '사전 지정'));
     info.append(nameRow, span('role-row-id', `@${row.userId}${row.registered ? '' : ' · 아직 가입 전'}`));
@@ -2401,16 +2525,26 @@
     const selfId = state.session ? normalizeUserId(state.session.userId) : '';
     const canKick = Boolean(row.registered) && row.level !== 'owner' && normalizeUserId(row.userId) !== selfId;
     if (row.level === 'owner') {
-      actionBox.append(span('role-self-note', '본인 권한은 회수 불가'));
+      actionBox.append(span('role-self-note', '본인 등급은 바꿀 수 없어요'));
     } else {
       const btnGroup = div('role-row-buttons');
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'btn btn-sm ' + (row.level === 'admin' ? 'btn-role-revoke' : 'btn-role-grant');
-      btn.textContent = row.level === 'admin' ? '권한 회수' : '관리자 주기';
-      btn.dataset.roleAction = row.level === 'admin' ? 'revoke' : 'grant';
-      btn.dataset.userId = row.userId;
-      btnGroup.append(btn);
+      const seg = div('role-seg');
+      seg.setAttribute('role', 'group');
+      seg.setAttribute('aria-label', `${row.nickname || row.userId} 등급 선택`);
+      [['member', '일반'], ['vip', 'VIP'], ['admin', '관리자']].forEach(([value, label]) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'role-seg-btn role-seg-btn--' + value + (row.level === value ? ' is-active' : '');
+        b.textContent = label;
+        b.setAttribute('aria-pressed', String(row.level === value));
+        b.dataset.roleAction = 'set';
+        b.dataset.roleValue = value;
+        b.dataset.userId = row.userId;
+        b.dataset.nickname = row.nickname || '';
+        if (row.level === value) b.disabled = true;
+        seg.append(b);
+      });
+      btnGroup.append(seg);
       if (canKick) {
         const kick = document.createElement('button');
         kick.type = 'button';
@@ -2508,28 +2642,29 @@
     if (!PREVIEW_MODE) return;
     const list = previewAccounts.read();
     const acc = list.find((a) => a.userId === userId);
-    if (!acc || acc.role === role) return;
-    acc.role = role;
+    const next = normalizeRole(role);
+    if (!acc || acc.role === next) return;
+    acc.role = next;
     try { previewAccounts.write(list); } catch (e) { /* 무시 */ }
   }
 
   function roleFailureMessage(reason) {
-    if (reason === 'owner_locked') return '최고 관리자의 권한은 바꿀 수 없어요.';
-    if (reason === 'not_found') return '아직 가입하지 않은 아이디예요. 가입 후 권한을 부여할 수 있어요.';
-    if (reason === 'forbidden') return '관리자 권한이 있는 계정만 변경할 수 있어요.';
-    if (reason === 'invalid_role') return '알 수 없는 권한이에요.';
+    if (reason === 'owner_locked') return '최고 관리자의 등급은 바꿀 수 없어요.';
+    if (reason === 'not_found') return '아직 가입하지 않은 아이디는 VIP·일반으로 바꿀 수 없어요. 가입 후 변경할 수 있어요.';
+    if (reason === 'forbidden') return '관리자 등급이 있는 계정만 변경할 수 있어요.';
+    if (reason === 'invalid_role') return '서버 DB에 VIP 등급이 아직 없어요. Supabase SQL Editor에서 boss-talk-tier-migration.sql을 실행해 주세요.';
     if (reason === 'db_setup') return '서버 DB 초기화가 아직 완료되지 않았어요. Supabase SQL Editor에서 schema.sql을 실행해 주세요.';
-    return '권한을 변경하지 못했어요. 잠시 후 다시 시도해 주세요.';
+    return '등급을 변경하지 못했어요. 잠시 후 다시 시도해 주세요.';
   }
 
   async function setRoleAction(userId, role) {
     const s = state.session;
     if (!s || !s.token) return { ok: false, reason: 'forbidden' };
     try {
-      const res = await api.setAccountRoleAsAdmin(s.token, userId, role);
+      const res = await api.setAccountRoleAsAdmin(s.token, userId, normalizeRole(role));
       if (res && res.ok) {
         if (state.session && normalizeUserId(state.session.userId) === normalizeUserId(userId)) {
-          setSession(Object.assign({}, state.session, { role }));
+          setSession(Object.assign({}, state.session, { role: normalizeRole(res.role || role) }));
         }
         await loadAccountsFromServer();
         updateDashAccess();
@@ -2537,53 +2672,62 @@
       }
       return { ok: false, reason: (res && res.reason) || 'unknown' };
     } catch (err) {
-      console.warn('[사장님 톡] 관리자 권한을 변경하지 못했어요', err);
+      console.warn('[사장님 톡] 회원 등급을 변경하지 못했어요', err);
       return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
     }
   }
 
-  async function grantAdminRole(userId) {
+  // 회원 등급 변경(일반 / VIP / 관리자) — 미리보기·서버(DB) 모드 공통
+  async function changeRoleAction(userId, newRole, opts) {
     if (!ensureActiveSession()) return { ok: false, reason: 'expired' };
     const id = normalizeUserId(userId);
-    if (!id || isOwnerId(id)) return { ok: false, reason: 'owner_locked' };
-    if (!PREVIEW_MODE) {
-      const res = await setRoleAction(id, 'admin');
-      if (res.ok) toast(`${id} 계정에 관리자 권한을 줬어요`);
-      return res;
-    }
-    const grants = readAdminGrants();
-    if (!grants.includes(id)) writeAdminGrants(grants.concat(id));
-    applyRoleToPreviewAccount(id, 'admin');
-    if (state.session && normalizeUserId(state.session.userId) === id && state.session.role !== 'admin') {
-      setSession(Object.assign({}, state.session, { role: 'admin' }));
-    }
-    renderRoleList();
-    updateDashAccess();
-    toast(`${id} 계정에 관리자 권한을 줬어요`);
-    return { ok: true };
-  }
-
-  async function revokeAdminRole(userId) {
-    if (!ensureActiveSession()) return { ok: false, reason: 'expired' };
-    const id = normalizeUserId(userId);
+    const role = normalizeRole(newRole);
+    const quiet = Boolean(opts && opts.quiet);
+    if (!id) return { ok: false, reason: 'not_found' };
     if (isOwnerId(id)) {
-      toast('최고 관리자의 권한은 회수할 수 없어요', 'error');
+      if (!quiet) toast('최고 관리자의 등급은 바꿀 수 없어요.', 'error');
       return { ok: false, reason: 'owner_locked' };
     }
     if (!PREVIEW_MODE) {
-      const res = await setRoleAction(id, 'member');
-      if (res.ok) toast(`${id} 계정의 관리자 권한을 회수했어요`);
+      const res = await setRoleAction(id, role);
+      if (res.ok && !quiet) toast(`@${id} 계정을 ${ROLE_LABEL[role]} 등급으로 바꿨어요`);
       return res;
     }
-    writeAdminGrants(readAdminGrants().filter((x) => x !== id));
-    applyRoleToPreviewAccount(id, 'member');
-    if (state.session && normalizeUserId(state.session.userId) === id) {
-      setSession(Object.assign({}, state.session, { role: 'member' }));
+    // 미리보기 모드(localStorage)
+    const accounts = previewAccounts.read();
+    const acc = accounts.find((a) => normalizeUserId(a.userId) === id);
+    if (!acc) {
+      if (role === 'admin') {
+        const grants = readAdminGrants();
+        if (!grants.includes(id)) writeAdminGrants(grants.concat(id));
+        renderRoleList();
+        if (!quiet) toast(`@${id} 계정을 관리자 등급으로 사전 지정했어요`);
+        return { ok: true };
+      }
+      return { ok: false, reason: 'not_found' };
+    }
+    const grants = readAdminGrants();
+    if (role === 'admin') {
+      if (!grants.includes(id)) writeAdminGrants(grants.concat(id));
+    } else {
+      writeAdminGrants(grants.filter((x) => x !== id));
+    }
+    applyRoleToPreviewAccount(id, role);
+    if (state.session && normalizeUserId(state.session.userId) === id && state.session.role !== role) {
+      setSession(Object.assign({}, state.session, { role }));
     }
     renderRoleList();
     updateDashAccess();
-    toast(`${id} 계정의 관리자 권한을 회수했어요`);
+    if (!quiet) toast(`@${id} 계정을 ${ROLE_LABEL[role]} 등급으로 바꿨어요`);
     return { ok: true };
+  }
+
+  async function grantAdminRole(userId) {
+    return changeRoleAction(userId, 'admin');
+  }
+
+  async function revokeAdminRole(userId) {
+    return changeRoleAction(userId, 'member');
   }
 
   function accountKickFailureMessage(reason) {
@@ -3216,7 +3360,7 @@
     }
     state.boards = state.boards.filter((b) => b.name !== name);
     state.posts = state.posts.filter((p) => p.category !== name);
-    if (state.category === name) state.category = '전체';
+    if (state.category === name) state.category = defaultCategoryForRole(currentRole());
     if (state.composeCategory === name) state.composeCategory = defaultWriteCategory();
     if (state.resourceCategory === name) state.resourceCategory = defaultWriteCategory();
     refreshBoardViews();
@@ -4054,6 +4198,10 @@
       requireLogin(() => openRecipeCompose(o));
       return;
     }
+    if (!canAccessCategory(RECIPE_CATEGORY)) {
+      toast('현재 등급은 레시피를 작성할 수 없어요.', 'error');
+      return;
+    }
     let editingPost = o.post && typeof o.post === 'object' ? o.post : null;
     if (!editingPost && o.editId != null) {
       if (state.detail && state.detail.post && state.detail.post.id === o.editId) editingPost = state.detail.post;
@@ -4253,8 +4401,12 @@
   }
 
   function filteredPosts() {
+    const role = currentRole();
+    if (role === 'guest') return [];
+    if (!canAccessCategory(state.category, role)) return [];
     const q = state.query.trim().toLowerCase();
     return state.posts.filter((p) => {
+      if (!canViewPost(p, role)) return false;
       if (state.category === '자료실') {
         if (!p.file) return false;
       } else if (state.category !== '전체' && p.category !== state.category) {
@@ -4385,9 +4537,12 @@
   }
 
   function updateWriteLabels() {
-    const isResource = state.category === '자료실';
-    const isRecipe = state.category === RECIPE_CATEGORY;
-    const blocked = isWriteBlocked(state.category);
+    const role = currentRole();
+    const guest = role === 'guest';
+    const allowed = !guest && canAccessCategory(state.category, role);
+    const isResource = state.category === '자료실' && allowed;
+    const isRecipe = state.category === RECIPE_CATEGORY && allowed;
+    const blocked = guest || !allowed || isWriteBlocked(state.category);
     const writeLabel = isResource ? '자료 올리기' : isRecipe ? '레시피 쓰기' : '글쓰기';
     $('headerWriteLabel').textContent = writeLabel;
     $('fabWriteLabel').textContent = writeLabel;
@@ -4402,29 +4557,41 @@
   function renderFeed(options) {
     const opts = options || {};
     const animate = opts.animate !== false;
+    const role = currentRole();
+    const guest = role === 'guest';
+    const feedViewEl = $('feedView');
+    if (feedViewEl) feedViewEl.classList.toggle('guest-mode', guest);
+    const guestGate = $('guestGate');
+    if (guestGate) guestGate.hidden = !guest;
+    const chipsWrap = $('chipsWrap');
+    if (chipsWrap) chipsWrap.hidden = guest;
+    const mainSales = $('mainSalesPanel');
+    if (mainSales) mainSales.hidden = !(role === 'admin' && state.category === '전체');
     renderStats();
     updateWriteLabels();
     const calcPanel = $('calcPanel');
-    if (calcPanel) calcPanel.hidden = state.category !== '원가율 계산';
+    if (calcPanel) calcPanel.hidden = guest || state.category !== '원가율 계산';
     const baeminBanner = $('baeminBanner');
-    if (baeminBanner) baeminBanner.hidden = state.category !== '배민';
+    if (baeminBanner) baeminBanner.hidden = guest || state.category !== '배민';
     const coupangBanner = $('coupangBanner');
-    if (coupangBanner) coupangBanner.hidden = state.category !== '쿠팡';
+    if (coupangBanner) coupangBanner.hidden = guest || state.category !== '쿠팡';
     // 매장 ON·OFF (관리자 전용) 패널 — store-control.js 가 내용을 채웁니다
     const storePanel = $('storeControlPanel');
-    const storeOnly = state.category === '매장 ON·OFF';
+    const storeOnly = !guest && state.category === '매장 ON·OFF';
     if (storePanel) storePanel.hidden = !storeOnly;
     if (window.BOSS_STORE_CONTROL) window.BOSS_STORE_CONTROL.setTabActive(storeOnly);
     updateDashAccess();
 
     // 레시피 게시판 전용 검색·쓰기 패널 (레시피 탭에서만 표시)
-    const recipeOnly = state.category === RECIPE_CATEGORY;
+    const recipeOnly = !guest && state.category === RECIPE_CATEGORY;
     const recipePanel = $('recipePanel');
     if (recipePanel) recipePanel.hidden = !recipeOnly;
     const searchInput = $('searchInput');
     if (searchInput) {
       searchInput.placeholder = recipeOnly
         ? '레시피 제목 · 내용 · 재료/소스명으로 검색'
+        : state.category === '자료실'
+        ? '자료실 제목·설명·파일명으로 검색'
         : '제목·본문·닉네임·파일명으로 검색';
     }
 
@@ -4435,6 +4602,14 @@
     const feedToolbar = $('feedToolbar');
     listBox.textContent = '';
     if (emptyWriteBtn) emptyWriteBtn.hidden = false;
+
+    // 비회원: 메인 영역에는 로그인 안내 카드만 남깁니다
+    if (guest) {
+      if (feedToolbar) feedToolbar.hidden = true;
+      listBox.hidden = true;
+      empty.hidden = true;
+      return;
+    }
 
     // 배민·쿠팡·매출·정산 탭은 전용 대시보드·리뷰 영역만, 매장 ON·OFF 탭은 관리 패널만 보여 주고
     // 일반 피드/빈 박스는 숨깁니다.
@@ -4548,6 +4723,10 @@
     const onBaemin = state.category === '배민';
     const onCoupang = state.category === '쿠팡';
     const onCombined = state.category === COMBINED_TAB;
+
+    // 메인 화면 좌 배민 / 우 쿠팡 7일 판매 그래프 — 관리자 + '전체' 탭에서만
+    const mainSales = $('mainSalesPanel');
+    if (mainSales) mainSales.hidden = !(admin && state.category === '전체');
 
     const baeminDash = $('baeminDashCard');
     if (baeminDash) baeminDash.hidden = !(onBaemin && admin);
@@ -4683,12 +4862,22 @@
     if (PREVIEW_MODE) return;
     const s = state.session;
     if (!s || !s.token || isOwnerId(s.userId)) return;
+    // 1) get_my_role RPC(등급제 마이그레이션 후): 로그인 토큰의 현재 등급(admin/vip/member)을 그대로 반영
+    const my = await api.getMyRole(s.token);
+    if (!state.session || state.session.token !== s.token) return;
+    if (my.ok) {
+      if (!my.role) return; // DB에 없는 토큰 — 관리자 토큰 확인 경로에서 만료 처리
+      if (state.session.role !== my.role) {
+        setSession(Object.assign({}, state.session, { role: my.role }));
+      }
+      return;
+    }
+    // 2) get_my_role RPC가 아직 없는 경우(마이그레이션 전): 관리자 승격만 확인하고, 저장된 vip 등급은 유지
     try {
       const accounts = await api.listAccountsAsAdmin(s.token);
       if (!state.session || state.session.token !== s.token) return;
-      const role = Array.isArray(accounts) ? 'admin' : 'member';
-      if (state.session.role !== role) {
-        setSession(Object.assign({}, state.session, { role }));
+      if (Array.isArray(accounts) && state.session.role !== 'admin') {
+        setSession(Object.assign({}, state.session, { role: 'admin' }));
       }
     } catch (e) { /* DB 초기화 전이면 loadDashboardData 안내로 처리 */ }
   }
@@ -4765,6 +4954,10 @@
 
   function selectCategory(cat) {
     closeChipDropdowns();
+    if (!canAccessCategory(cat)) {
+      toast('현재 등급에서는 볼 수 없는 메뉴예요', 'error');
+      return;
+    }
     if (state.category === cat) return;
     state.category = cat;
     renderChips();
@@ -4773,7 +4966,7 @@
 
   function buildDropdownItem(kid, depth) {
     const level = Number(depth) || 1;
-    const kids = childrenOf(kid.name);
+    const kids = childrenOf(kid.name).filter((k) => canAccessCategory(k.name));
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'chip-dropdown-item' + (state.category === kid.name ? ' active' : '')
@@ -4856,13 +5049,13 @@
     closeChipDropdowns();
     chipUi.sheetKey = parentKey;
     title.textContent = labelOf(parentKey);
-    const allKids = descendantsOf(parentKey);
+    const allKids = descendantsOf(parentKey).filter((k) => canAccessCategory(k.name));
     if (sub) sub.textContent = `하위 메뉴 ${allKids.length}개 · 최대 3단계`;
     list.textContent = '';
     const parentBoard = boardByName(parentKey) || { name: parentKey, description: '', writable: true };
     list.append(buildSheetItem(parentBoard, { isParent: true, depth: 0 }));
     const walk = (name, depth) => {
-      childrenOf(name).forEach((kid) => {
+      childrenOf(name).filter((k) => canAccessCategory(k.name)).forEach((kid) => {
         list.append(buildSheetItem(kid, { depth }));
         walk(kid.name, depth + 1);
       });
@@ -4882,9 +5075,18 @@
     if (!box) return;
     const hoverDesktop = isHoverDesktop();
     box.textContent = '';
-    allCategories().forEach((cat) => {
+    const role = currentRole();
+    const cats = categoriesForRole(role);
+    if (!cats.length) {
+      const wrap = $('chipsWrap');
+      if (wrap) wrap.hidden = true;
+      return;
+    }
+    const wrapEl = $('chipsWrap');
+    if (wrapEl) wrapEl.hidden = false;
+    cats.forEach((cat) => {
       const label = labelOf(cat);
-      const kids = hasChildren(cat) ? childrenOf(cat) : [];
+      const kids = hasChildren(cat) ? childrenOf(cat).filter((k) => canAccessCategory(k.name)) : [];
       const active = state.category === cat;
       const inGroup = descendantsOf(cat).some((k) => k.name === state.category);
 
@@ -5170,6 +5372,34 @@
     window.scrollTo(0, state.feedScrollY || 0);
   }
 
+  /* 상단 브랜드(김경영 요리연구소) · 대문 제목 클릭 → 현재 등급의 메인 화면으로
+     · 검색어 초기화 · 열려 있는 상세/시트/모달 닫기 · 등급별 첫 탭으로 이동 · 맨 위로 스크롤 */
+  function goHomeMain() {
+    state.query = '';
+    state.pendingAction = null;
+    syncSearchInputs();
+    closeChipDropdowns();
+    if (!$('composeOverlay').hidden) closeCompose();
+    if (!$('resourceOverlay').hidden) closeResource();
+    if (!$('recipeOverlay').hidden) closeRecipeCompose();
+    if (!$('submenuOverlay').hidden) closeSubmenuSheet();
+    if (!$('confirmOverlay').hidden) closeConfirm();
+    if (!$('authOverlay').hidden) closeAuth();
+    ['accountOverlay', 'roleOverlay', 'boardOverlay', 'installOverlay'].forEach((id) => {
+      const el = $(id);
+      if (el && !el.hidden) closeOverlay(el);
+    });
+    if (!$('detailView').hidden) {
+      history.replaceState(null, '', location.pathname + location.search);
+      showFeedView();
+    }
+    const role = currentRole();
+    state.category = defaultCategoryForRole(role);
+    renderChips();
+    renderFeed({ animate: false });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
   function renderDetailLoading() {
     const wrap = $('detailContent');
     wrap.textContent = '';
@@ -5230,6 +5460,27 @@
     wrap.append(box);
   }
 
+  // 현재 등급으로 볼 수 없는 게시판 글에 접근했을 때
+  function renderDetailRestricted() {
+    const wrap = $('detailContent');
+    wrap.textContent = '';
+    $('deletePostBtn').hidden = true;
+    $('editPostBtn').hidden = true;
+    document.title = BASE_TITLE;
+    const box = div('detail-error detail-restricted');
+    const h = document.createElement('h2');
+    h.textContent = '🔒 접근 권한이 없어요';
+    const p = document.createElement('p');
+    p.textContent = '이 글은 현재 등급에서 볼 수 없는 게시판에 있어요. 등급이 필요하면 관리자에게 요청해 주세요.';
+    const back = document.createElement('button');
+    back.type = 'button';
+    back.className = 'btn btn-primary';
+    back.textContent = '메인으로 돌아가기';
+    back.addEventListener('click', goBackToFeed);
+    box.append(h, p, back);
+    wrap.append(box);
+  }
+
   async function openDetail(id) {
     const wasDetail = !$('detailView').hidden;
     if (!wasDetail) state.feedScrollY = window.scrollY;
@@ -5252,6 +5503,11 @@
         return;
       }
       data.post.commentCount = data.comments.length;
+      if (!canViewPost(data.post)) {
+        state.detail = null;
+        renderDetailRestricted();
+        return;
+      }
       state.detail = data;
 
       const listPost = state.posts.find((p) => p.id === id);
@@ -5688,10 +5944,10 @@
   }
 
   /* ===================== 카테고리 선택 UI ===================== */
-  function renderCategoryPicker(boxId, selected, onSelect) {
+  function renderCategoryPicker(boxId, selected, onSelect, includeResource) {
     const box = $(boxId);
     box.textContent = '';
-    writeCategories().forEach((cat) => {
+    writeCategories(Boolean(includeResource)).forEach((cat) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'cat-option';
@@ -5717,7 +5973,7 @@
       state.resourceCategory = cat;
       $('resourceCategoryError').textContent = '';
       renderResourceCategories();
-    });
+    }, true);
   }
 
   /* ===================== 글쓰기 시트 ===================== */
@@ -5742,6 +5998,10 @@
     const d = draft && typeof draft === 'object' ? draft : null;
     if (!state.session) {
       requireLogin(() => openCompose(d));
+      return;
+    }
+    if (currentRole() === 'member') {
+      toast('일반 등급은 자료실에만 자료를 올릴 수 있어요.', 'error');
       return;
     }
     clearComposeErrors();
@@ -5825,7 +6085,7 @@
       });
 
       state.posts = [created, ...state.posts.filter((p) => p.id !== created.id)];
-      state.category = '전체';
+      state.category = currentRole() === 'admin' ? '전체' : (canAccessCategory(category) ? category : defaultCategoryForRole(currentRole()));
       state.query = '';
       $('searchInput').value = '';
       $('searchClear').hidden = true;
@@ -5886,7 +6146,7 @@
     $('resourceFileInput').value = '';
     state.resourceFile = null;
     renderSelectedFile('resource');
-    state.resourceCategory = writeCategories().includes(state.category) ? state.category : defaultWriteCategory();
+    state.resourceCategory = writeCategories(true).includes(state.category) ? state.category : defaultWriteCategory();
     renderResourceCategories();
     updateResourceCounters();
     $('resourceWriter').textContent = `${state.session.nickname}(${state.session.userId}) 님으로 올라가요.`;
@@ -5926,7 +6186,7 @@
     else if (title.length > 80) fail('resourceTitleInput', 'resourceTitleError', '제목은 80자까지 입력할 수 있어요.');
     if (desc.length < 2) fail('resourceDesc', 'resourceDescError', '설명을 2자 이상 입력해 주세요.');
     else if (desc.length > 500) fail('resourceDesc', 'resourceDescError', '설명은 500자까지 입력할 수 있어요.');
-    if (!writeCategories().includes(category)) fail(null, 'resourceCategoryError', '카테고리를 선택해 주세요.');
+    if (!writeCategories(true).includes(category)) fail(null, 'resourceCategoryError', '카테고리를 선택해 주세요.');
 
     if (firstInvalid) {
       firstInvalid.focus();
@@ -5985,7 +6245,11 @@
   }
 
   function primaryWriteAction() {
-    if (isWriteBlocked(state.category)) {
+    if (currentRole() === 'guest') {
+      openAuth('login');
+      return;
+    }
+    if (isWriteBlocked(state.category) || !canAccessCategory(state.category)) {
       toast('이 게시판은 읽기 전용이에요. 글쓰기가 허용된 게시판에 글을 써 주세요.', 'error');
       return;
     }
@@ -6051,7 +6315,7 @@
       '<label class="calc-cell"><span>사용량(g)</span>' +
         '<input class="input calc-input calc-usage" type="number" inputmode="decimal" min="0" step="any" value="100" placeholder="100">' +
       '</label>' +
-      '<div class="calc-cell calc-cell-cost"><span>원가(원)</span><strong class="calc-cost-val">0원</strong></div>' +
+      '<div class="calc-cell calc-cell-cost"><span>원가</span><strong class="calc-cost-val">= 0원</strong></div>' +
       '<button type="button" class="calc-row-del" aria-label="재료 삭제" title="재료 삭제"></button>';
     row.querySelector('.calc-row-del').innerHTML = ICONS.x; // 정적 상수
     return row;
@@ -6078,7 +6342,7 @@
       const price = isFinite(priceRaw) && priceRaw > 0 ? priceRaw : 0;
       const usage = isFinite(usageRaw) && usageRaw > 0 ? usageRaw : 0;
       const cost = price > 0 && usage > 0 ? Math.round((price / 100) * usage) : 0;
-      row.querySelector('.calc-cost-val').textContent = formatWon(cost);
+      row.querySelector('.calc-cost-val').textContent = `= ${formatWon(cost)}`;
       ingredientTotal += cost;
       items.push({ name, price, usage, cost });
     });
@@ -6129,9 +6393,11 @@
   }
 
   function updatePlatformCalc(s) {
+    let anyChecked = false;
     CALC_PLATFORMS.forEach((p) => {
       const toggle = $(p.toggleId);
       const checked = Boolean(toggle && toggle.checked);
+      if (checked) anyChecked = true;
       const label = toggle ? toggle.closest('.plat-toggle') : null;
       if (label) label.classList.toggle('is-on', checked);
       const card = $(p.cardId);
@@ -6155,6 +6421,9 @@
         $(p.formulaId).textContent = `${formatWon(s.sale)} − 재료·포장 ${formatWon(s.totalCost)} − 공제 ${formatWon(r.deduct)} = ${netText}`;
       }
     });
+    // 체크된 플랫폼이 있으면 상세 영역을 접어 두지 않고 펼쳐서 결과를 보여 줍니다
+    const details = $('calcDetails');
+    if (details && anyChecked) details.open = true;
   }
 
   function resetPlatformCalc() {
@@ -6180,6 +6449,10 @@
       $('calcNet').textContent = s.net < 0 ? `-${formatWon(Math.abs(s.net))}` : formatWon(s.net);
     }
     $('calcRateNote').textContent = info.note;
+    // 자주 쓰는 판매가 칩 강조
+    document.querySelectorAll('.calc-quick').forEach((chip) => {
+      chip.classList.toggle('is-active', s.sale > 0 && Number(chip.dataset.quickPrice) === s.sale);
+    });
     updatePlatformCalc(s);
     return s;
   }
@@ -6190,6 +6463,8 @@
     $('calcSalePrice').value = '';
     $('calcExtraCost').value = '';
     resetPlatformCalc();
+    const details = $('calcDetails');
+    if (details) details.open = false;
     recalcCalc();
   }
 
@@ -6270,6 +6545,16 @@
     if (!$('calcPanel')) return;
     addCalcRow(false);
     $('calcAddBtn').addEventListener('click', () => addCalcRow(true));
+    // 자주 쓰는 판매가 칩 — 탭 한 번으로 판매가를 채웁니다
+    const quickBox = $('calcQuickPrices');
+    if (quickBox) {
+      quickBox.addEventListener('click', (event) => {
+        const chip = event.target.closest('.calc-quick');
+        if (!chip) return;
+        $('calcSalePrice').value = String(Number(chip.dataset.quickPrice) || '');
+        recalcCalc();
+      });
+    }
     $('calcRows').addEventListener('input', recalcCalc);
     $('calcRows').addEventListener('click', (event) => {
       const del = event.target.closest('.calc-row-del');
@@ -6592,15 +6877,19 @@
       const btn = event.target.closest('button[data-role-action]');
       if (!btn || btn.disabled) return;
       const userId = btn.dataset.userId;
+      const action = btn.dataset.roleAction;
       btn.disabled = true;
       try {
-        if (btn.dataset.roleAction === 'grant') {
+        if (action === 'set') {
+          const res = await changeRoleAction(userId, btn.dataset.roleValue || 'member');
+          if (!res.ok) toast(roleFailureMessage(res.reason), 'error');
+        } else if (action === 'grant') {
           const res = await grantAdminRole(userId);
           if (!res.ok) toast(roleFailureMessage(res.reason), 'error');
-        } else if (btn.dataset.roleAction === 'revoke') {
+        } else if (action === 'revoke') {
           const res = await revokeAdminRole(userId);
           if (!res.ok) toast(roleFailureMessage(res.reason), 'error');
-        } else if (btn.dataset.roleAction === 'kick') {
+        } else if (action === 'kick') {
           requestKickAccount(userId, btn.dataset.nickname || '');
         }
       } finally {
@@ -6796,12 +7085,47 @@
       });
     });
 
-    /* 브랜드 홈 / 해시 이동 / ESC */
+    /* 브랜드 홈(김경영 요리연구소) · 대문 제목 → 현재 등급의 메인 화면으로 */
     $('brandHome').addEventListener('click', (event) => {
       event.preventDefault();
-      if (!$('detailView').hidden) goBackToFeed();
-      else window.scrollTo({ top: 0, behavior: 'smooth' });
+      goHomeMain();
     });
+    const heroHomeTitle = $('heroHomeTitle');
+    if (heroHomeTitle) {
+      heroHomeTitle.addEventListener('click', () => goHomeMain());
+      heroHomeTitle.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          goHomeMain();
+        }
+      });
+    }
+
+    /* 비회원 로그인 안내 카드 버튼 */
+    const guestLoginBtn = $('guestLoginBtn');
+    if (guestLoginBtn) guestLoginBtn.addEventListener('click', () => openAuth('login'));
+    const guestSignupBtn = $('guestSignupBtn');
+    if (guestSignupBtn) guestSignupBtn.addEventListener('click', () => openAuth('signup'));
+
+    /* 메인 좌 배민 / 우 쿠팡 7일 판매 그래프 — 새로고침 버튼 */
+    const mainSalesRefreshBtn = $('mainSalesRefreshBtn');
+    if (mainSalesRefreshBtn) {
+      mainSalesRefreshBtn.addEventListener('click', async () => {
+        if (currentRole() !== 'admin') return;
+        if (!ensureActiveSession()) return;
+        mainSalesRefreshBtn.disabled = true;
+        mainSalesRefreshBtn.classList.add('spinning');
+        try {
+          await loadDashboardData(true);
+          if (state.dashboardStatus === 'ready') toast('최신 매출 데이터로 새로고침했어요');
+          else if (state.dashboardStatus === 'empty') toast('아직 등록된 정산 데이터가 없어요');
+          else if (state.dashboardStatus === 'error' || state.dashboardStatus === 'setup') toast('매출 데이터를 불러오지 못했어요', 'error');
+        } finally {
+          mainSalesRefreshBtn.disabled = false;
+          mainSalesRefreshBtn.classList.remove('spinning');
+        }
+      });
+    }
 
     window.addEventListener('popstate', () => {
       const id = parsePostHash();
@@ -6830,7 +7154,7 @@
       if (!PREVIEW_MODE) return;
       if (!window.confirm('예시 데이터를 처음 상태로 되돌릴까요? 지금까지 쓴 글·댓글·파일은 사라지고, 가입한 계정과 로그인 상태는 유지돼요.')) return;
       try { previewDb.reset(); } catch (e) { toast('초기화하지 못했어요.', 'error'); return; }
-      state.category = '전체';
+      state.category = defaultCategoryForRole(currentRole());
       state.query = '';
       syncSearchInputs();
       loadBoards();
@@ -6859,9 +7183,7 @@
     applyStoredTheme();
     updateAuthUI();
     setupModeUI();
-    renderChips();
-    renderComposeCategories();
-    renderResourceCategories();
+    applyRoleView({ resetCategory: true });
     updateCounters();
     updateResourceCounters();
     updateRecipeCounters();
@@ -6882,6 +7204,19 @@
 
     await loadBoards();
     await refreshPosts();
+
+    // 메인 좌 배민 / 우 쿠팡 7일 판매 그래프 — 관리자가 '전체' 메인을 보고 있을 때 60초마다 실시간 갱신
+    setInterval(() => {
+      if (PREVIEW_MODE) return;
+      if (currentRole() !== 'admin') return;
+      if (state.category !== '전체') return;
+      if (state.dashboardStatus === 'loading') return;
+      if (document.hidden) return;
+      if (!$('detailView').hidden) return;
+      const panel = $('mainSalesPanel');
+      if (panel && panel.hidden) return;
+      loadDashboardData(true);
+    }, 60000);
 
     // 탭을 다시 활성화하거나 포커스를 받을 때도 24시간 만료를 확인합니다.
     ['focus', 'pageshow'].forEach((ev) => window.addEventListener(ev, () => {
@@ -6913,10 +7248,13 @@
     dashboardStatus: () => state.dashboardStatus,
     hasDashboardData: () => Boolean(state.dashboardData),
     reloadDashboard: () => loadDashboardData(true),
+    role: () => currentRole(),
+    category: () => state.category,
+    goHome: () => goHomeMain(),
     parseRecipe,
     serializeRecipeBody,
     recipeScale: () => state.recipeScale,
-    version: '2.8.0'
+    version: '2.9.0'
   };
 
   init().catch((err) => {

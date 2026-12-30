@@ -122,10 +122,15 @@ create table if not exists public.site_tab_labels (
 
 -- 회원 계정 (랜덤 솔트 + SHA-256 해시, 세션 토큰)
 -- ※ 비밀번호 평문은 어디에도 저장하지 않습니다.
--- [관리자 권한 role] member(기본값) | admin
+-- [회원 등급 role] member(기본값 · 일반) | vip | admin
+--   · member(일반): 자료실 탭만 보입니다.
+--   · vip: 원가율 계산 · 식자재 · 레시피 · 자료실 4개 탭만 보입니다.
+--   · admin: 전체 메뉴 + 메인 배민/쿠팡 7일 판매 그래프·정산 대시보드.
+--   · 비회원(로그아웃): 메뉴 탭이 전부 숨겨지고 로그인 안내만 보입니다.
 --   · 최고 관리자 dldydtjq159 는 항상 admin 이며 본인 권한을 회수할 수 없습니다.
---   · 다른 계정에 관리자 권한을 줄 때(DB 모드 SQL 예시):
+--   · 등급 변경(DB 모드 SQL 예시):
 --       update public.accounts set role = 'admin'  where user_id = '아이디';
+--       update public.accounts set role = 'vip'    where user_id = '아이디';
 --       update public.accounts set role = 'member' where user_id = '아이디';
 --   · 브라우저 미리보기 모드(또는 DB 연결 전)에서는 같은 목록을
 --     localStorage 'bossTalk.adminGrants.v1' 에 저장하며, 화면의
@@ -134,7 +139,7 @@ create table if not exists public.site_tab_labels (
 create table if not exists public.accounts (
   user_id text primary key check (user_id ~ '^[a-z0-9_]{4,20}$'),
   nickname text not null check (char_length(btrim(nickname)) between 2 and 12),
-  role text not null default 'member' check (role in ('member', 'admin')),
+  role text not null default 'member' check (role in ('member', 'vip', 'admin')),
   salt text not null check (char_length(salt) >= 16),
   password_hash text not null check (password_hash ~ '^[0-9a-f]{64}$'),
   token text not null unique,
@@ -631,7 +636,7 @@ begin
 end;
 $$;
 
--- 5-8) 관리자 권한 부여/회수: 관리자 토큰일 때만, 최고 관리자(dldydtjq159)는 변경 불가
+-- 5-8) 회원 등급 변경(일반/VIP/관리자): 관리자 토큰일 때만, 최고 관리자(dldydtjq159)는 변경 불가
 create or replace function public.set_account_role_as_admin(
   p_token text,
   p_target_user_id text,
@@ -661,7 +666,7 @@ begin
     return jsonb_build_object('ok', false, 'reason', 'owner_locked');
   end if;
 
-  if v_new_role is null or v_new_role not in ('admin', 'member') then
+  if v_new_role is null or v_new_role not in ('admin', 'vip', 'member') then
     return jsonb_build_object('ok', false, 'reason', 'invalid_role');
   end if;
 
@@ -675,6 +680,32 @@ begin
   end if;
 
   return jsonb_build_object('ok', true, 'user_id', v_target, 'role', v_new_role);
+end;
+$$;
+
+-- 5-8-0) 본인 등급 조회: 로그인 토큰의 현재 등급만 반환 (비밀번호·토큰 없음)
+--    · 관리자가 등급을 바꾼 뒤 새로고침만으로 화면 등급이 바로 반영되도록
+create or replace function public.get_my_role(p_token text)
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_role text;
+begin
+  select role into v_role
+  from public.accounts
+  where token = coalesce(p_token, '')
+  limit 1;
+
+  if v_role is null then
+    return null;
+  end if;
+  if v_role not in ('member', 'vip', 'admin') then
+    return 'member';
+  end if;
+  return v_role;
 end;
 $$;
 
@@ -1162,6 +1193,7 @@ revoke all on function public.delete_comment_as(bigint, text) from public;
 revoke all on function public.get_dashboard_snapshot(text) from public;
 revoke all on function public.list_accounts_as_admin(text) from public;
 revoke all on function public.set_account_role_as_admin(text, text, text) from public;
+revoke all on function public.get_my_role(text) from public;
 revoke all on function public.delete_account_as_admin(text, text) from public;
 revoke all on function public.add_board_as_admin(text, text, text, boolean, text) from public;
 revoke all on function public.set_board_parent_as_admin(text, text, text) from public;
@@ -1180,6 +1212,7 @@ grant execute on function public.delete_comment_as(bigint, text) to anon, authen
 grant execute on function public.get_dashboard_snapshot(text) to anon, authenticated;
 grant execute on function public.list_accounts_as_admin(text) to anon, authenticated;
 grant execute on function public.set_account_role_as_admin(text, text, text) to anon, authenticated;
+grant execute on function public.get_my_role(text) to anon, authenticated;
 grant execute on function public.delete_account_as_admin(text, text) to anon, authenticated;
 grant execute on function public.add_board_as_admin(text, text, text, boolean, text) to anon, authenticated;
 grant execute on function public.set_board_parent_as_admin(text, text, text) to anon, authenticated;

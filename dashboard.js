@@ -1018,6 +1018,200 @@
     root.append(foot);
   }
 
+  /* ===================== 메인 화면: 좌 배민 / 우 쿠팡 최근 7일 판매 그래프 =====================
+     · app.js 가 관리자 로그인 시에만 #mainSalesPanel 을 보여 주고,
+       비회원·일반·VIP 에게는 패널 자체를 숨김 + clearData 로 내용을 비웁니다.
+     · 데이터 소스: get_dashboard_snapshot payload 의 baemin / coupang 각각
+         daily7.days[{date, amount, count, holiday}]  (또는 daily_7d.daily[{date, amount, count}])
+     · 전일 대비: 마지막 판매일(amount>0)과 그 직전의 비휴무 영업일을 비교합니다. */
+  const MAIN_CARD_IDS = { baemin: 'mainSalesBaemin', coupang: 'mainSalesCoupang' };
+  const MAIN_PLATFORM_LABEL = { baemin: '배민', coupang: '쿠팡이츠' };
+
+  function localTodayStr() {
+    const n = new Date();
+    return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
+  }
+
+  function extractDailyDays(d) {
+    const out = [];
+    const push = (arr) => {
+      if (!Array.isArray(arr)) return;
+      arr.forEach((x) => {
+        if (!x || !x.date) return;
+        out.push({
+          date: String(x.date),
+          amount: Number(x.amount) || 0,
+          count: Number(x.count) || 0,
+          holiday: Boolean(x.holiday)
+        });
+      });
+    };
+    if (d && d.daily7) push(d.daily7.days);
+    if (!out.length && d && d.daily_7d) push(d.daily_7d.daily);
+    if (!out.length && d && Array.isArray(d.days)) push(d.days);
+    out.sort((a, b) => a.date.localeCompare(b.date));
+    return out;
+  }
+
+  function analyzeDailyDays(days) {
+    if (!days.length) return null;
+    let latestIdx = -1;
+    for (let i = days.length - 1; i >= 0; i--) {
+      if (days[i].amount > 0) { latestIdx = i; break; }
+    }
+    if (latestIdx < 0) latestIdx = days.length - 1; // 전부 0원이면 마지막 날 기준
+    const latest = days[latestIdx];
+    const trailing = days.slice(latestIdx + 1);
+    let prevIdx = -1;
+    for (let i = latestIdx - 1; i >= 0; i--) {
+      if (!days[i].holiday) { prevIdx = i; break; }
+    }
+    const prev = prevIdx >= 0 ? days[prevIdx] : null;
+    const skipped = prevIdx >= 0 && prevIdx < latestIdx - 1
+      ? days.slice(prevIdx + 1, latestIdx).filter((x) => x.holiday)
+      : [];
+    const delta = prev ? latest.amount - prev.amount : null;
+    const pct = (prev && prev.amount > 0 && delta != null) ? (delta / prev.amount) * 100 : null;
+    return { latestIdx, latest, prevIdx, prev, skipped, trailing, delta, pct };
+  }
+
+  function mainEmptyBox(message) {
+    const box = el('div', 'ms-empty');
+    box.setAttribute('role', 'status');
+    box.append(el('span', 'ms-empty-ic', '📊'), el('p', 'ms-empty-text', message));
+    return box;
+  }
+
+  function renderMainPlaceholder(message) {
+    const updated = document.getElementById('mainSalesUpdated');
+    if (updated) updated.textContent = '기준 시각: —';
+    Object.keys(MAIN_CARD_IDS).forEach((key) => {
+      const root = document.getElementById(MAIN_CARD_IDS[key]);
+      if (!root) return;
+      root.textContent = '';
+      root.append(mainEmptyBox(message || LOADING_NOTICE));
+    });
+  }
+
+  function mainDeltaInfo(a) {
+    if (!a || !a.prev || a.delta == null) {
+      return { cls: 'none', text: '비교할 전 영업일이 없어요', arrow: '' };
+    }
+    const d = a.delta;
+    if (d === 0) return { cls: 'flat', text: '0원 (변동 없음)', arrow: '–' };
+    const sign = d > 0 ? '+' : '-';
+    const pctPart = a.pct != null ? ` (${sign}${Math.abs(a.pct).toFixed(1)}%)` : ' (전일 0원)';
+    return {
+      cls: d > 0 ? 'up' : 'down',
+      arrow: d > 0 ? '▲' : '▼',
+      text: `${sign}${fmtNum(Math.abs(d))}원${pctPart}`
+    };
+  }
+
+  function renderMainCard(key, d) {
+    const root = document.getElementById(MAIN_CARD_IDS[key]);
+    if (!root) return;
+    root.textContent = '';
+    const days = extractDailyDays(d);
+    const a = analyzeDailyDays(days);
+    if (!a) {
+      root.append(mainEmptyBox('아직 표시할 일일 판매 데이터가 없어요.'));
+      return;
+    }
+
+    // 상단: 배지 + 최근 판매일
+    const top = el('div', 'ms-top');
+    top.append(el('span', 'ms-badge', MAIN_PLATFORM_LABEL[key]));
+    const latestNote = el('span', 'ms-date');
+    latestNote.textContent = `최근 판매일 ${mdw(a.latest.date)}`;
+    top.append(latestNote);
+
+    // 대표 금액 + 건수
+    const hero = el('div', 'ms-hero');
+    hero.append(el('strong', 'ms-amount', fmtWon(a.latest.amount)));
+    hero.append(el('span', 'ms-count', `${fmtNum(a.latest.count)}건`));
+
+    // 전일 대비 배지 + 비교 기준
+    const info = mainDeltaInfo(a);
+    const deltaRow = el('div', 'ms-delta-row');
+    const badge = el('span', `ms-delta ms-delta--${info.cls}`);
+    if (info.arrow) badge.append(el('span', 'ms-delta-arrow', info.arrow));
+    badge.append(el('span', 'ms-delta-text', info.text));
+    deltaRow.append(badge);
+    if (a.prev) {
+      const isYesterday = a.prevIdx === a.latestIdx - 1;
+      let basis = isYesterday ? `전일(${md(a.prev.date)}) 대비` : `직전 영업일(${md(a.prev.date)}) 대비`;
+      if (a.skipped.length) basis += ` · ${a.skipped.map((x) => md(x.date)).join(', ')} 휴무 제외`;
+      deltaRow.append(el('span', 'ms-basis', basis));
+    }
+    const trailingNote = el('p', 'ms-trailing');
+    if (a.trailing.length) {
+      const today = localTodayStr();
+      const parts = a.trailing.map((x) => {
+        if (x.date === today) return x.holiday ? `오늘(${md(x.date)})은 휴무예요` : `오늘(${md(x.date)})은 아직 판매 전이에요`;
+        return x.holiday ? `${md(x.date)} 휴무` : `${md(x.date)} 판매 전`;
+      });
+      trailingNote.textContent = parts.join(' · ');
+    } else {
+      trailingNote.hidden = true;
+    }
+
+    // 최근 7일 막대 그래프
+    const maxAmount = days.reduce((m, x) => Math.max(m, x.amount), 0);
+    const chart = el('div', 'ms-chart');
+    chart.setAttribute('role', 'img');
+    const ariaParts = days.map((x) => `${mdw(x.date)} ${x.holiday ? '휴무 ' : ''}${fmtWon(x.amount)} ${fmtNum(x.count)}건`);
+    chart.setAttribute('aria-label', `${MAIN_PLATFORM_LABEL[key]} 최근 ${days.length}일 판매 막대 그래프. ${ariaParts.join(', ')}.`);
+    days.forEach((x, i) => {
+      const col = el('div', 'ms-col');
+      if (x.amount <= 0) col.classList.add('is-zero');
+      if (x.holiday) col.classList.add('is-holiday');
+      if (i === a.latestIdx) col.classList.add('is-latest');
+      col.title = `${mdw(x.date)} · ${fmtWon(x.amount)} · ${fmtNum(x.count)}건${x.holiday ? ' (휴무)' : ''}`;
+      col.append(el('span', 'ms-col-val', fmtShort(x.amount)));
+      const track = el('div', 'ms-col-track');
+      const bar = el('div', 'ms-col-bar');
+      if (x.amount > 0 && maxAmount > 0) {
+        const pct = Math.max(6, Math.round((x.amount / maxAmount) * 1000) / 10);
+        bar.style.height = `${pct}%`;
+      } else {
+        bar.style.height = '3px';
+      }
+      track.append(bar);
+      col.append(track);
+      const dayLabel = el('span', 'ms-col-day', md(x.date));
+      col.append(dayLabel);
+      chart.append(col);
+    });
+
+    // 최근 7일 합계
+    const totalAmount = days.reduce((s, x) => s + x.amount, 0);
+    const totalCount = days.reduce((s, x) => s + x.count, 0);
+    const foot = el('div', 'ms-foot');
+    foot.append(
+      el('span', 'ms-foot-label', `최근 ${days.length}일 합계`),
+      el('strong', 'ms-foot-val', `${fmtWon(totalAmount)} · ${fmtNum(totalCount)}건`)
+    );
+
+    root.append(top, hero, deltaRow);
+    if (!trailingNote.hidden) root.append(trailingNote);
+    root.append(chart, foot);
+  }
+
+  function renderMainSales() {
+    const updated = document.getElementById('mainSalesUpdated');
+    if (!DATA) {
+      renderMainPlaceholder(LOADING_NOTICE);
+      return;
+    }
+    if (updated) {
+      const stamp = DATA.updatedAt || DATA.updated_at || '';
+      updated.textContent = `기준 시각: ${stamp || '—'}`;
+    }
+    renderMainCard('baemin', DATA.baemin);
+    renderMainCard('coupang', DATA.coupang);
+  }
+
   /* ===================== 안내 문구 (데이터 없음 / 초기화 전) ===================== */
   function renderNotice(root, message) {
     root.textContent = '';
@@ -1035,6 +1229,7 @@
     });
     const combinedRoot = document.getElementById(COMBINED_ROOT_ID);
     if (combinedRoot) renderNotice(combinedRoot, text);
+    renderMainPlaceholder(text);
   }
 
   function showSetupNotice() { showNotice(SETUP_NOTICE); }
@@ -1053,6 +1248,7 @@
     DATA = data;
     PLATFORMS.forEach(({ key }) => render(key));
     renderCombined();
+    renderMainSales();
     return true;
   }
 
@@ -1064,7 +1260,7 @@
   }
 
   window.BOSS_DASHBOARD = {
-    version: '2.3.0',
+    version: '2.9.0',
     setupNotice: SETUP_NOTICE,
     loadingNotice: LOADING_NOTICE,
     expiredNotice: EXPIRED_NOTICE,
@@ -1078,7 +1274,7 @@
     setCombinedLabel,
     hasData: () => Boolean(DATA)
   };
-  window.__BOSS_TALK_DASH__ = { version: '2.3.0', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE) };
+  window.__BOSS_TALK_DASH__ = { version: '2.9.0', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE) };
 
   /* 시작 상태: 데이터 로드 전 — 로딩 안내 문구 */
   clearData();

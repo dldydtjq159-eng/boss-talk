@@ -14,7 +14,7 @@
 <meta name="description" content="김경영 요리연구소 사장님 톡 — 배달·자영업 사장님 소통방 &amp; 자료실. 매출·정산, 배민, 쿠팡, 식자재, 리뷰·CS, 자료 공유까지">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-<link rel="stylesheet" href="style.css?v=2.8.0">
+<link rel="stylesheet" href="style.css?v=2.9.0">
 <link rel="stylesheet" href="store-control.css?v=2.6.4">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2316181D'/%3E%3Crect x='0' y='0' width='8' height='64' fill='%23E23744'/%3E%3Cpath d='M18 20h34a5 5 0 0 1 5 5v17a5 5 0 0 1-5 5H37l-9 8v-8H18a5 5 0 0 1-5-5V25a5 5 0 0 1 5-5z' fill='%23F5C76A'/%3E%3Cpath d='M24 29h22M24 36h14' stroke='%2316181D' stroke-width='3.5' stroke-linecap='round'/%3E%3C/svg%3E">
 </head>
@@ -91,7 +91,7 @@
     <div class="hero">
       <div class="hero-main">
         <p class="hero-eyebrow"><span class="pulse-dot" aria-hidden="true"></span>KIM KYUNG YOUNG FOOD LAB</p>
-        <h1 class="hero-title">김경영 요리연구소</h1>
+        <h1 class="hero-title hero-title--home" id="heroHomeTitle" role="button" tabindex="0" title="메인 화면으로" aria-label="김경영 요리연구소 — 메인 화면으로">김경영 요리연구소</h1>
         <p class="hero-subtitle"><span class="hero-brand">사장님 톡</span> · 배달·자영업 소통방 &amp; 자료실</p>
         <p class="hero-desc">매출·정산, 배민, 쿠팡, 식자재, 리뷰 대응, 자료 공유까지 — 혼자 고민하지 말고 같이 이야기해요.</p>
       </div>
@@ -101,6 +101,38 @@
         <div class="stat"><strong id="statComments">0</strong><span>댓글</span></div>
       </div>
     </div>
+
+    <!-- ================= 비회원: 로그인 안내 카드 (메인 영역 전용) ================= -->
+    <section class="guest-gate" id="guestGate" hidden aria-label="회원 전용 안내">
+      <span class="guest-gate-ic" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10.5" width="16" height="11" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.5" r="1.4"/><path d="M12 16.9v2.2"/></svg>
+      </span>
+      <p class="guest-gate-eyebrow">김경영 요리연구소 · 사장님 톡</p>
+      <h2 class="guest-gate-title">사장님 톡은 회원 전용이에요</h2>
+      <p class="guest-gate-desc">로그인하면 등급에 맞는 메뉴가 열려요.<br><strong>일반</strong>은 자료실, <strong>VIP</strong>는 원가율 계산·식자재·레시피·자료실, <strong>관리자</strong>는 전체 메뉴와 매출 그래프를 볼 수 있어요.</p>
+      <div class="guest-gate-actions">
+        <button class="btn btn-primary" id="guestLoginBtn" type="button">로그인</button>
+        <button class="btn btn-quiet" id="guestSignupBtn" type="button">회원가입</button>
+      </div>
+    </section>
+
+    <!-- ================= 메인: 좌 배민 / 우 쿠팡 최근 7일 판매 그래프 (관리자 + 전체 탭에서만) ================= -->
+    <section class="main-sales" id="mainSalesPanel" hidden aria-label="배민·쿠팡 최근 7일 판매 현황">
+      <div class="main-sales-head">
+        <div class="main-sales-title-box">
+          <p class="main-sales-eyebrow"><span class="main-sales-live-dot" aria-hidden="true"></span>실시간 매출</p>
+          <h2 class="main-sales-title">배민 · 쿠팡 최근 7일 판매</h2>
+          <p class="main-sales-meta" id="mainSalesUpdated">기준 시각: —</p>
+        </div>
+        <button class="main-sales-refresh" id="mainSalesRefreshBtn" type="button" aria-label="매출 데이터 새로고침">
+          <span class="main-sales-refresh-ic" aria-hidden="true">↻</span><span>새로고침</span>
+        </button>
+      </div>
+      <div class="main-sales-grid">
+        <article class="ms-card ms-card--baemin" id="mainSalesBaemin" aria-label="배민 최근 7일 판매 그래프"></article>
+        <article class="ms-card ms-card--coupang" id="mainSalesCoupang" aria-label="쿠팡이츠 최근 7일 판매 그래프"></article>
+      </div>
+    </section>
 
     <div class="search-box" role="search">
       <svg class="search-ic" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
@@ -148,152 +180,175 @@
             <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 7h8"/><path d="M8 11h.01M12 11h.01M16 11h.01M8 15h.01M12 15h.01M16 15h.01M8 18.5h4"/></svg>
           </span>
           <div class="calc-head-text">
-            <h2 class="calc-title">실시간 원가율 계산기</h2>
-            <p class="calc-sub">100g당 가격과 사용량(g)으로 원가율을 계산하고, 배민·쿠팡이츠 수수료를 반영한 마진율까지 비교해요.</p>
+            <h2 class="calc-title">원가율 계산기</h2>
+            <p class="calc-sub">판매가와 재료 원가만 넣으면 원가율·남는 금액이 바로 나와요.</p>
           </div>
         </div>
 
-        <div class="calc-block">
-          <div class="calc-block-head">
-            <span class="calc-block-title">재료</span>
-            <span class="calc-block-hint">원가 = (100g당 가격 ÷ 100) × 사용량</span>
+        <!-- ① 판매가 -->
+        <div class="calc-step calc-step--sale">
+          <div class="calc-step-head">
+            <span class="calc-step-num" aria-hidden="true">1</span>
+            <span class="calc-step-title">판매가</span>
+            <span class="calc-step-hint">메뉴 한 개에 파는 가격</span>
+          </div>
+          <div class="calc-sale-field">
+            <input id="calcSalePrice" class="input calc-input calc-sale-input" type="number" inputmode="numeric" min="0" step="any" placeholder="예: 19900" autocomplete="off" aria-label="메뉴 판매가(원)">
+            <span class="calc-sale-unit">원</span>
+          </div>
+          <div class="calc-quick-prices" id="calcQuickPrices" role="group" aria-label="자주 쓰는 판매가">
+            <button type="button" class="calc-quick" data-quick-price="15000">15,000</button>
+            <button type="button" class="calc-quick" data-quick-price="19900">19,900</button>
+            <button type="button" class="calc-quick" data-quick-price="22900">22,900</button>
+            <button type="button" class="calc-quick" data-quick-price="25900">25,900</button>
+          </div>
+        </div>
+
+        <!-- ② 재료 원가 -->
+        <div class="calc-step">
+          <div class="calc-step-head">
+            <span class="calc-step-num" aria-hidden="true">2</span>
+            <span class="calc-step-title">재료 원가</span>
+            <span class="calc-step-hint">(100g당 가격 ÷ 100) × 사용량</span>
           </div>
           <div class="calc-rows" id="calcRows"></div>
           <button type="button" class="btn btn-quiet btn-sm calc-add" id="calcAddBtn">+ 재료 추가</button>
         </div>
 
-        <div class="calc-price-grid">
-          <div class="field">
-            <label class="label" for="calcSalePrice">메뉴 판매가(원)</label>
-            <input id="calcSalePrice" class="input calc-input" type="number" inputmode="numeric" min="0" step="any" placeholder="예: 19900" autocomplete="off">
-          </div>
-          <div class="field">
-            <label class="label" for="calcExtraCost">포장/기타 비용(원) <em class="label-opt">선택</em></label>
-            <input id="calcExtraCost" class="input calc-input" type="number" inputmode="numeric" min="0" step="any" placeholder="예: 800" autocomplete="off">
-          </div>
-        </div>
-
+        <!-- ③ 결과 요약 카드 -->
         <div class="calc-result" id="calcResult" data-level="none" aria-live="polite">
-          <div class="calc-res-main">
-            <span class="calc-res-label">원가율</span>
-            <strong class="calc-res-rate" id="calcRate">-</strong>
-            <span class="calc-res-note" id="calcRateNote">판매가를 입력하면 원가율이 나와요</span>
+          <div class="calc-sum-cell">
+            <span class="calc-sum-label">총 원가</span>
+            <strong class="calc-sum-val" id="calcTotalCost">0원</strong>
           </div>
-          <div class="calc-res-grid">
-            <div class="calc-res-item">
-              <span>총 원가</span>
-              <strong id="calcTotalCost">0원</strong>
-            </div>
-            <div class="calc-res-item">
-              <span>남는 금액</span>
-              <strong id="calcNet">-</strong>
-            </div>
+          <div class="calc-sum-cell calc-sum-cell--rate">
+            <span class="calc-sum-label">원가율</span>
+            <strong class="calc-sum-val calc-sum-val--rate" id="calcRate">-</strong>
           </div>
+          <div class="calc-sum-cell">
+            <span class="calc-sum-label">남는 금액</span>
+            <strong class="calc-sum-val" id="calcNet">-</strong>
+          </div>
+          <p class="calc-sum-note" id="calcRateNote">판매가를 입력하면 원가율이 나와요</p>
         </div>
 
-        <!-- ================= 플랫폼 수수료 반영 (배민·쿠팡이츠 체크 시 표시) ================= -->
-        <div class="calc-platform" id="calcPlatform">
-          <div class="calc-block-head">
-            <span class="calc-block-title">플랫폼 정산 반영</span>
-            <span class="calc-block-hint">체크한 플랫폼만 수수료를 계산해요</span>
-          </div>
-          <div class="plat-toggles" role="group" aria-label="플랫폼 선택">
-            <label class="plat-toggle plat-toggle--baemin" for="calcPlatBaemin">
-              <input type="checkbox" class="plat-check" id="calcPlatBaemin">
-              <span class="plat-toggle-box" aria-hidden="true"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
-              <span class="plat-toggle-badge">배민</span>
-              <span class="plat-toggle-text">배민 수수료 반영</span>
-            </label>
-            <label class="plat-toggle plat-toggle--coupang" for="calcPlatCoupang">
-              <input type="checkbox" class="plat-check" id="calcPlatCoupang">
-              <span class="plat-toggle-box" aria-hidden="true"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
-              <span class="plat-toggle-badge">쿠팡이츠</span>
-              <span class="plat-toggle-text">쿠팡이츠 수수료 반영</span>
-            </label>
-          </div>
+        <!-- 상세: 포장비 · 플랫폼 수수료 계산 (기본 접힘) -->
+        <details class="calc-details" id="calcDetails">
+          <summary class="calc-details-sum">
+            <span class="calc-details-sum-text">포장비 · 배민/쿠팡 수수료 계산</span>
+            <span class="calc-details-caret" aria-hidden="true">▾</span>
+          </summary>
+          <div class="calc-details-body">
+            <div class="field">
+              <label class="label" for="calcExtraCost">포장/기타 비용(원) <em class="label-opt">선택</em></label>
+              <input id="calcExtraCost" class="input calc-input" type="number" inputmode="numeric" min="0" step="any" placeholder="예: 800" autocomplete="off">
+            </div>
 
-          <div class="plat-grid" id="calcPlatGrid">
-            <!-- 배민 카드 -->
-            <section class="plat-card plat-card--baemin" id="calcBaeminCard" hidden aria-label="배민 수수료 반영 결과">
-              <div class="plat-card-head">
-                <span class="plat-badge">배민</span>
-                <strong class="plat-card-title">배민 정산 반영</strong>
+            <!-- ================= 플랫폼 수수료 반영 (배민·쿠팡이츠 체크 시 표시) ================= -->
+            <div class="calc-platform" id="calcPlatform">
+              <div class="calc-block-head">
+                <span class="calc-block-title">플랫폼 정산 반영</span>
+                <span class="calc-block-hint">체크한 플랫폼만 수수료를 계산해요</span>
               </div>
-              <div class="plat-fields">
-                <label class="plat-field">
-                  <span>중개수수료(%)</span>
-                  <input id="calcBaeminFee" class="input calc-input plat-fee" type="number" inputmode="decimal" min="0" max="100" step="0.1" value="7.8" autocomplete="off">
+              <div class="plat-toggles" role="group" aria-label="플랫폼 선택">
+                <label class="plat-toggle plat-toggle--baemin" for="calcPlatBaemin">
+                  <input type="checkbox" class="plat-check" id="calcPlatBaemin">
+                  <span class="plat-toggle-box" aria-hidden="true"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+                  <span class="plat-toggle-badge">배민</span>
+                  <span class="plat-toggle-text">배민 수수료 반영</span>
                 </label>
-                <label class="plat-field">
-                  <span>즉시할인(원)</span>
-                  <input id="calcBaeminDiscount" class="input calc-input plat-discount" type="number" inputmode="numeric" min="0" step="any" value="0" autocomplete="off">
-                </label>
-                <label class="plat-field">
-                  <span>배달비 부담(원)</span>
-                  <input id="calcBaeminDelivery" class="input calc-input plat-delivery" type="number" inputmode="numeric" min="0" step="any" value="3400" autocomplete="off">
+                <label class="plat-toggle plat-toggle--coupang" for="calcPlatCoupang">
+                  <input type="checkbox" class="plat-check" id="calcPlatCoupang">
+                  <span class="plat-toggle-box" aria-hidden="true"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+                  <span class="plat-toggle-badge">쿠팡이츠</span>
+                  <span class="plat-toggle-text">쿠팡이츠 수수료 반영</span>
                 </label>
               </div>
-              <div class="plat-result" id="calcBaeminResult" data-level="none" aria-live="polite">
-                <div class="plat-res-top">
-                  <div class="plat-res-main">
-                    <span class="plat-res-label">최종 마진율</span>
-                    <strong class="plat-res-rate" id="calcBaeminMargin">-</strong>
-                    <span class="plat-res-note" id="calcBaeminNote">판매가를 입력하면 마진율이 나와요</span>
-                  </div>
-                  <div class="plat-res-net">
-                    <span>최종 남는 금액</span>
-                    <strong id="calcBaeminNet">-</strong>
-                  </div>
-                </div>
-                <dl class="plat-res-rows">
-                  <div><dt>중개수수료</dt><dd id="calcBaeminCommission">0원</dd></div>
-                  <div><dt>총 플랫폼 공제</dt><dd id="calcBaeminDeduct">0원</dd></div>
-                </dl>
-                <p class="plat-formula" id="calcBaeminFormula">판매가를 입력하면 계산돼요</p>
-              </div>
-            </section>
 
-            <!-- 쿠팡이츠 카드 -->
-            <section class="plat-card plat-card--coupang" id="calcCoupangCard" hidden aria-label="쿠팡이츠 수수료 반영 결과">
-              <div class="plat-card-head">
-                <span class="plat-badge">쿠팡이츠</span>
-                <strong class="plat-card-title">쿠팡이츠 정산 반영</strong>
-              </div>
-              <div class="plat-fields">
-                <label class="plat-field">
-                  <span>중개수수료(%)</span>
-                  <input id="calcCoupangFee" class="input calc-input plat-fee" type="number" inputmode="decimal" min="0" max="100" step="0.1" value="7.8" autocomplete="off">
-                </label>
-                <label class="plat-field">
-                  <span>즉시할인(원)</span>
-                  <input id="calcCoupangDiscount" class="input calc-input plat-discount" type="number" inputmode="numeric" min="0" step="any" value="0" autocomplete="off">
-                </label>
-                <label class="plat-field">
-                  <span>배달비 부담(원)</span>
-                  <input id="calcCoupangDelivery" class="input calc-input plat-delivery" type="number" inputmode="numeric" min="0" step="any" value="3400" autocomplete="off">
-                </label>
-              </div>
-              <div class="plat-result" id="calcCoupangResult" data-level="none" aria-live="polite">
-                <div class="plat-res-top">
-                  <div class="plat-res-main">
-                    <span class="plat-res-label">최종 마진율</span>
-                    <strong class="plat-res-rate" id="calcCoupangMargin">-</strong>
-                    <span class="plat-res-note" id="calcCoupangNote">판매가를 입력하면 마진율이 나와요</span>
+              <div class="plat-grid" id="calcPlatGrid">
+                <!-- 배민 카드 -->
+                <section class="plat-card plat-card--baemin" id="calcBaeminCard" hidden aria-label="배민 수수료 반영 결과">
+                  <div class="plat-card-head">
+                    <span class="plat-badge">배민</span>
+                    <strong class="plat-card-title">배민 정산 반영</strong>
                   </div>
-                  <div class="plat-res-net">
-                    <span>최종 남는 금액</span>
-                    <strong id="calcCoupangNet">-</strong>
+                  <div class="plat-fields">
+                    <label class="plat-field">
+                      <span>중개수수료(%)</span>
+                      <input id="calcBaeminFee" class="input calc-input plat-fee" type="number" inputmode="decimal" min="0" max="100" step="0.1" value="7.8" autocomplete="off">
+                    </label>
+                    <label class="plat-field">
+                      <span>즉시할인(원)</span>
+                      <input id="calcBaeminDiscount" class="input calc-input plat-discount" type="number" inputmode="numeric" min="0" step="any" value="0" autocomplete="off">
+                    </label>
+                    <label class="plat-field">
+                      <span>배달비 부담(원)</span>
+                      <input id="calcBaeminDelivery" class="input calc-input plat-delivery" type="number" inputmode="numeric" min="0" step="any" value="3400" autocomplete="off">
+                    </label>
                   </div>
-                </div>
-                <dl class="plat-res-rows">
-                  <div><dt>중개수수료</dt><dd id="calcCoupangCommission">0원</dd></div>
-                  <div><dt>총 플랫폼 공제</dt><dd id="calcCoupangDeduct">0원</dd></div>
-                </dl>
-                <p class="plat-formula" id="calcCoupangFormula">판매가를 입력하면 계산돼요</p>
+                  <div class="plat-result" id="calcBaeminResult" data-level="none" aria-live="polite">
+                    <div class="plat-res-top">
+                      <div class="plat-res-main">
+                        <span class="plat-res-label">최종 마진율</span>
+                        <strong class="plat-res-rate" id="calcBaeminMargin">-</strong>
+                        <span class="plat-res-note" id="calcBaeminNote">판매가를 입력하면 마진율이 나와요</span>
+                      </div>
+                      <div class="plat-res-net">
+                        <span>최종 남는 금액</span>
+                        <strong id="calcBaeminNet">-</strong>
+                      </div>
+                    </div>
+                    <dl class="plat-res-rows">
+                      <div><dt>중개수수료</dt><dd id="calcBaeminCommission">0원</dd></div>
+                      <div><dt>총 플랫폼 공제</dt><dd id="calcBaeminDeduct">0원</dd></div>
+                    </dl>
+                    <p class="plat-formula" id="calcBaeminFormula">판매가를 입력하면 계산돼요</p>
+                  </div>
+                </section>
+
+                <!-- 쿠팡이츠 카드 -->
+                <section class="plat-card plat-card--coupang" id="calcCoupangCard" hidden aria-label="쿠팡이츠 수수료 반영 결과">
+                  <div class="plat-card-head">
+                    <span class="plat-badge">쿠팡이츠</span>
+                    <strong class="plat-card-title">쿠팡이츠 정산 반영</strong>
+                  </div>
+                  <div class="plat-fields">
+                    <label class="plat-field">
+                      <span>중개수수료(%)</span>
+                      <input id="calcCoupangFee" class="input calc-input plat-fee" type="number" inputmode="decimal" min="0" max="100" step="0.1" value="7.8" autocomplete="off">
+                    </label>
+                    <label class="plat-field">
+                      <span>즉시할인(원)</span>
+                      <input id="calcCoupangDiscount" class="input calc-input plat-discount" type="number" inputmode="numeric" min="0" step="any" value="0" autocomplete="off">
+                    </label>
+                    <label class="plat-field">
+                      <span>배달비 부담(원)</span>
+                      <input id="calcCoupangDelivery" class="input calc-input plat-delivery" type="number" inputmode="numeric" min="0" step="any" value="3400" autocomplete="off">
+                    </label>
+                  </div>
+                  <div class="plat-result" id="calcCoupangResult" data-level="none" aria-live="polite">
+                    <div class="plat-res-top">
+                      <div class="plat-res-main">
+                        <span class="plat-res-label">최종 마진율</span>
+                        <strong class="plat-res-rate" id="calcCoupangMargin">-</strong>
+                        <span class="plat-res-note" id="calcCoupangNote">판매가를 입력하면 마진율이 나와요</span>
+                      </div>
+                      <div class="plat-res-net">
+                        <span>최종 남는 금액</span>
+                        <strong id="calcCoupangNet">-</strong>
+                      </div>
+                    </div>
+                    <dl class="plat-res-rows">
+                      <div><dt>중개수수료</dt><dd id="calcCoupangCommission">0원</dd></div>
+                      <div><dt>총 플랫폼 공제</dt><dd id="calcCoupangDeduct">0원</dd></div>
+                    </dl>
+                    <p class="plat-formula" id="calcCoupangFormula">판매가를 입력하면 계산돼요</p>
+                  </div>
+                </section>
               </div>
-            </section>
+            </div>
           </div>
-        </div>
+        </details>
 
         <div class="calc-actions">
           <button type="button" class="btn btn-quiet" id="calcResetBtn">초기화</button>
@@ -524,7 +579,7 @@
     <div class="role-head">
       <div>
         <h2 id="roleTitle">회원 · 권한 관리</h2>
-        <p class="dialog-desc role-desc">회원 목록에서 관리자 권한을 주고 회수할 수 있어요. 관리자 권한이 있는 계정만 배민·쿠팡 정산 대시보드를 볼 수 있고, 최고 관리자는 본인 권한을 회수할 수 없어요.</p>
+        <p class="dialog-desc role-desc">회원마다 등급을 <strong>일반 · VIP · 관리자</strong> 중에서 골라 바로 바꿀 수 있어요. <strong>일반</strong>은 자료실만, <strong>VIP</strong>는 원가율 계산·식자재·레시피·자료실, <strong>관리자</strong>는 전체 메뉴와 배민·쿠팡 매출 그래프·정산 대시보드를 볼 수 있어요. 최고 관리자는 등급을 바꿀 수 없어요.</p>
       </div>
       <div class="role-head-actions">
         <button class="icon-btn role-refresh-btn" id="roleRefreshBtn" type="button" aria-label="회원 목록 새로고침" title="회원 목록 새로고침">↻</button>
@@ -534,7 +589,7 @@
       </div>
     </div>
     <div class="role-summary-row">
-      <span class="role-summary" id="roleSummary">총 —명 · 관리자 —명</span>
+      <span class="role-summary" id="roleSummary">총 —명 · 관리자 —명 · VIP —명 · 일반 —명</span>
       <input id="roleSearchInput" class="input role-search-input" type="search" placeholder="아이디·닉네임 검색" aria-label="회원 아이디·닉네임 검색" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
     </div>
     <ul class="role-list" id="roleList" aria-live="polite"></ul>
@@ -811,9 +866,9 @@
 </div>
 
 <script src="config.js?v=2.6.4"></script>
-<script src="dashboard.js?v=2.6.4"></script>
+<script src="dashboard.js?v=2.9.0"></script>
 <script src="menu-catalog.js?v=2.6.4"></script>
 <script src="store-control.js?v=2.6.4"></script>
-<script src="app.js?v=2.8.0"></script>
+<script src="app.js?v=2.9.0"></script>
 </body>
 </html>
