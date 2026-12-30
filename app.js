@@ -127,9 +127,10 @@
   }
 
   /* ===================== 공지 상단 고정 (DB 스키마 변경 없이) =====================
-     · posts 테이블에 pin/notice 컬럼이 없으므로, 관리자가 글쓰기에서 ‘공지로 상단 고정’을 체크하면
+     · posts 테이블에 pin/notice 컬럼이 없으므로, 최고 관리자가 글쓰기에서 ‘공지로 상단 고정’을 체크하면
        제목 앞에 `[공지] ` 접두어를 붙여 저장합니다 (기존 posts 구조 그대로 · 최대 80자 안에서).
-     · 목록에서는 접두어를 떼고 보여 주고, `📌 상단 고정` 배지 + 맨 위 정렬로 표시합니다. */
+     · 목록에서는 접두어를 떼고 보여 주고, `📌 상단 고정` 배지 + 맨 위 정렬로 표시합니다.
+     · 최고 관리자(dldydtjq159)가 쓴 글의 `[공지]` 접두어만 공지로 인정해 일반/VIP 회원이 제목으로 흉내 못 내게 합니다. */
   const NOTICE_PREFIX_RE = /^\s*\[공지\]\s*/;
 
   function parseNoticeTitle(title) {
@@ -140,8 +141,15 @@
     return { pinned: true, title: clean || raw };
   }
 
+  function noticeInfoOf(post) {
+    const raw = String((post && post.title) || '');
+    if (!post || normalizeUserId(post.author_id) !== ADMIN_ID) return { pinned: false, title: raw };
+    const info = parseNoticeTitle(raw);
+    return info.pinned ? info : { pinned: false, title: raw };
+  }
+
   function isNoticePost(post) {
-    return Boolean(post && parseNoticeTitle(post.title).pinned);
+    return noticeInfoOf(post).pinned;
   }
 
   function charLength(text) {
@@ -5517,7 +5525,7 @@
   /* ===================== 레시피 카드 / 상세 보기 (배수 환산) ===================== */
   function buildRecipeCard(post, parsed, index, animate) {
     const recipe = parsed.recipe;
-    const noticeInfo = parseNoticeTitle(post.title);
+    const noticeInfo = noticeInfoOf(post);
     const card = document.createElement('article');
     card.className = 'post-card recipe-card' + (noticeInfo.pinned ? ' is-notice' : '');
     card.tabIndex = 0;
@@ -6134,7 +6142,7 @@
   }
 
   function buildPostCard(post, index, animate) {
-    const noticeInfo = parseNoticeTitle(post.title);
+    const noticeInfo = noticeInfoOf(post);
     const card = document.createElement('article');
     card.className = 'post-card' + (noticeInfo.pinned ? ' is-notice' : '');
     card.tabIndex = 0;
@@ -7221,7 +7229,7 @@
   }
 
   function buildPostRow(post, parsedRecipe) {
-    const info = parseNoticeTitle(post.title);
+    const info = noticeInfoOf(post);
     const row = document.createElement('button');
     row.type = 'button';
     row.className = 'bt-row' + (info.pinned ? ' is-notice' : '');
@@ -7821,7 +7829,7 @@
 
     const title = document.createElement('h1');
     title.className = 'post-title';
-    title.textContent = parseNoticeTitle(post.title).title;
+    title.textContent = noticeInfoOf(post).title;
 
     const meta = div('post-meta');
     meta.append(avatarEl(post.nickname, 28), span('post-author', post.nickname));
@@ -8701,7 +8709,7 @@
     const pinRow = $('composePinRow');
     const pinBox = $('postPinNotice');
     if (pinRow && pinBox) {
-      const canPin = currentRole() === 'admin';
+      const canPin = currentRole() === 'admin' && isOwnerId(state.session.userId);
       pinRow.hidden = !canPin;
       pinBox.checked = false;
     }
@@ -8748,7 +8756,7 @@
     if (title.length < 2) fail('postTitle', 'postTitleError', '제목은 2자 이상 입력해 주세요.');
     else if (title.length > 80) fail('postTitle', 'postTitleError', '제목은 80자까지 입력할 수 있어요.');
     const pinBox = $('postPinNotice');
-    const pinNotice = Boolean(pinBox && pinBox.checked && currentRole() === 'admin');
+    const pinNotice = Boolean(pinBox && pinBox.checked && currentRole() === 'admin' && isOwnerId(state.session.userId));
     if (pinNotice && title.length > 75) fail('postTitle', 'postTitleError', '공지로 고정할 때는 제목을 75자까지 입력할 수 있어요.');
     if (body.length < 2) fail('postBody', 'postBodyError', '본문을 입력해 주세요.');
 
