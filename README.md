@@ -101,6 +101,15 @@ window.BOSS_TALK_CONFIG = {
 
 ## 4. 기능 요약
 
+- **멀티 기기 로그인 (v2.13.2)**:
+  - **왜 필요했나**: 예전에는 `public.accounts.token` 한 칸만 새 토큰으로 덮어써서, PC에서 로그인하면 폰(사파리·네이버 앱·홈 화면 PWA)이 바로 로그아웃됐습니다.
+  - **새 테이블 `public.account_sessions`** (RLS 켜고 정책 0개 · anon/authenticated 직접 접근 불가): `token`(PK) · `user_id`(→ `accounts` on delete cascade) · `created_at` · `expires_at`(기본 24시간) · `last_seen_at`. `(user_id)` · `(expires_at)` 인덱스.
+  - **로그인**: 기기·브라우저마다 새 세션 행을 추가합니다(24시간 유효). 이미 로그인한 다른 기기는 그대로 유지됩니다. 본인의 만료 세션은 정리하고, 활성 세션은 최근 10개까지만 남깁니다. `accounts.token`은 최신 토큰(하위 호환용)으로만 갱신하고 실제 인증에는 쓰지 않습니다.
+  - **로그아웃**: `logout_account(p_token)` RPC가 **그 기기의 토큰 행만** 삭제합니다. 다른 기기 로그인은 유지됩니다. `app.js`의 `logout()`이 화면을 즉시 정리한 뒤 이 RPC를 조용히 호출합니다.
+  - **토큰 인증 23개 RPC 일괄 교체**: `get_my_role` · `get_my_subscription` · `get_dashboard_snapshot` · `list_accounts_as_admin` · `delete_account_as_admin` · 게시판·메모·리뷰 자동 답글·매장 ON·OFF RPC 등이 모두 내부 함수 `resolve_account_by_token(p_token)`(세션 토큰 일치 + `expires_at > now()`)로 계정을 찾습니다. 그래서 로그아웃한 기기의 토큰과 24시간이 지난 토큰은 어떤 RPC에서도 거부됩니다.
+  - **기존 로그인 유지**: 마이그레이션이 현재 `accounts.token` 값을 `account_sessions`에 시딩하므로, 배포 시점에 로그인해 있던 기기는 끊기지 않습니다.
+  - **회원 추방**: `accounts` 행이 지워지면 `on delete cascade`로 그 계정의 모든 세션이 함께 삭제됩니다.
+  - 앱 버전 `v2.13.2` · `?v=2.13.2` · 푸터 `v2.13.2` · `sw.js` `CACHE_NAME = 'boss-talk-v2.13.2'`.
 - **버그·UX 다듬기 (v2.13.1)**:
   - **리뷰 사진 배지**: 리뷰 데이터에 사진 배열·개수(`photoCount` 등)가 없고 불리언 `hasPhoto` / `has_photo`(`true` / `'true'` / `1` / `'1'`)만 있을 때도 사진이 있는 리뷰로 인식해 `📷 사진 있음` 배지를 표시합니다. 실제 개수(배열 길이나 숫자)가 있을 때만 `📷 사진 N장`으로 표시합니다.
   - **캐시 무효화·버전 일치**: 앱 버전을 `v2.13.1`로 올리고 `index.html`의 모든 정적 자산(`style.css` · `store-control.css` · `config.js` · `dashboard.js` · `menu-catalog.js` · `store-control.js` · `app.js`)에 `?v=2.13.1`을 붙였습니다(`config.js`는 `2.6.4`에 멈춰 있던 것도 정리). 푸터 `footer-brand` 옆에 작은 `v2.13.1` 배지를 표시합니다. `sw.js`는 `CACHE_NAME = 'boss-talk-v2.13.1'`로 올리고 설치 시 `new Request(url, { cache: 'no-cache' })`로 최신 파일을 받으며, 활성화 시 `boss-talk-` 접두사의 이전 캐시를 삭제합니다.
@@ -295,6 +304,7 @@ window.BOSS_TALK_CONFIG = {
 - [x] 역북동 경쟁 매장 순위 팝업(v2.10.0) — 관리자 자동 표시 · 4업종 탭 · `24시간 동안 보지 않기` · `다시 보기` 버튼
 - [x] 모바일 화면으로 보기 ↔ PC 화면으로 보기(v2.10.0) — 430px 중앙 프레임, `localStorage` 유지
 - [x] `매장 ON·OFF` 메뉴·옵션 품절 안내에 `배민 4곳 + 쿠팡이츠 승인 3곳 동시 반영` 표기
+- [x] 멀티 기기 로그인(v2.13.2) — `public.account_sessions`(기기별 세션 · 24시간 · 최근 10개 유지 · RLS 잠금) · `login_account` 세션 추가 · `logout_account` 이 기기만 로그아웃 · 토큰 인증 RPC 23종 `resolve_account_by_token` 교체 · 기존 `accounts.token` 시딩으로 로그인 유지 · 추방 시 세션 cascade 삭제 · `v2.13.2`
 - [x] 버그·UX 다듬기(v2.13.1) — `hasPhoto`·`has_photo` 불리언 사진 배지(`📷 사진 있음` ↔ `📷 사진 N장`) · `?v=2.13.1` 버전 일치(`window.__BOSS_TALK__.version` · `config.js` 포함) · 푸터 `v2.13.1` · `sw.js` `boss-talk-v2.13.1` + `cache:'no-cache'` 설치 + 이전 캐시 삭제 · 리뷰 자동 답글 문구 정직화 + `subscription_required` 시 구독 팝업 · ≤420px 로그인 자동 로그인 줄바꿈 · 40px 터치 타깃 · 모바일에서 PC 미리보기 토글 숨김 · `리뷰·CS` 문구 정리
 - [x] 매장 자동 불러오기 · 비밀번호 눈 아이콘(v2.13.0) — 계정 행 `비밀번호` 입력칸(`type="password"` · `.pw-field` 눈 토글 · `autocomplete="off"`) + `매장 자동 불러오기` 버튼(로딩 스피너 · 미설정 시 정직 안내 · `WORKER_API_URL` 설정 시 `/api/stores/discover` HTTPS 호출 · 매장명 자동 입력 · 2곳 이상 샵인샵 자동 체크/목록 · `매장 N곳 자동 조회 완료` 배지 · 성공 시 비밀번호 즉시 비움) · 비밀번호는 Supabase/localStorage/sessionStorage/콘솔/저장 페이로드에 절대 미포함
 - [x] 리뷰 자동 답글 다중 계정·매장(v2.12.0) — `+ 계정 · 매장 추가`(최대 20개 · 플랫폼/아이디/매장명/샵인샵 감지/삭제) · `linked_accounts` JSONB + 기존 단일 컬럼 동기화 · `[필수] 계정 연동 및 유의사항 동의` + `전문 보기` 모달(`동의하고 닫기`) · 서버 `consent_required` 검증 · `동의 완료 (YYYY-MM-DD HH:MM)` 배지 · 관리자 회원 행 요약 배지(`배민 2 · 쿠팡 1`)·`동의 완료`/`미동의`

@@ -1416,6 +1416,11 @@
       };
     },
 
+    /* 미리보기 모드는 기기별 세션이 없으므로 서버 로그아웃 요청이 필요 없습니다. */
+    async logoutAccount() {
+      return { ok: true, revoked: false };
+    },
+
     async registerAccount(input) {
       if (input.userId === ADMIN_ID) return { ok: false, reason: 'duplicate' };
       // 가입코드 확인 (미리보기 모드: 설정된 솔트 + SHA-256 해시와 비교, 평문 없음)
@@ -1959,6 +1964,17 @@
         body: { p_user_id: userId }
       });
       return (typeof data === 'string' && data) ? data : null;
+    },
+
+    /* 이 기기의 세션 토큰만 서버에서 지웁니다 (다른 기기 로그인은 그대로 유지). */
+    async logoutAccount(token) {
+      if (!token) return { ok: true, revoked: false };
+      const data = await sbRequest('/rest/v1/rpc/logout_account', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: { p_token: token }
+      });
+      return (data && typeof data === 'object') ? data : { ok: true, revoked: false };
     },
 
     async loginAccount(userId, passwordHash) {
@@ -5206,6 +5222,14 @@
   }
 
   function logout() {
+    // 이 기기의 세션 토큰만 서버에서 지웁니다(다른 기기 로그인은 유지).
+    // 화면은 바로 로그아웃하고, 서버 요청 실패는 조용히 무시합니다.
+    const revokedToken = state.session && state.session.token;
+    if (revokedToken && !PREVIEW_MODE) {
+      try {
+        Promise.resolve(api.logoutAccount(revokedToken)).catch(() => {});
+      } catch (e) { /* 무시 */ }
+    }
     setSession(null);
     closeOverlay($('accountOverlay'));
     if ($('subOverlay') && !$('subOverlay').hidden) closeOverlay($('subOverlay'));
@@ -9528,7 +9552,7 @@
     reviewAccounts: () => collectReviewAccountRows().filter((r) => r.account_id),
     consentAgreed: () => Boolean($('reviewConsentAgree') && $('reviewConsentAgree').checked),
     openConsentModal: () => openConsentModal(),
-    version: '2.13.1'
+    version: '2.13.2'
   };
 
   init().catch((err) => {

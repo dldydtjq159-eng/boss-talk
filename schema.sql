@@ -5,11 +5,11 @@
 --         이 파일 전체를 붙여넣고 [Run] 한 번 누르면 끝!
 --
 -- 구성
---   1) 테이블: posts / comments / post_likes / files / boards / site_tab_labels / accounts / dashboard_snapshots / store_controls / signup_config / memos / review_auto_settings
+--   1) 테이블: posts / comments / post_likes / files / boards / site_tab_labels / accounts / account_sessions(멀티 기기 로그인 세션) / dashboard_snapshots / store_controls / signup_config / memos / review_auto_settings
 --   2) 인덱스
 --   3) 권한 (비밀번호 해시·토큰 컬럼은 익명에게 노출하지 않음)
 --   4) RLS 정책 (읽기·작성 허용, 삭제는 토큰 확인 RPC로만)
---   5) RPC: 회원가입/로그인/삭제 + 관리자 대시보드·권한 관리·구독권 관리·리뷰 자동 답글 설정·게시판 관리(이름 수정 포함)·매장 ON·OFF 관리 (SECURITY DEFINER)
+--   5) RPC: 회원가입/로그인/로그아웃/삭제 + 관리자 대시보드·권한 관리·구독권 관리·리뷰 자동 답글 설정·게시판 관리(이름 수정 포함)·매장 ON·OFF 관리 (SECURITY DEFINER)
 --   6) 관리자 계정 시드 (랜덤 솔트 + SHA-256 해시만 저장, 평문 없음)
 --   7) Storage 버킷 'boss-talk-files' 안내 + 정책
 --   8) 예시 글 정리 (author_id = 'seed' 예시 글 삭제)
@@ -156,6 +156,33 @@ alter table public.accounts add column if not exists subscription_note text;
 comment on column public.accounts.subscription_expires_at is '리뷰 자동 답글 구독 만료 시각 (null 또는 과거 = 미구독/만료 · 최고 관리자 dldydtjq159 는 항상 활성)';
 comment on column public.accounts.subscription_note is '구독 결제·관리 메모 (관리자 전용)';
 
+-- 멀티 기기 로그인 세션 (기기·브라우저마다 별도 토큰 행 · 24시간 만료 · RLS 잠금)
+-- · 왜: 예전에는 accounts.token 한 칸만 덮어써서 다른 기기에서 로그인하면 이전 기기가 바로 로그아웃됐습니다.
+-- · 이제 모든 로그인 토큰 검증은 이 테이블(account_sessions)에서 token 일치 + expires_at > now() 일 때만 통과합니다.
+-- · 기기·브라우저(PC, Safari, 네이버 앱, 홈 화면 PWA)마다 행이 따로 생겨 동시에 로그인 유지됩니다.
+-- · 로그아웃(logout_account)은 그 기기의 토큰 행만 지웁니다(다른 기기 로그인 유지).
+-- · 계정이 추방·삭제되면 on delete cascade 로 그 계정의 모든 세션이 함께 삭제됩니다.
+-- · 직접 SELECT/INSERT/UPDATE/DELETE 정책 없음 (RLS 켜고 정책 0개)
+-- · 오직 SECURITY DEFINER RPC + 내부 함수 resolve_account_by_token 으로만 접근
+-- · accounts.token 은 최신 토큰(하위 호환용)으로만 유지하며 실제 인증에는 쓰지 않습니다.
+create table if not exists public.account_sessions (
+  token text primary key,
+  user_id text not null references public.accounts(user_id) on delete cascade,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null default (now() + interval '24 hours'),
+  last_seen_at timestamptz not null default now()
+);
+revoke all on public.account_sessions from anon, authenticated;
+alter table public.account_sessions enable row level security;
+
+-- 기존 로그인 토큰 시딩: 이미 로그인해 있는 세션이 끊기지 않도록 accounts.token 을 유효 세션으로 옮깁니다.
+-- (이미 세션에 있으면 그대로 두므로 재실행해도 안전 · 로그아웃한 토큰은 logout_account 가 accounts.token 도 비워 재시딩되지 않음)
+insert into public.account_sessions (token, user_id, created_at, expires_at, last_seen_at)
+select a.token, a.user_id, now(), now() + interval '24 hours', now()
+from public.accounts a
+where a.token is not null and char_length(a.token) > 0
+on conflict (token) do nothing;
+
 -- 관리자 전용 대시보드 스냅샷 (배민·쿠팡 정산/일일 판매금액 payload)
 -- · 직접 SELECT/INSERT/UPDATE/DELETE 정책 없음 (RLS 켜고 정책 0개)
 -- · 오직 SECURITY DEFINER RPC get_dashboard_snapshot(p_token) 로만 조회
@@ -264,6 +291,8 @@ create index if not exists boards_sort_order_idx on public.boards (sort_order, n
 create index if not exists boards_parent_name_idx on public.boards (parent_name);
 create index if not exists memos_owner_id_updated_at_idx on public.memos (owner_id, updated_at desc);
 create index if not exists memos_updated_at_idx on public.memos (updated_at desc);
+create index if not exists account_sessions_user_id_idx on public.account_sessions (user_id);
+create index if not exists account_sessions_expires_at_idx on public.account_sessions (expires_at);
 
 -- ---------------------------------------------------------
 -- 3) 권한
@@ -279,6 +308,7 @@ revoke all on public.site_tab_labels from anon, authenticated;
 revoke all on public.accounts from anon, authenticated;
 revoke all on public.memos from anon, authenticated;
 revoke all on public.review_auto_settings from anon, authenticated;
+revoke all on public.account_sessions from anon, authenticated;
 
 grant select (id, category, title, body, nickname, author_id, created_at) on public.posts to anon, authenticated;
 grant insert (category, title, body, nickname, author_id) on public.posts to anon, authenticated;
@@ -328,6 +358,7 @@ alter table public.files enable row level security;
 alter table public.boards enable row level security;
 alter table public.site_tab_labels enable row level security;
 alter table public.accounts enable row level security;
+alter table public.account_sessions enable row level security;
 alter table public.memos enable row level security;
 alter table public.review_auto_settings enable row level security;
 
@@ -472,6 +503,10 @@ begin
     return jsonb_build_object('ok', false, 'reason', 'duplicate');
   end;
 
+  -- 새 계정의 첫 세션도 account_sessions 에 등록합니다(24시간 만료).
+  insert into public.account_sessions (token, user_id, created_at, expires_at, last_seen_at)
+  values (v_token, v_user_id, now(), now() + interval '24 hours', now());
+
   return jsonb_build_object(
     'ok', true,
     'user_id', v_user_id,
@@ -492,7 +527,31 @@ as $$
   select salt from public.accounts where user_id = lower(btrim(coalesce(p_user_id, ''))) limit 1;
 $$;
 
--- 5-3) 로그인: 아이디 + 해시가 일치하면 세션 토큰을 새로 발급
+-- 5-2-1) 세션 토큰 → 계정 조회 (멀티 기기 세션 · 24시간 만료 · 내부 전용)
+--    · public.account_sessions 에서 token 이 일치하고 expires_at > now() 인 세션만 유효
+--    · 로그아웃(logout_account)한 기기 토큰·만료된 토큰은 즉시 무효
+--    · accounts.token 컬럼은 보지 않습니다(하위 호환용으로만 갱신).
+--    · 관리자 RPC 포함 모든 토큰 인증 RPC 가 이 함수로만 계정을 찾습니다.
+--    · 내부 전용 — anon/authenticated 실행 권한 없음 (SECURITY DEFINER RPC 안에서만 호출)
+create or replace function public.resolve_account_by_token(p_token text)
+returns setof public.accounts
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select a.*
+  from public.account_sessions s
+  join public.accounts a on a.user_id = s.user_id
+  where s.token = coalesce(p_token, '')
+    and s.expires_at > now()
+  limit 1;
+$$;
+
+-- 5-3) 로그인: 아이디 + 해시가 일치하면 세션 토큰을 새로 발급 (멀티 기기 동시 로그인 · 24시간)
+--    · 로그인할 때마다 public.account_sessions 에 새 세션 행을 추가합니다(기존 다른 기기 세션은 유지).
+--    · accounts.token 은 최신 토큰으로 갱신(하위 호환용) — 실제 인증은 account_sessions 로만 합니다.
+--    · 본인 만료 세션을 정리하고, 활성 세션은 최근 10개까지만 남깁니다.
 create or replace function public.login_account(
   p_user_id text,
   p_password_hash text
@@ -519,6 +578,27 @@ begin
   v_token := replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '');
   update public.accounts set token = v_token where user_id = v_acc.user_id;
 
+  -- 만료된 본인 세션 정리
+  delete from public.account_sessions
+  where user_id = v_acc.user_id
+    and expires_at <= now();
+
+  -- 이 기기의 새 세션 추가 (24시간 유효)
+  insert into public.account_sessions (token, user_id, created_at, expires_at, last_seen_at)
+  values (v_token, v_acc.user_id, now(), now() + interval '24 hours', now());
+
+  -- 최근 활성 세션 10개까지만 유지 (그보다 오래된 세션은 자동 정리)
+  delete from public.account_sessions
+  where user_id = v_acc.user_id
+    and token not in (
+      select s.token
+      from public.account_sessions s
+      where s.user_id = v_acc.user_id
+        and s.expires_at > now()
+      order by s.created_at desc, s.token desc
+      limit 10
+    );
+
   return jsonb_build_object(
     'ok', true,
     'user_id', v_acc.user_id,
@@ -526,6 +606,32 @@ begin
     'role', v_acc.role,
     'token', v_token
   );
+end;
+$$;
+
+-- 5-3-1) 로그아웃: 이 기기의 세션 토큰만 삭제 (다른 기기의 로그인 세션은 그대로 유지)
+create or replace function public.logout_account(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_deleted int := 0;
+  v_token text := coalesce(p_token, '');
+begin
+  delete from public.account_sessions where token = v_token;
+  get diagnostics v_deleted = row_count;
+
+  -- accounts.token(하위 호환 컬럼)에 로그아웃한 토큰이 남아 있으면 새 임의 값으로 바꿉니다.
+  -- (스키마 재실행 시 시드로 로그아웃 세션이 되살아나지 않게)
+  if v_token <> '' then
+    update public.accounts
+    set token = replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '')
+    where token = v_token;
+  end if;
+
+  return jsonb_build_object('ok', true, 'revoked', v_deleted > 0);
 end;
 $$;
 
@@ -540,7 +646,7 @@ declare
   v_acc public.accounts%rowtype;
   v_deleted int := 0;
 begin
-  select * into v_acc from public.accounts where token = coalesce(p_token, '') limit 1;
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
   if not found then
     return false;
   end if;
@@ -575,7 +681,7 @@ declare
   v_title text := btrim(coalesce(p_title, ''));
   v_row public.posts%rowtype;
 begin
-  select * into v_acc from public.accounts where token = coalesce(p_token, '') limit 1;
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
   if not found then
     return jsonb_build_object('ok', false, 'reason', 'invalid_token');
   end if;
@@ -624,7 +730,7 @@ declare
   v_acc public.accounts%rowtype;
   v_deleted int := 0;
 begin
-  select * into v_acc from public.accounts where token = coalesce(p_token, '') limit 1;
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
   if not found then
     return false;
   end if;
@@ -652,8 +758,7 @@ declare
   v_payload jsonb;
 begin
   select role into v_role
-  from public.accounts
-  where token = coalesce(p_token, '')
+  from public.resolve_account_by_token(p_token)
   limit 1;
 
   if v_role is null or v_role <> 'admin' then
@@ -710,8 +815,7 @@ declare
   v_list jsonb;
 begin
   select role into v_role
-  from public.accounts
-  where token = coalesce(p_token, '')
+  from public.resolve_account_by_token(p_token)
   limit 1;
 
   if v_role is null or v_role <> 'admin' then
@@ -783,8 +887,7 @@ declare
   v_updated int := 0;
 begin
   select role into v_role
-  from public.accounts
-  where token = coalesce(p_token, '')
+  from public.resolve_account_by_token(p_token)
   limit 1;
 
   if v_role is null or v_role <> 'admin' then
@@ -824,8 +927,7 @@ declare
   v_role text;
 begin
   select role into v_role
-  from public.accounts
-  where token = coalesce(p_token, '')
+  from public.resolve_account_by_token(p_token)
   limit 1;
 
   if v_role is null then
@@ -856,7 +958,7 @@ declare
   v_target text := lower(btrim(coalesce(p_user_id, '')));
   v_deleted int := 0;
 begin
-  select * into v_acc from public.accounts where token = coalesce(p_token, '') limit 1;
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
   if not found or v_acc.role <> 'admin' then
     return jsonb_build_object('ok', false, 'reason', 'forbidden');
   end if;
@@ -909,8 +1011,7 @@ declare
   v_board public.boards%rowtype;
 begin
   select role into v_role
-  from public.accounts
-  where token = coalesce(p_token, '')
+  from public.resolve_account_by_token(p_token)
   limit 1;
 
   if v_role is null or v_role <> 'admin' then
@@ -1006,8 +1107,7 @@ declare
   v_cycle boolean := false;
 begin
   select role into v_role
-  from public.accounts
-  where token = coalesce(p_token, '')
+  from public.resolve_account_by_token(p_token)
   limit 1;
 
   if v_role is null or v_role <> 'admin' then
@@ -1097,8 +1197,7 @@ declare
   v_child_count int := 0;
 begin
   select role into v_role
-  from public.accounts
-  where token = coalesce(p_token, '')
+  from public.resolve_account_by_token(p_token)
   limit 1;
 
   if v_role is null or v_role <> 'admin' then
@@ -1151,7 +1250,7 @@ declare
   v_idx int := 0;
   v_name text;
 begin
-  select * into v_acc from public.accounts where token = coalesce(p_token, '') limit 1;
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
   if not found or v_acc.role <> 'admin' then
     return jsonb_build_object('ok', false, 'reason', 'forbidden');
   end if;
@@ -1189,8 +1288,7 @@ declare
   v_other text;
 begin
   select role into v_role
-  from public.accounts
-  where token = coalesce(p_token, '')
+  from public.resolve_account_by_token(p_token)
   limit 1;
 
   if v_role is null or v_role <> 'admin' then
@@ -1247,8 +1345,7 @@ declare
   v_updated_by text;
 begin
   select role into v_role
-  from public.accounts
-  where token = coalesce(p_token, '')
+  from public.resolve_account_by_token(p_token)
   limit 1;
 
   if v_role is null or v_role <> 'admin' then
@@ -1285,8 +1382,7 @@ declare
   v_updated_at timestamptz;
 begin
   select * into v_acc
-  from public.accounts
-  where token = coalesce(p_token, '')
+  from public.resolve_account_by_token(p_token)
   limit 1;
 
   if not found or v_acc.role <> 'admin' then
@@ -1329,8 +1425,7 @@ declare
   v_list jsonb;
 begin
   select * into v_acc
-  from public.accounts
-  where token = coalesce(p_token, '')
+  from public.resolve_account_by_token(p_token)
   limit 1;
 
   if not found then
@@ -1402,8 +1497,7 @@ declare
   v_row public.memos%rowtype;
 begin
   select * into v_acc
-  from public.accounts
-  where token = coalesce(p_token, '')
+  from public.resolve_account_by_token(p_token)
   limit 1;
 
   if not found then
@@ -1455,8 +1549,7 @@ declare
   v_row public.memos%rowtype;
 begin
   select * into v_acc
-  from public.accounts
-  where token = coalesce(p_token, '')
+  from public.resolve_account_by_token(p_token)
   limit 1;
 
   if not found then
@@ -1516,8 +1609,7 @@ declare
   v_owner text;
 begin
   select * into v_acc
-  from public.accounts
-  where token = coalesce(p_token, '')
+  from public.resolve_account_by_token(p_token)
   limit 1;
 
   if not found then
@@ -1559,8 +1651,7 @@ declare
   v_row public.accounts%rowtype;
 begin
   select role into v_role
-  from public.accounts
-  where token = coalesce(p_token, '')
+  from public.resolve_account_by_token(p_token)
   limit 1;
 
   if v_role is null or v_role <> 'admin' then
@@ -1602,8 +1693,7 @@ declare
   v_info jsonb;
 begin
   select * into v_acc
-  from public.accounts
-  where token = coalesce(p_token, '')
+  from public.resolve_account_by_token(p_token)
   limit 1;
 
   if v_acc.user_id is null then
@@ -1640,8 +1730,7 @@ declare
   v_row public.review_auto_settings%rowtype;
 begin
   select * into v_acc
-  from public.accounts
-  where token = coalesce(p_token, '')
+  from public.resolve_account_by_token(p_token)
   limit 1;
 
   if v_acc.user_id is null then
@@ -1763,8 +1852,7 @@ declare
   v_row public.review_auto_settings%rowtype;
 begin
   select * into v_acc
-  from public.accounts
-  where token = coalesce(p_token, '')
+  from public.resolve_account_by_token(p_token)
   limit 1;
 
   if v_acc.user_id is null then
@@ -1971,6 +2059,8 @@ $$;
 revoke all on function public.register_account(text, text, text, text, text) from public;
 revoke all on function public.get_account_salt(text) from public;
 revoke all on function public.login_account(text, text) from public;
+revoke all on function public.logout_account(text) from public;
+revoke all on function public.resolve_account_by_token(text) from public, anon, authenticated;
 revoke all on function public.delete_post_as(bigint, text) from public;
 revoke all on function public.update_post_as(bigint, text, text, text) from public;
 revoke all on function public.delete_comment_as(bigint, text) from public;
@@ -1999,6 +2089,7 @@ revoke all on function public.delete_memo_as(text, uuid) from public;
 grant execute on function public.register_account(text, text, text, text, text) to anon, authenticated;
 grant execute on function public.get_account_salt(text) to anon, authenticated;
 grant execute on function public.login_account(text, text) to anon, authenticated;
+grant execute on function public.logout_account(text) to anon, authenticated;
 grant execute on function public.delete_post_as(bigint, text) to anon, authenticated;
 grant execute on function public.update_post_as(bigint, text, text, text) to anon, authenticated;
 grant execute on function public.delete_comment_as(bigint, text) to anon, authenticated;
