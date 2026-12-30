@@ -360,7 +360,8 @@
     tabLabels: 'bossTalk.tabLabels.v1',
     memos: 'bossTalk.memos.v1',
     reviewAuto: 'bossTalk.reviewAuto.v1',
-    sidebarCollapsed: 'bossTalk.sbCollapsed.v1'
+    sidebarCollapsed: 'bossTalk.sbCollapsed.v1',
+    adminSecurity: 'bossTalk.adminSecurity.v1'
   };
 
   /* ===================== DOM 헬퍼 ===================== */
@@ -1000,6 +1001,47 @@
     }
   };
 
+  /* 미리보기 모드 관리자 보안 오버라이드 (localStorage · 미리보기에서만 사용)
+     · 관리자가 프로필에서 비밀번호·2차 비밀번호를 바꿔도 config.js 의 기본값을 건드리지 않고
+       이 브라우저에만 바뀐 salt/hash 를 저장해 로그인 검증에 사용합니다. */
+  const previewAdminSecurity = {
+    read() {
+      try {
+        const raw = localStorage.getItem(LS.adminSecurity);
+        const o = raw ? JSON.parse(raw) : null;
+        return (o && typeof o === 'object' && !Array.isArray(o)) ? o : {};
+      } catch (e) { return {}; }
+    },
+    write(obj) {
+      try { localStorage.setItem(LS.adminSecurity, JSON.stringify(obj || {})); } catch (e) { /* 무시 */ }
+    }
+  };
+
+  function adminSecurityState() {
+    const o = previewAdminSecurity.read();
+    return {
+      salt: o.salt || ADMIN_SALT,
+      passwordHash: String(o.passwordHash || ADMIN_PASSWORD_HASH || '').toLowerCase(),
+      secondSalt: o.secondSalt || null,
+      secondHash: o.secondHash ? String(o.secondHash).toLowerCase() : null
+    };
+  }
+
+  /* 미리보기 모드 2차 비밀번호 로그인 챌린지 (메모리 · 5분 만료 · 1회용 · 5회 실패 제한) */
+  const previewLoginChallenges = new Map();
+
+  function issuePreviewSecondChallenge(userId) {
+    const now = Date.now();
+    for (const [k, v] of previewLoginChallenges) {
+      if (v.expiresAt <= now) previewLoginChallenges.delete(k);
+    }
+    const ch = `ch-${randomSaltHex()}${randomSaltHex()}`;
+    previewLoginChallenges.set(ch, { userId, expiresAt: now + 5 * 60 * 1000, attempts: 0 });
+    const mine = Array.from(previewLoginChallenges.entries()).filter(([, v]) => v.userId === userId);
+    if (mine.length > 5) mine.slice(0, mine.length - 5).forEach(([k]) => previewLoginChallenges.delete(k));
+    return { ok: true, requiresSecondPassword: true, challengeToken: ch, expiresInSeconds: 300 };
+  }
+
   /* 미리보기 모드 메모장 (localStorage) — 서버 public.memos 와 같은 모델/권한
      · 자기 메모만 보이고, 최고 관리자(dldydtjq159)는 모든 회원 메모 열람·수정·삭제 */
   const previewMemos = {
@@ -1422,22 +1464,24 @@
 
     /* ----- 계정 ----- */
     async getAccountSalt(userId) {
-      if (userId === ADMIN_ID) return ADMIN_SALT || null;
+      if (userId === ADMIN_ID) return adminSecurityState().salt || null;
       const acc = previewAccounts.read().find((a) => a.userId === userId);
       return acc ? acc.salt : null;
     },
 
     async loginAccount(userId, passwordHash) {
+      const h = String(passwordHash || '').toLowerCase();
       if (userId === ADMIN_ID) {
-        if (ADMIN_PASSWORD_HASH && ADMIN_PASSWORD_HASH === String(passwordHash).toLowerCase()) {
-          return { ok: true, session: { userId: ADMIN_ID, nickname: ADMIN_NICKNAME, role: 'admin', token: 'local-admin' } };
-        }
-        return { ok: false, reason: 'invalid' };
+        const st = adminSecurityState();
+        if (!st.passwordHash || st.passwordHash !== h) return { ok: false, reason: 'invalid' };
+        if (st.secondHash && st.secondSalt) return issuePreviewSecondChallenge(ADMIN_ID);
+        return { ok: true, session: { userId: ADMIN_ID, nickname: ADMIN_NICKNAME, role: 'admin', token: 'local-admin' } };
       }
       const acc = previewAccounts.read().find((a) => a.userId === userId);
-      if (!acc || acc.passwordHash !== String(passwordHash).toLowerCase()) {
+      if (!acc || String(acc.passwordHash).toLowerCase() !== h) {
         return { ok: false, reason: 'invalid' };
       }
+      if (acc.secondHash && acc.secondSalt) return issuePreviewSecondChallenge(acc.userId);
       return {
         ok: true,
         session: {
@@ -1447,6 +1491,127 @@
           token: acc.token || `local-${acc.userId}`
         }
       };
+    },
+
+    /* 2차 비밀번호 검증 (미리보기) — 성공 시에만 세션 반환 */
+    async verifySecondPassword(challengeToken, secondPassword) {
+      const key = String(challengeToken || '');
+      const ch = previewLoginChallenges.get(key);
+      if (!ch) return { ok: false, reason: 'invalid_challenge' };
+      if (ch.expiresAt <= Date.now()) {
+        previewLoginChallenges.delete(key);
+        return { ok: false, reason: 'challenge_expired' };
+      }
+      if (ch.attempts >= 5) {
+        previewLoginChallenges.delete(key);
+        return { ok: false, reason: 'too_many_attempts', attemptsLeft: 0 };
+      }
+      let secondSalt = null;
+      let secondHash = null;
+      let info = null;
+      if (ch.userId === ADMIN_ID) {
+        const st = adminSecurityState();
+        secondSalt = st.secondSalt;
+        secondHash = st.secondHash;
+        info = { userId: ADMIN_ID, nickname: ADMIN_NICKNAME, role: 'admin', token: 'local-admin' };
+      } else {
+        const acc = previewAccounts.read().find((a) => a.userId === ch.userId);
+        if (acc) {
+          secondSalt = acc.secondSalt || null;
+          secondHash = acc.secondHash ? String(acc.secondHash).toLowerCase() : null;
+          info = {
+            userId: acc.userId,
+            nickname: acc.nickname,
+            role: (acc.role === 'admin' || readAdminGrants().includes(acc.userId)) ? 'admin' : 'member',
+            token: acc.token || `local-${acc.userId}`
+          };
+        }
+      }
+      if (!info || !secondSalt || !secondHash) {
+        previewLoginChallenges.delete(key);
+        return { ok: false, reason: 'invalid_challenge' };
+      }
+      const calc = await sha256Hex(`${secondSalt}:${String(secondPassword || '').trim()}`);
+      if (calc !== secondHash) {
+        ch.attempts += 1;
+        const left = Math.max(0, 5 - ch.attempts);
+        if (left <= 0) {
+          previewLoginChallenges.delete(key);
+          return { ok: false, reason: 'invalid_second_password', attemptsLeft: 0, locked: true };
+        }
+        return { ok: false, reason: 'invalid_second_password', attemptsLeft: left };
+      }
+      previewLoginChallenges.delete(key);
+      return { ok: true, session: info };
+    },
+
+    /* 내 비밀번호 변경 (미리보기) */
+    async changeMyPassword(session, currentPassword, newPassword) {
+      if (!session || !session.userId) return { ok: false, reason: 'invalid_token' };
+      const cur = String(currentPassword || '');
+      const nw = String(newPassword || '');
+      if (nw.length < 6 || nw.length > 64) return { ok: false, reason: 'invalid_new_password' };
+      if (session.userId === ADMIN_ID) {
+        const st = adminSecurityState();
+        const curHash = await sha256Hex(`${st.salt}:${cur}`);
+        if (curHash !== st.passwordHash) return { ok: false, reason: 'invalid_current_password' };
+        const salt = randomSaltHex();
+        const hash = await sha256Hex(`${salt}:${nw}`);
+        previewAdminSecurity.write(Object.assign({}, previewAdminSecurity.read(), { salt, passwordHash: hash }));
+        return { ok: true, user_id: ADMIN_ID };
+      }
+      const list = previewAccounts.read();
+      const acc = list.find((a) => a.userId === session.userId);
+      if (!acc) return { ok: false, reason: 'invalid_token' };
+      const curHash = await sha256Hex(`${acc.salt}:${cur}`);
+      if (curHash !== String(acc.passwordHash).toLowerCase()) return { ok: false, reason: 'invalid_current_password' };
+      const salt = randomSaltHex();
+      acc.salt = salt;
+      acc.passwordHash = await sha256Hex(`${salt}:${nw}`);
+      previewAccounts.write(list);
+      return { ok: true, user_id: acc.userId };
+    },
+
+    /* 내 2차 비밀번호 설정·변경·해제 (미리보기) — 빈 값이면 해제 */
+    async setMySecondPassword(session, currentPassword, newSecondPassword) {
+      if (!session || !session.userId) return { ok: false, reason: 'invalid_token' };
+      const cur = String(currentPassword || '');
+      const second = String(newSecondPassword == null ? '' : newSecondPassword).trim();
+      let secondSalt = null;
+      let secondHash = null;
+      if (second) {
+        if (second.length < 4 || second.length > 64) return { ok: false, reason: 'invalid_second_password' };
+        secondSalt = randomSaltHex();
+        secondHash = await sha256Hex(`${secondSalt}:${second}`);
+      }
+      if (session.userId === ADMIN_ID) {
+        const st = adminSecurityState();
+        const curHash = await sha256Hex(`${st.salt}:${cur}`);
+        if (curHash !== st.passwordHash) return { ok: false, reason: 'invalid_current_password' };
+        previewAdminSecurity.write(Object.assign({}, previewAdminSecurity.read(), { secondSalt, secondHash }));
+        return { ok: true, user_id: ADMIN_ID, has_second_password: Boolean(secondHash), cleared: !secondHash };
+      }
+      const list = previewAccounts.read();
+      const acc = list.find((a) => a.userId === session.userId);
+      if (!acc) return { ok: false, reason: 'invalid_token' };
+      const curHash = await sha256Hex(`${acc.salt}:${cur}`);
+      if (curHash !== String(acc.passwordHash).toLowerCase()) return { ok: false, reason: 'invalid_current_password' };
+      acc.secondSalt = secondSalt;
+      acc.secondHash = secondHash;
+      previewAccounts.write(list);
+      return { ok: true, user_id: acc.userId, has_second_password: Boolean(secondHash), cleared: !secondHash };
+    },
+
+    /* 내 보안 상태 (미리보기) — 2차 비밀번호 설정 여부만 반환 */
+    async getMySecurityStatus(session) {
+      if (!session || !session.userId) return { ok: false, reason: 'invalid_token' };
+      if (session.userId === ADMIN_ID) {
+        const st = adminSecurityState();
+        return { ok: true, has_second_password: Boolean(st.secondHash && st.secondSalt) };
+      }
+      const acc = previewAccounts.read().find((a) => a.userId === session.userId);
+      if (!acc) return { ok: false, reason: 'invalid_token' };
+      return { ok: true, has_second_password: Boolean(acc.secondHash && acc.secondSalt) };
     },
 
     /* 미리보기 모드는 기기별 세션이 없으므로 서버 로그아웃 요청이 필요 없습니다. */
@@ -1463,6 +1628,15 @@
       }
       const codeHash = await sha256Hex(`${INVITE_SALT}:${inviteCode}`);
       if (codeHash !== INVITE_CODE_HASH) return { ok: false, reason: 'invalid_invite_code' };
+      // 선택형 2차 비밀번호 (미리보기에서도 평문 저장 금지 · 랜덤 솔트 + SHA-256 해시)
+      const second = String(input.secondPassword || '').trim();
+      let secondSalt = null;
+      let secondHash = null;
+      if (second) {
+        if (second.length < 4 || second.length > 64) return { ok: false, reason: 'invalid_second_password' };
+        secondSalt = randomSaltHex();
+        secondHash = await sha256Hex(`${secondSalt}:${second}`);
+      }
       const list = previewAccounts.read();
       if (list.some((a) => a.userId === input.userId)) return { ok: false, reason: 'duplicate' };
       const token = `local-${randomSaltHex().slice(0, 24)}`;
@@ -1471,6 +1645,8 @@
         nickname: input.nickname,
         salt: input.salt,
         passwordHash: String(input.passwordHash).toLowerCase(),
+        secondSalt,
+        secondHash,
         role: 'member',
         token,
         created_at: new Date().toISOString()
@@ -1482,7 +1658,8 @@
       }
       return {
         ok: true,
-        session: { userId: input.userId, nickname: input.nickname, role: 'member', token }
+        session: { userId: input.userId, nickname: input.nickname, role: 'member', token },
+        has_second_password: Boolean(secondHash)
       };
     },
 
@@ -1754,12 +1931,26 @@
     }
   }
 
-  function normalizeRpcSession(data) {
+  function parseRpcObject(data) {
     let obj = data;
     if (typeof obj === 'string') {
       try { obj = JSON.parse(obj); } catch (e) { obj = null; }
     }
+    return (obj && typeof obj === 'object' && !Array.isArray(obj)) ? obj : null;
+  }
+
+  function normalizeRpcSession(data) {
+    const obj = parseRpcObject(data);
     if (obj && obj.ok === true) {
+      // v2.14.2: 2차 비밀번호가 설정된 계정 — 세션 토큰 없이 챌린지만 반환
+      if (obj.requires_second_password) {
+        return {
+          ok: true,
+          requiresSecondPassword: true,
+          challengeToken: obj.challenge_token || null,
+          expiresInSeconds: Number(obj.expires_in_seconds) || 300
+        };
+      }
       return {
         ok: true,
         session: {
@@ -1770,7 +1961,10 @@
         }
       };
     }
-    return { ok: false, reason: (obj && obj.reason) || 'invalid' };
+    const out = { ok: false, reason: (obj && obj.reason) || 'invalid' };
+    if (obj && obj.attempts_left !== undefined) out.attemptsLeft = Number(obj.attempts_left);
+    if (obj && obj.locked) out.locked = true;
+    return out;
   }
 
   const supabaseApi = {
@@ -2019,6 +2213,7 @@
     },
 
     async registerAccount(input) {
+      const second = String(input.secondPassword == null ? '' : input.secondPassword).trim();
       const data = await sbRequest('/rest/v1/rpc/register_account', {
         method: 'POST',
         body: {
@@ -2026,10 +2221,67 @@
           p_nickname: input.nickname,
           p_salt: input.salt,
           p_password_hash: input.passwordHash,
-          p_invite_code: String(input.inviteCode || '').trim()
+          p_invite_code: String(input.inviteCode || '').trim(),
+          p_second_password: second || null
         }
       });
       return normalizeRpcSession(data);
+    },
+
+    /* 2차 비밀번호 검증 (v2.14.2) — 성공 시에만 세션 토큰 반환 */
+    async verifySecondPassword(challengeToken, secondPassword) {
+      const data = await sbRequest('/rest/v1/rpc/verify_second_password', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: {
+          p_challenge_token: String(challengeToken || ''),
+          p_second_password: String(secondPassword == null ? '' : secondPassword)
+        }
+      });
+      return normalizeRpcSession(data);
+    },
+
+    /* 내 비밀번호 변경 (v2.14.2) */
+    async changeMyPassword(token, currentPassword, newPassword) {
+      const data = await sbRequest('/rest/v1/rpc/change_my_password_as', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: {
+          p_token: String(token || ''),
+          p_current_password: String(currentPassword == null ? '' : currentPassword),
+          p_new_password: String(newPassword == null ? '' : newPassword)
+        }
+      });
+      return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+    },
+
+    /* 내 2차 비밀번호 설정·변경·해제 (v2.14.2) — 빈 값이면 해제 */
+    async setMySecondPassword(token, currentPassword, newSecondPassword) {
+      const data = await sbRequest('/rest/v1/rpc/set_my_second_password_as', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: {
+          p_token: String(token || ''),
+          p_current_password: String(currentPassword == null ? '' : currentPassword),
+          p_new_second_password: String(newSecondPassword == null ? '' : newSecondPassword)
+        }
+      });
+      return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+    },
+
+    /* 내 보안 상태 (v2.14.2) — 2차 비밀번호 설정 여부만 반환 */
+    async getMySecurityStatus(token) {
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/get_my_security_status_as', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: { p_token: String(token) }
+        });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
     },
 
     /* ----- 관리자 전용 RPC (토큰 검증은 항상 서버 DB) ----- */
@@ -2548,31 +2800,28 @@
 
   /* ===================== 인증 흐름 ===================== */
   async function attemptLogin(userId, password) {
-    if (userId === ADMIN_ID) {
-      if (!ADMIN_SALT || !ADMIN_PASSWORD_HASH) {
+    // v2.14.2: 관리자도 서버(미리보기는 오버라이드)의 salt/hash 로 검증합니다.
+    //   · 프로필에서 비밀번호를 바꿔도 새 비밀번호로 바로 로그인됩니다.
+    //   · 2차 비밀번호가 설정돼 있으면 서버가 세션 대신 챌린지 토큰만 돌려줍니다.
+    if (userId === ADMIN_ID && PREVIEW_MODE) {
+      const st = adminSecurityState();
+      if (!st.salt || !st.passwordHash) {
         return { ok: false, message: '관리자 계정이 설정되지 않았어요.' };
       }
-      const hash = await sha256Hex(`${ADMIN_SALT}:${password}`);
-      if (hash !== ADMIN_PASSWORD_HASH) {
-        return { ok: false, message: '아이디 또는 비밀번호가 맞지 않아요.' };
-      }
-      const session = { userId: ADMIN_ID, nickname: ADMIN_NICKNAME, role: 'admin', token: PREVIEW_MODE ? 'local-admin' : null };
-      if (!PREVIEW_MODE) {
-        try {
-          const res = await api.loginAccount(ADMIN_ID, hash);
-          if (res && res.ok) session.token = res.session.token;
-        } catch (e) {
-          console.warn('[사장님 톡] 관리자 토큰 발급 실패', e);
-        }
-      }
-      return { ok: true, session };
     }
-
     const salt = await api.getAccountSalt(userId);
     if (!salt) return { ok: false, message: '아이디 또는 비밀번호가 맞지 않아요.' };
     const hash = await sha256Hex(`${salt}:${password}`);
     const res = await api.loginAccount(userId, hash);
     if (!res || !res.ok) return { ok: false, message: '아이디 또는 비밀번호가 맞지 않아요.' };
+    if (res.requiresSecondPassword) {
+      return {
+        ok: true,
+        requiresSecondPassword: true,
+        challengeToken: res.challengeToken,
+        userId
+      };
+    }
     return { ok: true, session: res.session };
   }
 
@@ -2656,7 +2905,7 @@
       expiredNotice.textContent = '로그인 정보가 만료됐어요. 다시 로그인해 주세요.';
     }
     clearSignupErrors();
-    ['loginId', 'loginPassword', 'signupId', 'signupNickname', 'signupInviteCode', 'signupPassword', 'signupPasswordConfirm']
+    ['loginId', 'loginPassword', 'signupId', 'signupNickname', 'signupInviteCode', 'signupPassword', 'signupPasswordConfirm', 'signupSecondPassword']
       .forEach((id) => $(id).classList.remove('invalid'));
     setAuthMode(state.authMode, true);
     openOverlay($('authOverlay'));
@@ -2693,6 +2942,12 @@
   function completeAuth(session, message, remember) {
     const expiredNotice = $('authExpiredNotice');
     if (expiredNotice) expiredNotice.hidden = true;
+    // 2차 비밀번호 확인 팝업이 열려 있으면 함께 정리
+    if ($('secondPwOverlay') && !$('secondPwOverlay').hidden) {
+      hideAllPasswords($('secondPwOverlay'));
+      closeOverlay($('secondPwOverlay'));
+    }
+    resetSecondPwUi();
     const rememberOn = typeof remember === 'boolean' ? remember : true;
     const nextSession = Object.assign({}, session);
     if (rememberOn) {
@@ -2716,10 +2971,115 @@
   }
 
   function clearSignupErrors() {
-    ['signupIdError', 'signupNicknameError', 'signupInviteCodeError', 'signupPasswordError', 'signupError']
+    ['signupIdError', 'signupNicknameError', 'signupInviteCodeError', 'signupPasswordError', 'signupSecondPasswordError', 'signupError']
       .forEach((id) => { const el = $(id); if (el) el.textContent = ''; });
-    ['signupId', 'signupNickname', 'signupInviteCode', 'signupPassword', 'signupPasswordConfirm']
+    ['signupId', 'signupNickname', 'signupInviteCode', 'signupPassword', 'signupPasswordConfirm', 'signupSecondPassword']
       .forEach((id) => $(id).classList.remove('invalid'));
+  }
+
+  /* ===================== 로그인 2차 비밀번호 확인 팝업 (v2.14.2) ===================== */
+  const secondPwUi = { challengeToken: null, userId: null, autoLogin: true };
+
+  function resetSecondPwUi() {
+    secondPwUi.challengeToken = null;
+    secondPwUi.userId = null;
+    secondPwUi.autoLogin = true;
+  }
+
+  function openSecondPwModal(data) {
+    secondPwUi.challengeToken = data.challengeToken;
+    secondPwUi.userId = data.userId || '';
+    secondPwUi.autoLogin = Boolean(data.autoLogin);
+    $('secondPwInput').value = '';
+    $('secondPwInput').classList.remove('invalid');
+    $('secondPwError').textContent = '';
+    hideAllPasswords($('secondPwOverlay'));
+    openOverlay($('secondPwOverlay'));
+    setTimeout(() => {
+      if ($('secondPwOverlay').hidden) return;
+      $('secondPwInput').focus({ preventScroll: true });
+    }, 160);
+  }
+
+  function closeSecondPwModal(cancelled) {
+    hideAllPasswords($('secondPwOverlay'));
+    closeOverlay($('secondPwOverlay'));
+    resetSecondPwUi();
+    if (cancelled) {
+      toast('로그인을 취소했어요');
+      setTimeout(() => {
+        if (!$('authOverlay').hidden) {
+          $('loginPassword').value = '';
+          $('loginPassword').focus({ preventScroll: true });
+        }
+      }, 60);
+    }
+  }
+
+  async function handleSecondPwSubmit(event) {
+    event.preventDefault();
+    if (!secondPwUi.challengeToken) return;
+    const input = $('secondPwInput');
+    const errEl = $('secondPwError');
+    const pw = input.value;
+    errEl.textContent = '';
+    input.classList.remove('invalid');
+    if (!pw) {
+      errEl.textContent = '2차 비밀번호를 입력해 주세요.';
+      input.classList.add('invalid');
+      input.focus();
+      return;
+    }
+    const btn = $('secondPwSubmit');
+    const prev = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '확인 중…';
+    try {
+      const res = await api.verifySecondPassword(secondPwUi.challengeToken, pw);
+      if (!res || !res.ok) {
+        const reason = res && res.reason;
+        if (reason === 'invalid_second_password') {
+          if (res.attemptsLeft === 0 || res.locked) {
+            resetSecondPwUi();
+            hideAllPasswords($('secondPwOverlay'));
+            closeOverlay($('secondPwOverlay'));
+            $('loginError').textContent = '2차 비밀번호를 5번 틀려 확인이 잠겼어요. 다시 로그인해 주세요.';
+            toast('2차 비밀번호를 5번 틀려 확인이 잠겼어요', 'error');
+            return;
+          }
+          const leftNum = Number(res.attemptsLeft);
+          errEl.textContent = Number.isFinite(leftNum)
+            ? `2차 비밀번호가 맞지 않아요. 남은 시도 ${leftNum}회`
+            : '2차 비밀번호가 맞지 않아요.';
+          input.value = '';
+          input.classList.add('invalid');
+          input.focus();
+          return;
+        }
+        if (reason === 'challenge_expired' || reason === 'invalid_challenge' || reason === 'too_many_attempts') {
+          resetSecondPwUi();
+          hideAllPasswords($('secondPwOverlay'));
+          closeOverlay($('secondPwOverlay'));
+          $('loginError').textContent = '확인 시간이 만료됐어요. 다시 로그인해 주세요.';
+          toast('확인 시간이 만료됐어요. 다시 로그인해 주세요.', 'error');
+          return;
+        }
+        errEl.textContent = '2차 비밀번호 확인 중 문제가 생겼어요. 잠시 후 다시 시도해 주세요.';
+        return;
+      }
+      const session = res.session;
+      const autoLogin = secondPwUi.autoLogin;
+      resetSecondPwUi();
+      hideAllPasswords($('secondPwOverlay'));
+      closeOverlay($('secondPwOverlay'));
+      completeAuth(session, `${session.nickname}님, 환영해요!`, autoLogin);
+    } catch (err) {
+      console.error('[사장님 톡] 2차 비밀번호 확인 실패', err);
+      errEl.textContent = '2차 비밀번호 확인 중 문제가 생겼어요. 잠시 후 다시 시도해 주세요.';
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prev;
+    }
   }
 
   async function handleLoginSubmit(event) {
@@ -2760,6 +3120,14 @@
       const autoBox = $('loginAutoLogin');
       const autoLogin = autoBox ? Boolean(autoBox.checked) : true;
       writeAutoLoginPref(autoLogin);
+      if (res.requiresSecondPassword) {
+        if (!res.challengeToken) {
+          $('loginError').textContent = '2차 비밀번호 확인을 시작하지 못했어요. 다시 로그인해 주세요.';
+          return;
+        }
+        openSecondPwModal({ challengeToken: res.challengeToken, userId, autoLogin });
+        return;
+      }
       completeAuth(res.session, `${res.session.nickname}님, 환영해요!`, autoLogin);
     } catch (err) {
       console.error('[사장님 톡] 로그인 실패', err);
@@ -2778,6 +3146,7 @@
     const inviteCode = $('signupInviteCode').value.trim();
     const password = $('signupPassword').value;
     const passwordConfirm = $('signupPasswordConfirm').value;
+    const secondPassword = $('signupSecondPassword').value.trim();
 
     let firstInvalid = null;
     const fail = (inputId, errorId, message) => {
@@ -2808,6 +3177,9 @@
     } else if (!passwordConfirm) {
       fail('signupPasswordConfirm', 'signupPasswordError', '비밀번호 확인을 한 번 더 입력해 주세요.');
     }
+    if (secondPassword && (secondPassword.length < 4 || secondPassword.length > 64)) {
+      fail('signupSecondPassword', 'signupSecondPasswordError', '2차 비밀번호는 4~64자로 정해 주세요.');
+    }
 
     if (firstInvalid) {
       firstInvalid.focus();
@@ -2821,7 +3193,7 @@
     try {
       const salt = randomSaltHex();
       const passwordHash = await sha256Hex(`${salt}:${password}`);
-      const res = await api.registerAccount({ userId, nickname, salt, passwordHash, inviteCode });
+      const res = await api.registerAccount({ userId, nickname, salt, passwordHash, inviteCode, secondPassword });
       if (!res || !res.ok) {
         if (res && res.reason === 'invalid_invite_code') {
           fail('signupInviteCode', 'signupInviteCodeError', INVITE_CODE_ERROR);
@@ -2830,6 +3202,9 @@
         } else if (res && res.reason === 'duplicate') {
           fail('signupId', 'signupIdError', '이미 사용 중인 아이디예요.');
           $('signupId').focus();
+        } else if (res && res.reason === 'invalid_second_password') {
+          fail('signupSecondPassword', 'signupSecondPasswordError', '2차 비밀번호는 4~64자로 정해 주세요.');
+          $('signupSecondPassword').focus();
         } else if (res && res.reason === 'storage') {
           $('signupError').textContent = '브라우저 저장 공간이 부족해 가입 정보를 저장하지 못했어요.';
         } else {
@@ -2877,7 +3252,254 @@
     $('accountUserId').textContent = `@${s.userId}`;
     const accountRoleBtn = $('accountRoleBtn');
     if (accountRoleBtn) accountRoleBtn.hidden = !admin;
+    resetAccountSecurityForms();
     openOverlay($('accountOverlay'));
+    loadAccountSecurityStatus();
+  }
+
+  /* ===================== 프로필 보안 설정 (v2.14.2) =====================
+     · 비밀번호 변경: 현재 비밀번호 확인 → 새 비밀번호(6~64자) + 확인 → 서버 RPC
+     · 2차 비밀번호: 설정됨/미설정 배지 + 설정·변경·해제 (현재 로그인 비밀번호 확인 필수) */
+  function resetAccountSecurityForms() {
+    ['pwCurrent', 'pwNew', 'pwNewConfirm', 'secondPwCurrent', 'secondPwNew'].forEach((id) => {
+      const el = $(id);
+      if (el) { el.value = ''; el.classList.remove('invalid'); }
+    });
+    const err1 = $('pwChangeError');
+    if (err1) err1.textContent = '';
+    const err2 = $('secondPwFormError');
+    if (err2) err2.textContent = '';
+    const badge = $('secondPwStatus');
+    if (badge) { badge.textContent = '확인 중…'; badge.className = 'acct-status-badge'; }
+    const save = $('secondPwSave');
+    if (save) { save.disabled = true; save.textContent = '설정'; }
+    const clear = $('secondPwClear');
+    if (clear) clear.hidden = true;
+    hideAllPasswords($('accountOverlay'));
+  }
+
+  function applySecondPwBadge(has) {
+    const on = Boolean(has);
+    const badge = $('secondPwStatus');
+    if (badge) {
+      badge.textContent = on ? '설정됨' : '미설정';
+      badge.className = 'acct-status-badge ' + (on ? 'is-on' : 'is-off');
+    }
+    const save = $('secondPwSave');
+    if (save) { save.disabled = false; save.textContent = on ? '변경' : '설정'; }
+    const clear = $('secondPwClear');
+    if (clear) clear.hidden = !on;
+    const input = $('secondPwNew');
+    if (input) input.placeholder = on ? '새 2차 비밀번호 (4자 이상)' : '2차 비밀번호 (4자 이상)';
+  }
+
+  async function loadAccountSecurityStatus() {
+    if (!state.session) return;
+    const s = state.session;
+    try {
+      const res = await api.getMySecurityStatus(PREVIEW_MODE ? s : s.token);
+      if (!state.session || state.session.userId !== s.userId) return;
+      if (!res || !res.ok) {
+        if (res && res.reason === 'invalid_token') return;
+        const badge = $('secondPwStatus');
+        if (badge) { badge.textContent = '확인 실패'; badge.className = 'acct-status-badge'; }
+        const save = $('secondPwSave');
+        if (save) save.disabled = false;
+        return;
+      }
+      applySecondPwBadge(Boolean(res.has_second_password));
+    } catch (e) {
+      const badge = $('secondPwStatus');
+      if (badge) { badge.textContent = '확인 실패'; badge.className = 'acct-status-badge'; }
+      const save = $('secondPwSave');
+      if (save) save.disabled = false;
+    }
+  }
+
+  async function handlePwChangeSubmit(event) {
+    event.preventDefault();
+    if (!state.session) return;
+    const cur = $('pwCurrent').value;
+    const nw = $('pwNew').value;
+    const nc = $('pwNewConfirm').value;
+    const errEl = $('pwChangeError');
+    errEl.textContent = '';
+    ['pwCurrent', 'pwNew', 'pwNewConfirm'].forEach((id) => $(id).classList.remove('invalid'));
+    if (!cur) {
+      errEl.textContent = '현재 비밀번호를 입력해 주세요.';
+      $('pwCurrent').classList.add('invalid');
+      $('pwCurrent').focus();
+      return;
+    }
+    if (nw.length < 6) {
+      errEl.textContent = '새 비밀번호는 6자 이상으로 정해 주세요.';
+      $('pwNew').classList.add('invalid');
+      $('pwNew').focus();
+      return;
+    }
+    if (nw.length > 64) {
+      errEl.textContent = '새 비밀번호는 64자까지 입력할 수 있어요.';
+      $('pwNew').classList.add('invalid');
+      $('pwNew').focus();
+      return;
+    }
+    if (!nc) {
+      errEl.textContent = '새 비밀번호 확인을 한 번 더 입력해 주세요.';
+      $('pwNewConfirm').classList.add('invalid');
+      $('pwNewConfirm').focus();
+      return;
+    }
+    if (nc !== nw) {
+      errEl.textContent = '새 비밀번호가 서로 맞지 않아요.';
+      $('pwNewConfirm').classList.add('invalid');
+      $('pwNewConfirm').focus();
+      return;
+    }
+    const btn = $('pwChangeSubmit');
+    const prev = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '변경 중…';
+    try {
+      const res = await api.changeMyPassword(PREVIEW_MODE ? state.session : state.session.token, cur, nw);
+      if (!res || !res.ok) {
+        const reason = res && res.reason;
+        if (reason === 'invalid_token') { handleExpiredSession(); return; }
+        if (reason === 'invalid_current_password') {
+          errEl.textContent = '현재 비밀번호가 맞지 않아요.';
+          $('pwCurrent').classList.add('invalid');
+          $('pwCurrent').focus();
+          $('pwCurrent').select();
+          return;
+        }
+        if (reason === 'invalid_new_password') {
+          errEl.textContent = '새 비밀번호는 6자 이상 64자 이하로 정해 주세요.';
+          $('pwNew').classList.add('invalid');
+          $('pwNew').focus();
+          return;
+        }
+        errEl.textContent = '비밀번호를 변경하지 못했어요. 잠시 후 다시 시도해 주세요.';
+        return;
+      }
+      ['pwCurrent', 'pwNew', 'pwNewConfirm'].forEach((id) => { $(id).value = ''; });
+      hideAllPasswords($('pwChangeSection'));
+      toast('비밀번호를 변경했어요. 다음 로그인부터 새 비밀번호를 사용해 주세요.');
+    } catch (err) {
+      console.error('[사장님 톡] 비밀번호 변경 실패', err);
+      errEl.textContent = '비밀번호를 변경하지 못했어요. 잠시 후 다시 시도해 주세요.';
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prev;
+    }
+  }
+
+  async function handleSecondPwSave(event) {
+    event.preventDefault();
+    if (!state.session) return;
+    const cur = $('secondPwCurrent').value;
+    const nw = $('secondPwNew').value.trim();
+    const errEl = $('secondPwFormError');
+    errEl.textContent = '';
+    ['secondPwCurrent', 'secondPwNew'].forEach((id) => $(id).classList.remove('invalid'));
+    if (!cur) {
+      errEl.textContent = '현재 로그인 비밀번호를 입력해 주세요.';
+      $('secondPwCurrent').classList.add('invalid');
+      $('secondPwCurrent').focus();
+      return;
+    }
+    if (!nw) {
+      errEl.textContent = '새 2차 비밀번호를 입력해 주세요. 해제하려면 해제 버튼을 눌러 주세요.';
+      $('secondPwNew').classList.add('invalid');
+      $('secondPwNew').focus();
+      return;
+    }
+    if (nw.length < 4 || nw.length > 64) {
+      errEl.textContent = '2차 비밀번호는 4~64자로 정해 주세요.';
+      $('secondPwNew').classList.add('invalid');
+      $('secondPwNew').focus();
+      return;
+    }
+    const wasSet = $('secondPwStatus').textContent === '설정됨';
+    const btn = $('secondPwSave');
+    const prev = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '저장 중…';
+    try {
+      const res = await api.setMySecondPassword(PREVIEW_MODE ? state.session : state.session.token, cur, nw);
+      if (!res || !res.ok) {
+        const reason = res && res.reason;
+        if (reason === 'invalid_token') { handleExpiredSession(); return; }
+        if (reason === 'invalid_current_password') {
+          errEl.textContent = '현재 로그인 비밀번호가 맞지 않아요.';
+          $('secondPwCurrent').classList.add('invalid');
+          $('secondPwCurrent').focus();
+          $('secondPwCurrent').select();
+          return;
+        }
+        if (reason === 'invalid_second_password') {
+          errEl.textContent = '2차 비밀번호는 4~64자로 정해 주세요.';
+          $('secondPwNew').classList.add('invalid');
+          $('secondPwNew').focus();
+          return;
+        }
+        errEl.textContent = '2차 비밀번호를 저장하지 못했어요. 잠시 후 다시 시도해 주세요.';
+        return;
+      }
+      applySecondPwBadge(Boolean(res.has_second_password));
+      $('secondPwCurrent').value = '';
+      $('secondPwNew').value = '';
+      hideAllPasswords($('secondPwSection'));
+      toast(wasSet ? '2차 비밀번호를 변경했어요' : '2차 비밀번호를 설정했어요');
+    } catch (err) {
+      console.error('[사장님 톡] 2차 비밀번호 저장 실패', err);
+      errEl.textContent = '2차 비밀번호를 저장하지 못했어요. 잠시 후 다시 시도해 주세요.';
+    } finally {
+      btn.disabled = false;
+      btn.textContent = ($('secondPwStatus').textContent === '설정됨') ? '변경' : '설정';
+      void prev;
+    }
+  }
+
+  async function handleSecondPwClear() {
+    if (!state.session) return;
+    const cur = $('secondPwCurrent').value;
+    const errEl = $('secondPwFormError');
+    errEl.textContent = '';
+    $('secondPwCurrent').classList.remove('invalid');
+    if (!cur) {
+      errEl.textContent = '현재 로그인 비밀번호를 입력해 주세요.';
+      $('secondPwCurrent').classList.add('invalid');
+      $('secondPwCurrent').focus();
+      return;
+    }
+    if (!window.confirm('2차 비밀번호를 해제할까요?\n해제하면 로그인할 때 2차 비밀번호를 묻지 않아요.')) return;
+    const btn = $('secondPwClear');
+    btn.disabled = true;
+    try {
+      const res = await api.setMySecondPassword(PREVIEW_MODE ? state.session : state.session.token, cur, '');
+      if (!res || !res.ok) {
+        const reason = res && res.reason;
+        if (reason === 'invalid_token') { handleExpiredSession(); return; }
+        if (reason === 'invalid_current_password') {
+          errEl.textContent = '현재 로그인 비밀번호가 맞지 않아요.';
+          $('secondPwCurrent').classList.add('invalid');
+          $('secondPwCurrent').focus();
+          $('secondPwCurrent').select();
+          return;
+        }
+        errEl.textContent = '2차 비밀번호를 해제하지 못했어요. 잠시 후 다시 시도해 주세요.';
+        return;
+      }
+      applySecondPwBadge(false);
+      $('secondPwCurrent').value = '';
+      $('secondPwNew').value = '';
+      hideAllPasswords($('secondPwSection'));
+      toast('2차 비밀번호를 해제했어요');
+    } catch (err) {
+      console.error('[사장님 톡] 2차 비밀번호 해제 실패', err);
+      errEl.textContent = '2차 비밀번호를 해제하지 못했어요. 잠시 후 다시 시도해 주세요.';
+    } finally {
+      btn.disabled = false;
+    }
   }
 
   /* ===================== 관리자 권한 관리 =====================
@@ -5267,6 +5889,8 @@
     }
     setSession(null);
     closeOverlay($('accountOverlay'));
+    if ($('secondPwOverlay') && !$('secondPwOverlay').hidden) closeOverlay($('secondPwOverlay'));
+    resetSecondPwUi();
     if ($('subOverlay') && !$('subOverlay').hidden) closeOverlay($('subOverlay'));
     if ($('consentOverlay') && !$('consentOverlay').hidden) closeOverlay($('consentOverlay'));
     toast('로그아웃했어요');
@@ -5282,10 +5906,11 @@
     if (!state.session) return;
     dashRequestSeq++;
     setSession(null);
-    ['accountOverlay', 'roleOverlay', 'boardOverlay', 'subOverlay', 'consentOverlay'].forEach((id) => {
+    ['accountOverlay', 'roleOverlay', 'boardOverlay', 'subOverlay', 'consentOverlay', 'secondPwOverlay'].forEach((id) => {
       const overlay = $(id);
       if (overlay && !overlay.hidden) closeOverlay(overlay);
     });
+    resetSecondPwUi();
     if (!$('composeOverlay').hidden) closeCompose();
     if (!$('resourceOverlay').hidden) closeResource();
     if (!$('recipeOverlay').hidden) closeRecipeCompose();
@@ -5311,10 +5936,11 @@
     state.sessionAutoExpired = false;
     dashRequestSeq++;
     setSession(null);
-    ['accountOverlay', 'roleOverlay', 'boardOverlay', 'subOverlay', 'consentOverlay'].forEach((id) => {
+    ['accountOverlay', 'roleOverlay', 'boardOverlay', 'subOverlay', 'consentOverlay', 'secondPwOverlay'].forEach((id) => {
       const overlay = $(id);
       if (overlay && !overlay.hidden) closeOverlay(overlay);
     });
+    resetSecondPwUi();
     if (!$('composeOverlay').hidden) closeCompose();
     if (!$('resourceOverlay').hidden) closeResource();
     if (!$('recipeOverlay').hidden) closeRecipeCompose();
@@ -5350,6 +5976,7 @@
           $('boardOverlay').hidden && $('submenuOverlay').hidden && $('installOverlay').hidden &&
           $('recipeOverlay').hidden && $('memoOverlay').hidden && $('compOverlay').hidden &&
           $('subOverlay').hidden && $('consentOverlay').hidden &&
+          (!$('secondPwOverlay') || $('secondPwOverlay').hidden) &&
           (!$('btGroupOverlay') || $('btGroupOverlay').hidden)) {
         document.body.classList.remove('modal-open');
       }
@@ -6959,10 +7586,24 @@
     return document.body.classList.contains('bt-mobile');
   }
 
+  function isIOSHandheld() {
+    const ua = navigator.userAgent || '';
+    if (/iPhone|iPad|iPod/i.test(ua)) return true;
+    // iPadOS 13+ Safari 는 Macintosh UA + 멀티터치
+    return /Macintosh/i.test(ua) && Number(navigator.maxTouchPoints) > 1;
+  }
+
+  function isMobileViewContext() {
+    return window.innerWidth <= 768 || isIOSHandheld();
+  }
+
   function desiredMobileLayout() {
-    // v2.14.1 모바일에서 'PC 화면으로 보기'를 켰을 때는 viewport·폭과 상관없이 PC 레이아웃(시안 B)
+    // v2.14.2: 'PC 화면으로 보기'(force-pc-view)가 켜져 있을 때만 PC 레이아웃(시안 B).
+    //   그 외에는 폭·기기와 관계없이 모바일 레이아웃(시안 A)입니다.
+    //   (iOS Safari 가 뷰포트 메타를 되돌린 뒤에도 1280px 를 남기는 경우까지 방어)
     if (document.body.classList.contains('force-pc-view')) return false;
-    return window.innerWidth <= 768 || document.body.classList.contains('mobile-view');
+    if (document.body.classList.contains('mobile-view')) return true;
+    return isMobileViewContext();
   }
 
   // 레이아웃 전환(리사이즈 · 모바일/PC 화면 보기 토글 · 초기화)
@@ -8799,27 +9440,33 @@
 
   function toggleMobileView() {
     const body = document.body;
-    // 모바일에서 'PC 화면으로 보기'를 켠 상태 → 다시 누르면 모바일 화면으로 복귀
+    // 모바일에서 'PC 화면으로 보기'를 켠 상태 → 다시 누르면 모바일 화면으로 복귀 (v2.14.2)
+    //   · iOS Safari 는 뷰포트 메타를 런타임에 width=device-width 로 되돌려도 기존 1280px 레이아웃·
+    //     252px 사이드바를 그대로 남기는 버그가 있어, 저장값을 깨끗이 지우고 location.reload() 로
+    //     새 viewport(device-width) 에서 모바일 시안 A 로 다시 시작합니다.
     if (body.classList.contains('force-pc-view')) {
-      applyForcePcView(false);
-      writeViewFlag(LS_FORCE_PC_VIEW, false);
+      try { localStorage.removeItem(LS_FORCE_PC_VIEW); } catch (e) { /* 무시 */ }
+      document.body.classList.remove('force-pc-view');
+      applyViewportContent(false);
+      location.reload();
       return;
     }
-    // 모바일 기기 폭 → PC 화면(시안 B) 강제 모드
-    if (window.innerWidth <= 768) {
-      applyForcePcView(true);
-      writeViewFlag(LS_FORCE_PC_VIEW, true);
+    // 모바일 기기/좁은 화면 → PC 화면(시안 B) 강제 보기: 저장 후 새로고침으로 viewport 를 width=1280 으로
+    if (isMobileViewContext()) {
+      try { localStorage.setItem(LS_FORCE_PC_VIEW, '1'); } catch (e) { /* 무시 */ }
+      applyViewportContent(true);
+      location.reload();
       return;
     }
-    // PC(넓은 화면): 430px 모바일 프레임 미리보기 ↔ PC 화면
+    // PC(넓은 화면): 430px 모바일 프레임 미리보기 ↔ PC 화면 (같은 화면에서 즉시 전환)
     const next = !body.classList.contains('mobile-view');
     applyMobileView(next);
     writeViewFlag(LS_MOBILE_VIEW, next);
   }
 
   function applyInitialViewMode() {
-    if (window.innerWidth <= 768) {
-      // 모바일: 기본은 반응형 모바일(시안 A), 저장된 'PC 화면으로 보기'가 있으면 PC 레이아웃
+    if (isMobileViewContext()) {
+      // 모바일: force-pc-view 저장값이 없으면 <meta name="viewport"> 를 깨끗한 device-width 로 시작
       document.body.classList.remove('mobile-view');
       if (readForcePcView()) {
         applyForcePcView(true);
@@ -10125,14 +10772,23 @@
     });
     $('loginForm').addEventListener('submit', handleLoginSubmit);
     $('signupForm').addEventListener('submit', handleSignupSubmit);
+    $('secondPwModalForm').addEventListener('submit', handleSecondPwSubmit);
+    $('secondPwCancel').addEventListener('click', () => closeSecondPwModal(true));
+    $('secondPwInput').addEventListener('input', () => {
+      $('secondPwError').textContent = '';
+      $('secondPwInput').classList.remove('invalid');
+    });
     $('loginId').addEventListener('input', () => { $('loginError').textContent = ''; $('loginId').classList.remove('invalid'); });
     $('loginPassword').addEventListener('input', () => { $('loginError').textContent = ''; $('loginPassword').classList.remove('invalid'); });
     const autoLoginBox = $('loginAutoLogin');
     if (autoLoginBox) {
       autoLoginBox.addEventListener('change', () => writeAutoLoginPref(Boolean(autoLoginBox.checked)));
     }
-    ['signupId', 'signupNickname', 'signupPassword', 'signupPasswordConfirm'].forEach((id) => {
-      $(id).addEventListener('input', () => { $(id).classList.remove('invalid'); });
+    ['signupId', 'signupNickname', 'signupPassword', 'signupPasswordConfirm', 'signupSecondPassword'].forEach((id) => {
+      $(id).addEventListener('input', () => {
+        $(id).classList.remove('invalid');
+        if (id === 'signupSecondPassword') $('signupSecondPasswordError').textContent = '';
+      });
     });
     $('signupInviteCode').addEventListener('input', () => {
       $('signupInviteCode').classList.remove('invalid');
@@ -10141,6 +10797,22 @@
     });
     $('accountClose').addEventListener('click', () => closeOverlay($('accountOverlay')));
     $('accountLogout').addEventListener('click', logout);
+    /* v2.14.2 프로필 보안 설정 */
+    $('pwChangeForm').addEventListener('submit', handlePwChangeSubmit);
+    $('secondPwForm').addEventListener('submit', handleSecondPwSave);
+    $('secondPwClear').addEventListener('click', handleSecondPwClear);
+    ['pwCurrent', 'pwNew', 'pwNewConfirm'].forEach((id) => {
+      $(id).addEventListener('input', () => {
+        $(id).classList.remove('invalid');
+        $('pwChangeError').textContent = '';
+      });
+    });
+    ['secondPwCurrent', 'secondPwNew'].forEach((id) => {
+      $(id).addEventListener('input', () => {
+        $(id).classList.remove('invalid');
+        $('secondPwFormError').textContent = '';
+      });
+    });
 
     /* 회원 · 권한 관리 */
     $('roleManageBtn').addEventListener('click', openRoleModal);
@@ -10455,6 +11127,7 @@
       ['resourceOverlay', closeResource],
       ['recipeOverlay', closeRecipeCompose],
       ['authOverlay', closeAuth],
+      ['secondPwOverlay', () => closeSecondPwModal(true)],
       ['accountOverlay', () => closeOverlay($('accountOverlay'))],
       ['roleOverlay', () => closeOverlay($('roleOverlay'))],
       ['boardOverlay', () => closeOverlay($('boardOverlay'))],
@@ -10610,6 +11283,7 @@
       else if (!$('compOverlay').hidden) closeCompetitorPopup();
       else if (!$('boardOverlay').hidden) closeOverlay($('boardOverlay'));
       else if (!$('roleOverlay').hidden) closeOverlay($('roleOverlay'));
+      else if (!$('secondPwOverlay').hidden) closeSecondPwModal(true);
       else if (!$('accountOverlay').hidden) closeOverlay($('accountOverlay'));
       else if (!$('authOverlay').hidden) closeAuth();
       else if (!$('resourceOverlay').hidden) closeResource();
@@ -10637,6 +11311,10 @@
     const autoExpired = Boolean(state.sessionAutoExpired);
     state.sessionAutoExpired = false;
     scheduleSessionExpiryTimer();
+    // v2.14.2: 뷰포트/레이아웃 모드는 서버 응답(loadTabLabels)을 기다리지 않고 첫 렌더 전에 먼저 적용합니다.
+    applyStoredTheme();
+    applySidebarCollapsed(readStoredSidebarCollapsed());
+    applyInitialViewMode();
     await loadTabLabels();
     if (window.BOSS_STORE_CONTROL) {
       window.BOSS_STORE_CONTROL.mount({
@@ -10648,9 +11326,6 @@
         toast: toast
       });
     }
-    applyStoredTheme();
-    applySidebarCollapsed(readStoredSidebarCollapsed());
-    applyInitialViewMode();
     updateAuthUI();
     setupModeUI();
     applyRoleView({ resetCategory: true });
@@ -10753,7 +11428,7 @@
     updateLayout: () => updateLayoutMode({ force: true }),
     mobileGroups: () => mobileNavGroups(currentRole()).map((g) => ({ key: g.key, label: g.label, items: countNavNodes(g.items) })),
     sidebarGroups: () => sidebarNavGroups(currentRole()).map((g) => ({ key: g.key, label: g.label, items: countNavNodes(g.items) })),
-    version: '2.14.1'
+    version: '2.14.2'
   };
 
   init().catch((err) => {

@@ -3,6 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" id="viewportMeta" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<script>
+/* v2.14.2: iOS Safari PC↔모바일 전환 버그 보강 — 'PC 화면으로 보기' 저장값이 있으면
+   첫 렌더 전에 viewport 를 width=1280 으로 맞추고, 없으면 HTML 기본값(device-width) 그대로 시작합니다. */
+(function () {
+  try {
+    if (localStorage.getItem('boss_talk_force_pc_view') === '1') {
+      var m = document.getElementById('viewportMeta');
+      if (m) m.setAttribute('content', 'width=1280');
+    }
+  } catch (e) { /* 무시 */ }
+})();
+</script>
 <meta name="theme-color" content="#0D0E11">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon-180.png">
@@ -14,9 +26,9 @@
 <meta name="description" content="김경영 요리연구소 사장님 톡 — 배달·자영업 사장님 소통방 &amp; 자료실. 매출·정산, 배민, 쿠팡, 식자재, 리뷰 대응·리뷰 자동 답글, 자료 공유까지">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-<link rel="stylesheet" href="style.css?v=2.14.1">
-<link rel="stylesheet" href="store-control.css?v=2.14.1">
-<link rel="stylesheet" href="layout-v2140.css?v=2.14.1">
+<link rel="stylesheet" href="style.css?v=2.14.2">
+<link rel="stylesheet" href="store-control.css?v=2.14.2">
+<link rel="stylesheet" href="layout-v2140.css?v=2.14.2">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2316181D'/%3E%3Crect x='0' y='0' width='8' height='64' fill='%23E23744'/%3E%3Cpath d='M18 20h34a5 5 0 0 1 5 5v17a5 5 0 0 1-5 5H37l-9 8v-8H18a5 5 0 0 1-5-5V25a5 5 0 0 1 5-5z' fill='%23F5C76A'/%3E%3Cpath d='M24 29h22M24 36h14' stroke='%2316181D' stroke-width='3.5' stroke-linecap='round'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -65,7 +77,7 @@
       </button>
     </div>
     <button class="auth-btn sb-login" id="sbLoginBtn" type="button">로그인</button>
-    <span class="sb-ver" id="sbVer">김경영 요리연구소 · 사장님 톡 v2.14.1</span>
+    <span class="sb-ver" id="sbVer">김경영 요리연구소 · 사장님 톡 v2.14.2</span>
   </div>
 </aside>
 
@@ -638,7 +650,7 @@
     </div>
 
     <footer class="app-footer">
-      <p class="footer-brand">김경영 요리연구소 · 사장님 톡 <span class="footer-version" id="footerVersion">v2.14.1</span></p>
+      <p class="footer-brand">김경영 요리연구소 · 사장님 톡 <span class="footer-version" id="footerVersion">v2.14.2</span></p>
       <p class="footer-preview" id="previewNote" hidden>
         지금은 미리보기 모드예요. 작성한 글·댓글·계정·파일은 이 브라우저에만 저장돼요.
         실제 DB 연결 방법은 <code>README.md</code>를 참고하세요.
@@ -765,10 +777,53 @@
         </div>
       </div>
       <span class="field-error" id="signupPasswordError" role="alert"></span>
+      <!-- v2.14.2 선택형 2차 비밀번호 (눈표시 토글 .pw-field 적용) -->
+      <div class="field">
+        <label class="label" for="signupSecondPassword">2차 비밀번호 <em class="label-opt">선택</em></label>
+        <div class="pw-field">
+          <input id="signupSecondPassword" name="new-second-password" class="input has-pw-toggle" type="password" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="선택 · 4자 이상">
+          <button type="button" class="pw-toggle" aria-label="2차 비밀번호 보기" aria-pressed="false" aria-controls="signupSecondPassword" title="2차 비밀번호 보기" data-show-label="2차 비밀번호 보기" data-hide-label="2차 비밀번호 숨기기">
+            <svg class="pw-icon pw-icon-eye" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2.2 12S5.8 5.2 12 5.2 21.8 12 21.8 12 18.2 18.8 12 18.8 2.2 12 2.2 12z"/><circle cx="12" cy="12" r="3.1"/></svg>
+            <svg class="pw-icon pw-icon-eye-off" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3.2 3.2l17.6 17.6"/><path d="M10.6 5.4A11 11 0 0 1 12 5.2c6.2 0 9.8 6.8 9.8 6.8a18 18 0 0 1-3.3 4.4"/><path d="M6.5 6.7A17.6 17.6 0 0 0 2.2 12s3.6 6.8 9.8 6.8a10.7 10.7 0 0 0 4.5-1"/><path d="M9.9 9.9a3.1 3.1 0 0 0 4.2 4.2"/></svg>
+          </button>
+        </div>
+        <p class="field-hint">선택 사항 · 설정하면 로그인 시 2차 비밀번호를 한 번 더 확인해요</p>
+        <span class="field-error" id="signupSecondPasswordError" role="alert"></span>
+      </div>
       <p class="field-error form-error" id="signupError" role="alert"></p>
       <button class="btn btn-primary btn-block" id="signupSubmit" type="submit">가입하고 시작하기</button>
       <p class="auth-hint">이미 계정이 있나요? <button type="button" class="link-btn" id="goLogin">로그인</button></p>
       <p class="form-hint">가입코드가 맞아야 가입할 수 있어요. 비밀번호는 랜덤 솔트를 더해 SHA-256 해시로만 저장되며, 원래 비밀번호는 어디에도 남지 않아요.</p>
+    </form>
+  </div>
+</div>
+
+<!-- ================= 로그인 2차 비밀번호 확인 (v2.14.2) ================= -->
+<div class="overlay overlay-center" id="secondPwOverlay" hidden>
+  <div class="dialog second-pw-dialog" role="dialog" aria-modal="true" aria-labelledby="secondPwTitle">
+    <div class="second-pw-head">
+      <span class="second-pw-badge" aria-hidden="true">2차</span>
+      <div>
+        <h2 id="secondPwTitle">2차 비밀번호 확인</h2>
+        <p class="dialog-desc second-pw-desc">아이디·비밀번호 확인 완료! 설정해 둔 2차 비밀번호를 한 번 더 입력해 주세요.</p>
+      </div>
+    </div>
+    <form id="secondPwModalForm" class="form" method="post" novalidate>
+      <div class="field">
+        <label class="label" for="secondPwInput">2차 비밀번호</label>
+        <div class="pw-field">
+          <input id="secondPwInput" name="second-password" class="input has-pw-toggle" type="password" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="2차 비밀번호 입력">
+          <button type="button" class="pw-toggle" aria-label="2차 비밀번호 보기" aria-pressed="false" aria-controls="secondPwInput" title="2차 비밀번호 보기" data-show-label="2차 비밀번호 보기" data-hide-label="2차 비밀번호 숨기기">
+            <svg class="pw-icon pw-icon-eye" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2.2 12S5.8 5.2 12 5.2 21.8 12 21.8 12 18.2 18.8 12 18.8 2.2 12 2.2 12z"/><circle cx="12" cy="12" r="3.1"/></svg>
+            <svg class="pw-icon pw-icon-eye-off" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3.2 3.2l17.6 17.6"/><path d="M10.6 5.4A11 11 0 0 1 12 5.2c6.2 0 9.8 6.8 9.8 6.8a18 18 0 0 1-3.3 4.4"/><path d="M6.5 6.7A17.6 17.6 0 0 0 2.2 12s3.6 6.8 9.8 6.8a10.7 10.7 0 0 0 4.5-1"/><path d="M9.9 9.9a3.1 3.1 0 0 0 4.2 4.2"/></svg>
+          </button>
+        </div>
+      </div>
+      <p class="field-error form-error" id="secondPwError" role="alert"></p>
+      <div class="dialog-actions second-pw-actions">
+        <button class="btn btn-quiet" id="secondPwCancel" type="button">취소</button>
+        <button class="btn btn-primary" id="secondPwSubmit" type="submit">로그인 확인</button>
+      </div>
     </form>
   </div>
 </div>
@@ -791,7 +846,82 @@
       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.4-2.9 8.2-7 9.6-4.1-1.4-7-5.2-7-9.6V6z"/><path d="M9 12l2 2 4-4"/></svg>
       <span>회원 · 권한 관리</span>
     </button>
-    <div class="dialog-actions">
+
+    <!-- v2.14.2 보안 설정: 비밀번호 변경 · 선택형 2차 비밀번호 -->
+    <section class="acct-sec" id="pwChangeSection" aria-labelledby="pwChangeTitle">
+      <h3 class="acct-sec-title" id="pwChangeTitle">비밀번호 변경</h3>
+      <form id="pwChangeForm" class="form acct-form" method="post" novalidate>
+        <div class="field">
+          <label class="label" for="pwCurrent">현재 비밀번호</label>
+          <div class="pw-field">
+            <input id="pwCurrent" name="current-password" class="input has-pw-toggle" type="password" maxlength="64" autocomplete="current-password" placeholder="현재 비밀번호">
+            <button type="button" class="pw-toggle" aria-label="현재 비밀번호 보기" aria-pressed="false" aria-controls="pwCurrent" title="현재 비밀번호 보기" data-show-label="현재 비밀번호 보기" data-hide-label="현재 비밀번호 숨기기">
+              <svg class="pw-icon pw-icon-eye" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2.2 12S5.8 5.2 12 5.2 21.8 12 21.8 12 18.2 18.8 12 18.8 2.2 12 2.2 12z"/><circle cx="12" cy="12" r="3.1"/></svg>
+              <svg class="pw-icon pw-icon-eye-off" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3.2 3.2l17.6 17.6"/><path d="M10.6 5.4A11 11 0 0 1 12 5.2c6.2 0 9.8 6.8 9.8 6.8a18 18 0 0 1-3.3 4.4"/><path d="M6.5 6.7A17.6 17.6 0 0 0 2.2 12s3.6 6.8 9.8 6.8a10.7 10.7 0 0 0 4.5-1"/><path d="M9.9 9.9a3.1 3.1 0 0 0 4.2 4.2"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="field">
+          <label class="label" for="pwNew">새 비밀번호</label>
+          <div class="pw-field">
+            <input id="pwNew" name="new-password" class="input has-pw-toggle" type="password" maxlength="64" autocomplete="new-password" placeholder="6자 이상">
+            <button type="button" class="pw-toggle" aria-label="새 비밀번호 보기" aria-pressed="false" aria-controls="pwNew" title="새 비밀번호 보기" data-show-label="새 비밀번호 보기" data-hide-label="새 비밀번호 숨기기">
+              <svg class="pw-icon pw-icon-eye" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2.2 12S5.8 5.2 12 5.2 21.8 12 21.8 12 18.2 18.8 12 18.8 2.2 12 2.2 12z"/><circle cx="12" cy="12" r="3.1"/></svg>
+              <svg class="pw-icon pw-icon-eye-off" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3.2 3.2l17.6 17.6"/><path d="M10.6 5.4A11 11 0 0 1 12 5.2c6.2 0 9.8 6.8 9.8 6.8a18 18 0 0 1-3.3 4.4"/><path d="M6.5 6.7A17.6 17.6 0 0 0 2.2 12s3.6 6.8 9.8 6.8a10.7 10.7 0 0 0 4.5-1"/><path d="M9.9 9.9a3.1 3.1 0 0 0 4.2 4.2"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="field">
+          <label class="label" for="pwNewConfirm">새 비밀번호 확인</label>
+          <div class="pw-field">
+            <input id="pwNewConfirm" name="new-password-confirm" class="input has-pw-toggle" type="password" maxlength="64" autocomplete="new-password" placeholder="새 비밀번호 한 번 더">
+            <button type="button" class="pw-toggle" aria-label="새 비밀번호 확인 보기" aria-pressed="false" aria-controls="pwNewConfirm" title="새 비밀번호 확인 보기" data-show-label="새 비밀번호 확인 보기" data-hide-label="새 비밀번호 확인 숨기기">
+              <svg class="pw-icon pw-icon-eye" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2.2 12S5.8 5.2 12 5.2 21.8 12 21.8 12 18.2 18.8 12 18.8 2.2 12 2.2 12z"/><circle cx="12" cy="12" r="3.1"/></svg>
+              <svg class="pw-icon pw-icon-eye-off" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3.2 3.2l17.6 17.6"/><path d="M10.6 5.4A11 11 0 0 1 12 5.2c6.2 0 9.8 6.8 9.8 6.8a18 18 0 0 1-3.3 4.4"/><path d="M6.5 6.7A17.6 17.6 0 0 0 2.2 12s3.6 6.8 9.8 6.8a10.7 10.7 0 0 0 4.5-1"/><path d="M9.9 9.9a3.1 3.1 0 0 0 4.2 4.2"/></svg>
+            </button>
+          </div>
+        </div>
+        <p class="field-error" id="pwChangeError" role="alert"></p>
+        <button class="btn btn-primary btn-block" id="pwChangeSubmit" type="submit">비밀번호 변경</button>
+      </form>
+    </section>
+
+    <section class="acct-sec" id="secondPwSection" aria-labelledby="secondPwSectionTitle">
+      <div class="acct-sec-head">
+        <h3 class="acct-sec-title" id="secondPwSectionTitle">2차 비밀번호</h3>
+        <span class="acct-status-badge" id="secondPwStatus" aria-live="polite">확인 중…</span>
+      </div>
+      <p class="acct-sec-desc">선택 사항이에요. 설정하면 로그인할 때 2차 비밀번호를 한 번 더 확인해요. 설정·변경·해제에는 현재 로그인 비밀번호 확인이 필요해요.</p>
+      <form id="secondPwForm" class="form acct-form" method="post" novalidate>
+        <div class="field">
+          <label class="label" for="secondPwCurrent">현재 로그인 비밀번호</label>
+          <div class="pw-field">
+            <input id="secondPwCurrent" name="current-password" class="input has-pw-toggle" type="password" maxlength="64" autocomplete="current-password" placeholder="현재 비밀번호">
+            <button type="button" class="pw-toggle" aria-label="현재 비밀번호 보기" aria-pressed="false" aria-controls="secondPwCurrent" title="현재 비밀번호 보기" data-show-label="현재 비밀번호 보기" data-hide-label="현재 비밀번호 숨기기">
+              <svg class="pw-icon pw-icon-eye" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2.2 12S5.8 5.2 12 5.2 21.8 12 21.8 12 18.2 18.8 12 18.8 2.2 12 2.2 12z"/><circle cx="12" cy="12" r="3.1"/></svg>
+              <svg class="pw-icon pw-icon-eye-off" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3.2 3.2l17.6 17.6"/><path d="M10.6 5.4A11 11 0 0 1 12 5.2c6.2 0 9.8 6.8 9.8 6.8a18 18 0 0 1-3.3 4.4"/><path d="M6.5 6.7A17.6 17.6 0 0 0 2.2 12s3.6 6.8 9.8 6.8a10.7 10.7 0 0 0 4.5-1"/><path d="M9.9 9.9a3.1 3.1 0 0 0 4.2 4.2"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="field">
+          <label class="label" for="secondPwNew">새 2차 비밀번호</label>
+          <div class="pw-field">
+            <input id="secondPwNew" name="new-second-password" class="input has-pw-toggle" type="password" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="2차 비밀번호 (4자 이상)">
+            <button type="button" class="pw-toggle" aria-label="새 2차 비밀번호 보기" aria-pressed="false" aria-controls="secondPwNew" title="새 2차 비밀번호 보기" data-show-label="새 2차 비밀번호 보기" data-hide-label="새 2차 비밀번호 숨기기">
+              <svg class="pw-icon pw-icon-eye" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2.2 12S5.8 5.2 12 5.2 21.8 12 21.8 12 18.2 18.8 12 18.8 2.2 12 2.2 12z"/><circle cx="12" cy="12" r="3.1"/></svg>
+              <svg class="pw-icon pw-icon-eye-off" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3.2 3.2l17.6 17.6"/><path d="M10.6 5.4A11 11 0 0 1 12 5.2c6.2 0 9.8 6.8 9.8 6.8a18 18 0 0 1-3.3 4.4"/><path d="M6.5 6.7A17.6 17.6 0 0 0 2.2 12s3.6 6.8 9.8 6.8a10.7 10.7 0 0 0 4.5-1"/><path d="M9.9 9.9a3.1 3.1 0 0 0 4.2 4.2"/></svg>
+            </button>
+          </div>
+        </div>
+        <p class="field-error" id="secondPwFormError" role="alert"></p>
+        <div class="acct-sec-actions">
+          <button class="btn btn-primary" id="secondPwSave" type="submit">설정</button>
+          <button class="btn btn-quiet" id="secondPwClear" type="button" hidden>해제</button>
+        </div>
+      </form>
+    </section>
+
+    <div class="dialog-actions account-actions">
       <button class="btn btn-quiet" id="accountLogout" type="button">로그아웃</button>
       <button class="btn btn-primary" id="accountClose" type="button">닫기</button>
     </div>
@@ -1278,10 +1408,10 @@
   </div>
 </div>
 
-<script src="config.js?v=2.14.1"></script>
-<script src="dashboard.js?v=2.14.1"></script>
-<script src="menu-catalog.js?v=2.14.1"></script>
-<script src="store-control.js?v=2.14.1"></script>
-<script src="app.js?v=2.14.1"></script>
+<script src="config.js?v=2.14.2"></script>
+<script src="dashboard.js?v=2.14.2"></script>
+<script src="menu-catalog.js?v=2.14.2"></script>
+<script src="store-control.js?v=2.14.2"></script>
+<script src="app.js?v=2.14.2"></script>
 </body>
 </html>

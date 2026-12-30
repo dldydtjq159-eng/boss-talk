@@ -1,5 +1,5 @@
 /* =========================================================
-   김경영 요리연구소 · 사장님 톡 — layout-v2140.css (v2.14.1)
+   김경영 요리연구소 · 사장님 톡 — layout-v2140.css (v2.14.2)
    ---------------------------------------------------------
    PC(넓은 화면, 시안 B)
      · 접이식 좌측 사이드바(252px ↔ 68px 아이콘 레일) 워크스페이스
@@ -23,6 +23,19 @@
 .bt-topbar { display: none; }
 .bt-pagehead { display: none; }
 .bt-mobilenav { display: none; }
+
+/* ---------- v2.14.2 iOS Safari PC↔모바일 복귀 보강 ----------
+   · force-pc-view 가 꺼져 있으면 가로 최소폭을 0으로 두어 1열 모바일 본문이 찌그러지지 않게 합니다.
+   · ≤768px 모바일에서는 force-pc-view 가 아닌 한 PC 사이드바·상단바를 절대 표시하지 않습니다.
+     (iOS Safari 가 뷰포트 메타 전환 후에도 1280px 레이아웃을 남기는 버그 방어) */
+body:not(.force-pc-view) .bt-shell,
+body:not(.force-pc-view) .bt-main-col { min-width: 0; }
+@media (max-width: 768px) {
+  body:not(.force-pc-view) .bt-sidebar { display: none !important; width: 0 !important; flex: 0 0 0 !important; }
+  body:not(.force-pc-view) .bt-topbar,
+  body:not(.force-pc-view) .bt-pagehead { display: none !important; }
+  body:not(.force-pc-view) .wrap#app { max-width: 100%; min-width: 0; }
+}
 
 /* ---------- PC (시안 B) ---------- */
 body:not(.bt-mobile) .topbar,

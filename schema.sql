@@ -145,7 +145,9 @@ create table if not exists public.accounts (
   token text not null unique,
   created_at timestamptz not null default now(),
   subscription_expires_at timestamptz,
-  subscription_note text
+  subscription_note text,
+  second_pw_hash text,
+  second_pw_salt text
 );
 -- 구독권(리뷰 자동 답글) 컬럼 — 이미 만든 DB 에도 멱등 추가
 --   · subscription_expires_at: 구독 만료 시각 (null 또는 과거 = 미구독/만료)
@@ -155,6 +157,25 @@ alter table public.accounts add column if not exists subscription_expires_at tim
 alter table public.accounts add column if not exists subscription_note text;
 comment on column public.accounts.subscription_expires_at is '리뷰 자동 답글 구독 만료 시각 (null 또는 과거 = 미구독/만료 · 최고 관리자 dldydtjq159 는 항상 활성)';
 comment on column public.accounts.subscription_note is '구독 결제·관리 메모 (관리자 전용)';
+
+-- 선택형 2차 비밀번호 컬럼 (v2.14.2) — 기본 NULL = 미설정, 평문은 저장하지 않습니다.
+--   · second_pw_hash = SHA-256(second_pw_salt + ':' + 2차 비밀번호) 64자리 hex
+--   · second_pw_salt = 랜덤 32자리 hex (서버 RPC 에서 생성)
+alter table public.accounts add column if not exists second_pw_hash text;
+alter table public.accounts add column if not exists second_pw_salt text;
+comment on column public.accounts.second_pw_hash is '선택형 2차 비밀번호 SHA-256 해시 (랜덤 솔트 + '':'' + 2차 비밀번호 · NULL = 미설정)';
+comment on column public.accounts.second_pw_salt is '선택형 2차 비밀번호 랜덤 솔트 (NULL = 미설정)';
+alter table public.accounts drop constraint if exists accounts_second_pw_pair_check;
+alter table public.accounts
+  add constraint accounts_second_pw_pair_check
+  check (
+    (second_pw_hash is null and second_pw_salt is null)
+    or (
+      second_pw_hash ~ '^[0-9a-f]{64}$'
+      and second_pw_salt is not null
+      and char_length(second_pw_salt) >= 16
+    )
+  );
 
 -- 멀티 기기 로그인 세션 (기기·브라우저마다 별도 토큰 행 · 24시간 만료 · RLS 잠금)
 -- · 왜: 예전에는 accounts.token 한 칸만 덮어써서 다른 기기에서 로그인하면 이전 기기가 바로 로그아웃됐습니다.
@@ -182,6 +203,22 @@ select a.token, a.user_id, now(), now() + interval '24 hours', now()
 from public.accounts a
 where a.token is not null and char_length(a.token) > 0
 on conflict (token) do nothing;
+
+-- 2차 비밀번호 로그인 챌린지 (v2.14.2 · 5분 만료 · 1회용 · 실패 5회 제한 · RLS 잠금)
+-- · 아이디 + 1차 비밀번호가 맞고 2차 비밀번호가 설정된 계정에만 login_account 가 발급합니다.
+-- · 세션 토큰은 2차 비밀번호 검증(verify_second_password) 성공 시에만 발급됩니다.
+-- · 계정이 추방·삭제되면 on delete cascade 로 함께 삭제됩니다.
+-- · 직접 SELECT/INSERT/UPDATE/DELETE 정책 없음 (RLS 켜고 정책 0개 · anon/authenticated 권한 회수)
+create table if not exists public.login_challenges (
+  challenge_token text primary key,
+  user_id text not null references public.accounts(user_id) on delete cascade,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null default (now() + interval '5 minutes'),
+  attempts int not null default 0,
+  last_attempt_at timestamptz
+);
+revoke all on public.login_challenges from anon, authenticated;
+alter table public.login_challenges enable row level security;
 
 -- 관리자 전용 대시보드 스냅샷 (배민·쿠팡 정산/일일 판매금액 payload)
 -- · 직접 SELECT/INSERT/UPDATE/DELETE 정책 없음 (RLS 켜고 정책 0개)
@@ -293,6 +330,8 @@ create index if not exists memos_owner_id_updated_at_idx on public.memos (owner_
 create index if not exists memos_updated_at_idx on public.memos (updated_at desc);
 create index if not exists account_sessions_user_id_idx on public.account_sessions (user_id);
 create index if not exists account_sessions_expires_at_idx on public.account_sessions (expires_at);
+create index if not exists login_challenges_user_id_idx on public.login_challenges (user_id);
+create index if not exists login_challenges_expires_at_idx on public.login_challenges (expires_at);
 
 -- ---------------------------------------------------------
 -- 3) 권한
@@ -309,6 +348,7 @@ revoke all on public.accounts from anon, authenticated;
 revoke all on public.memos from anon, authenticated;
 revoke all on public.review_auto_settings from anon, authenticated;
 revoke all on public.account_sessions from anon, authenticated;
+revoke all on public.login_challenges from anon, authenticated;
 
 grant select (id, category, title, body, nickname, author_id, created_at) on public.posts to anon, authenticated;
 grant insert (category, title, body, nickname, author_id) on public.posts to anon, authenticated;
@@ -359,6 +399,7 @@ alter table public.boards enable row level security;
 alter table public.site_tab_labels enable row level security;
 alter table public.accounts enable row level security;
 alter table public.account_sessions enable row level security;
+alter table public.login_challenges enable row level security;
 alter table public.memos enable row level security;
 alter table public.review_auto_settings enable row level security;
 
@@ -443,14 +484,17 @@ create policy "site_tab_labels_select_anon"
 -- 5-1) 회원가입: 가입코드 해시 확인 + 중복 아이디 확인 후 랜덤 토큰 발급
 --   · 가입코드는 서버 DB(public.signup_config, RLS 잠금)의 랜덤 솔트 + SHA-256 해시와 비교합니다.
 --   · 코드가 비었거나 해시가 다르면 invalid_invite_code 로 계정 생성을 막습니다.
---   · 시그니처가 바뀌었으므로 예전 4인자 함수가 남아 있지 않게 먼저 지웁니다.
+--   · 시그니처가 바뀌었으므로 예전 4인자·5인자 함수가 남아 있지 않게 먼저 지웁니다.
+--   · v2.14.2: 선택 인자 p_second_password 추가 (비어 있지 않으면 서버 랜덤 솔트 + SHA-256 해시로 저장 · 비어 있으면 NULL)
 drop function if exists public.register_account(text, text, text, text);
+drop function if exists public.register_account(text, text, text, text, text);
 create or replace function public.register_account(
   p_user_id text,
   p_nickname text,
   p_salt text,
   p_password_hash text,
-  p_invite_code text default ''
+  p_invite_code text default '',
+  p_second_password text default null
 )
 returns jsonb
 language plpgsql
@@ -462,6 +506,9 @@ declare
   v_nickname text := btrim(coalesce(p_nickname, ''));
   v_hash text := lower(coalesce(p_password_hash, ''));
   v_code text := btrim(coalesce(p_invite_code, ''));
+  v_second text := btrim(coalesce(p_second_password, ''));
+  v_second_salt text := null;
+  v_second_hash text := null;
   v_cfg public.signup_config%rowtype;
   v_code_hash text;
   v_token text;
@@ -486,6 +533,15 @@ begin
     return jsonb_build_object('ok', false, 'reason', 'invalid_invite_code');
   end if;
 
+  -- 선택형 2차 비밀번호: 입력했으면 서버에서 랜덤 솔트 + SHA-256 해시로 저장
+  if char_length(v_second) > 0 then
+    if char_length(v_second) < 4 or char_length(v_second) > 64 then
+      return jsonb_build_object('ok', false, 'reason', 'invalid_second_password');
+    end if;
+    v_second_salt := replace(gen_random_uuid()::text, '-', '');
+    v_second_hash := encode(sha256(convert_to(v_second_salt || ':' || v_second, 'UTF8')), 'hex');
+  end if;
+
   -- 관리자 아이디는 누구도 가입할 수 없음
   if v_user_id = 'dldydtjq159' then
     return jsonb_build_object('ok', false, 'reason', 'duplicate');
@@ -497,8 +553,8 @@ begin
   v_token := replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '');
 
   begin
-    insert into public.accounts (user_id, nickname, role, salt, password_hash, token)
-    values (v_user_id, v_nickname, 'member', p_salt, v_hash, v_token);
+    insert into public.accounts (user_id, nickname, role, salt, password_hash, token, second_pw_hash, second_pw_salt)
+    values (v_user_id, v_nickname, 'member', p_salt, v_hash, v_token, v_second_hash, v_second_salt);
   exception when unique_violation then
     return jsonb_build_object('ok', false, 'reason', 'duplicate');
   end;
@@ -512,7 +568,8 @@ begin
     'user_id', v_user_id,
     'nickname', v_nickname,
     'role', 'member',
-    'token', v_token
+    'token', v_token,
+    'has_second_password', (v_second_hash is not null)
   );
 end;
 $$;
@@ -548,7 +605,11 @@ as $$
   limit 1;
 $$;
 
--- 5-3) 로그인: 아이디 + 해시가 일치하면 세션 토큰을 새로 발급 (멀티 기기 동시 로그인 · 24시간)
+-- 5-3) 로그인 (v2.14.2): 아이디 + 해시가 일치할 때
+--    · 2차 비밀번호 미설정(second_pw_hash IS NULL): 기존과 똑같이 세션 토큰을 새로 발급 (멀티 기기 동시 로그인 · 24시간)
+--    · 2차 비밀번호 설정됨: 세션 토큰을 절대 먼저 발급하지 않고 5분 만료 챌린지 토큰만 반환
+--        { ok:true, requires_second_password:true, challenge_token, expires_in_seconds:300 }
+--        → verify_second_password 성공 시에만 실제 세션 발급
 --    · 로그인할 때마다 public.account_sessions 에 새 세션 행을 추가합니다(기존 다른 기기 세션은 유지).
 --    · accounts.token 은 최신 토큰으로 갱신(하위 호환용) — 실제 인증은 account_sessions 로만 합니다.
 --    · 본인 만료 세션을 정리하고, 활성 세션은 최근 10개까지만 남깁니다.
@@ -564,6 +625,7 @@ as $$
 declare
   v_acc public.accounts%rowtype;
   v_token text;
+  v_challenge text;
 begin
   select * into v_acc
   from public.accounts
@@ -573,6 +635,35 @@ begin
 
   if not found then
     return jsonb_build_object('ok', false, 'reason', 'invalid');
+  end if;
+
+  -- 2차 비밀번호가 설정된 계정: 세션 토큰을 절대 먼저 발급하지 않습니다.
+  if v_acc.second_pw_hash is not null and v_acc.second_pw_salt is not null then
+    -- 만료된 챌린지 정리
+    delete from public.login_challenges where expires_at <= now();
+
+    v_challenge := replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '');
+    insert into public.login_challenges (challenge_token, user_id, created_at, expires_at, attempts)
+    values (v_challenge, v_acc.user_id, now(), now() + interval '5 minutes', 0);
+
+    -- 계정당 최근 활성 챌린지 5개까지만 유지
+    delete from public.login_challenges c
+    where c.user_id = v_acc.user_id
+      and c.challenge_token not in (
+        select lc.challenge_token
+        from public.login_challenges lc
+        where lc.user_id = v_acc.user_id
+          and lc.expires_at > now()
+        order by lc.created_at desc, lc.challenge_token desc
+        limit 5
+      );
+
+    return jsonb_build_object(
+      'ok', true,
+      'requires_second_password', true,
+      'challenge_token', v_challenge,
+      'expires_in_seconds', 300
+    );
   end if;
 
   v_token := replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '');
@@ -632,6 +723,244 @@ begin
   end if;
 
   return jsonb_build_object('ok', true, 'revoked', v_deleted > 0);
+end;
+$$;
+
+-- 5-3-2) 2차 비밀번호 검증 (v2.14.2): 성공 시 챌린지 폐기 + 세션 토큰 발급 (로그인 성공)
+--    · 실패하면 { ok:false, reason:'invalid_second_password', attempts_left:N } 반환 (챌린지당 5회 제한)
+create or replace function public.verify_second_password(
+  p_challenge_token text,
+  p_second_password text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_ch public.login_challenges%rowtype;
+  v_acc public.accounts%rowtype;
+  v_hash text;
+  v_token text;
+  v_attempts int;
+  v_left int;
+begin
+  select * into v_ch
+  from public.login_challenges
+  where challenge_token = coalesce(p_challenge_token, '')
+  limit 1
+  for update;
+
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_challenge');
+  end if;
+
+  if v_ch.expires_at <= now() then
+    delete from public.login_challenges where challenge_token = v_ch.challenge_token;
+    return jsonb_build_object('ok', false, 'reason', 'challenge_expired');
+  end if;
+
+  if v_ch.attempts >= 5 then
+    delete from public.login_challenges where challenge_token = v_ch.challenge_token;
+    return jsonb_build_object('ok', false, 'reason', 'too_many_attempts', 'attempts_left', 0);
+  end if;
+
+  select * into v_acc
+  from public.accounts
+  where user_id = v_ch.user_id
+  limit 1;
+
+  if not found or v_acc.second_pw_hash is null or v_acc.second_pw_salt is null then
+    delete from public.login_challenges where challenge_token = v_ch.challenge_token;
+    return jsonb_build_object('ok', false, 'reason', 'invalid_challenge');
+  end if;
+
+  v_hash := encode(
+    sha256(convert_to(v_acc.second_pw_salt || ':' || btrim(coalesce(p_second_password, '')), 'UTF8')),
+    'hex'
+  );
+
+  if v_hash <> v_acc.second_pw_hash then
+    v_attempts := v_ch.attempts + 1;
+    v_left := greatest(0, 5 - v_attempts);
+    if v_left <= 0 then
+      delete from public.login_challenges where challenge_token = v_ch.challenge_token;
+      return jsonb_build_object(
+        'ok', false,
+        'reason', 'invalid_second_password',
+        'attempts_left', 0,
+        'locked', true
+      );
+    end if;
+    update public.login_challenges
+    set attempts = v_attempts,
+        last_attempt_at = now()
+    where challenge_token = v_ch.challenge_token;
+    return jsonb_build_object(
+      'ok', false,
+      'reason', 'invalid_second_password',
+      'attempts_left', v_left
+    );
+  end if;
+
+  -- 성공: 챌린지는 1회용 → 즉시 폐기
+  delete from public.login_challenges where challenge_token = v_ch.challenge_token;
+
+  -- 실제 세션 토큰 발급 (login_account 성공과 동일)
+  v_token := replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '');
+  update public.accounts set token = v_token where user_id = v_acc.user_id;
+
+  delete from public.account_sessions
+  where user_id = v_acc.user_id
+    and expires_at <= now();
+
+  insert into public.account_sessions (token, user_id, created_at, expires_at, last_seen_at)
+  values (v_token, v_acc.user_id, now(), now() + interval '24 hours', now());
+
+  delete from public.account_sessions
+  where user_id = v_acc.user_id
+    and token not in (
+      select s.token
+      from public.account_sessions s
+      where s.user_id = v_acc.user_id
+        and s.expires_at > now()
+      order by s.created_at desc, s.token desc
+      limit 10
+    );
+
+  return jsonb_build_object(
+    'ok', true,
+    'user_id', v_acc.user_id,
+    'nickname', v_acc.nickname,
+    'role', v_acc.role,
+    'token', v_token
+  );
+end;
+$$;
+
+-- 5-3-3) 내 비밀번호 변경 (v2.14.2): 현재 비밀번호 확인 후 랜덤 솔트 + SHA-256 으로 갱신
+--    · 기존 로그인 세션(account_sessions)은 그대로 유지합니다.
+--    · 새 비밀번호 규칙은 회원가입과 동일: 6자 이상 64자 이하
+create or replace function public.change_my_password_as(
+  p_token text,
+  p_current_password text,
+  p_new_password text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_current_hash text;
+  v_new text := coalesce(p_new_password, '');
+  v_new_salt text;
+  v_new_hash text;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+
+  v_current_hash := encode(
+    sha256(convert_to(v_acc.salt || ':' || coalesce(p_current_password, ''), 'UTF8')),
+    'hex'
+  );
+  if v_current_hash <> v_acc.password_hash then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_current_password');
+  end if;
+
+  if char_length(v_new) < 6 or char_length(v_new) > 64 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_new_password', 'min_length', 6, 'max_length', 64);
+  end if;
+
+  v_new_salt := replace(gen_random_uuid()::text, '-', '');
+  v_new_hash := encode(sha256(convert_to(v_new_salt || ':' || v_new, 'UTF8')), 'hex');
+
+  update public.accounts
+  set salt = v_new_salt,
+      password_hash = v_new_hash
+  where user_id = v_acc.user_id;
+
+  return jsonb_build_object('ok', true, 'user_id', v_acc.user_id);
+end;
+$$;
+
+-- 5-3-4) 내 2차 비밀번호 설정·변경·해제 (v2.14.2)
+--    · 현재 1차 비밀번호 확인 필수
+--    · 새 2차 비밀번호가 비어 있으면 해제(NULL)
+--    · 입력했으면 4자 이상 64자 이하 → 서버 랜덤 솔트 + SHA-256 해시 저장
+create or replace function public.set_my_second_password_as(
+  p_token text,
+  p_current_password text,
+  p_new_second_password text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_current_hash text;
+  v_second text := btrim(coalesce(p_new_second_password, ''));
+  v_salt text := null;
+  v_hash text := null;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+
+  v_current_hash := encode(
+    sha256(convert_to(v_acc.salt || ':' || coalesce(p_current_password, ''), 'UTF8')),
+    'hex'
+  );
+  if v_current_hash <> v_acc.password_hash then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_current_password');
+  end if;
+
+  if char_length(v_second) > 0 then
+    if char_length(v_second) < 4 or char_length(v_second) > 64 then
+      return jsonb_build_object('ok', false, 'reason', 'invalid_second_password');
+    end if;
+    v_salt := replace(gen_random_uuid()::text, '-', '');
+    v_hash := encode(sha256(convert_to(v_salt || ':' || v_second, 'UTF8')), 'hex');
+  end if;
+
+  update public.accounts
+  set second_pw_hash = v_hash,
+      second_pw_salt = v_salt
+  where user_id = v_acc.user_id;
+
+  return jsonb_build_object(
+    'ok', true,
+    'user_id', v_acc.user_id,
+    'has_second_password', (v_hash is not null),
+    'cleared', (v_hash is null)
+  );
+end;
+$$;
+
+-- 5-3-5) 내 보안 상태 (v2.14.2): 2차 비밀번호 설정 여부만 반환 (해시·솔트 절대 반환 안 함)
+create or replace function public.get_my_security_status_as(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  return jsonb_build_object(
+    'ok', true,
+    'has_second_password', (v_acc.second_pw_hash is not null and v_acc.second_pw_salt is not null)
+  );
 end;
 $$;
 
@@ -2056,10 +2385,14 @@ begin
 end;
 $$;
 
-revoke all on function public.register_account(text, text, text, text, text) from public;
+revoke all on function public.register_account(text, text, text, text, text, text) from public;
 revoke all on function public.get_account_salt(text) from public;
 revoke all on function public.login_account(text, text) from public;
 revoke all on function public.logout_account(text) from public;
+revoke all on function public.verify_second_password(text, text) from public;
+revoke all on function public.change_my_password_as(text, text, text) from public;
+revoke all on function public.set_my_second_password_as(text, text, text) from public;
+revoke all on function public.get_my_security_status_as(text) from public;
 revoke all on function public.resolve_account_by_token(text) from public, anon, authenticated;
 revoke all on function public.delete_post_as(bigint, text) from public;
 revoke all on function public.update_post_as(bigint, text, text, text) from public;
@@ -2086,10 +2419,14 @@ revoke all on function public.create_memo_as(text, text, text) from public;
 revoke all on function public.update_memo_as(text, uuid, text, text) from public;
 revoke all on function public.delete_memo_as(text, uuid) from public;
 
-grant execute on function public.register_account(text, text, text, text, text) to anon, authenticated;
+grant execute on function public.register_account(text, text, text, text, text, text) to anon, authenticated;
 grant execute on function public.get_account_salt(text) to anon, authenticated;
 grant execute on function public.login_account(text, text) to anon, authenticated;
 grant execute on function public.logout_account(text) to anon, authenticated;
+grant execute on function public.verify_second_password(text, text) to anon, authenticated;
+grant execute on function public.change_my_password_as(text, text, text) to anon, authenticated;
+grant execute on function public.set_my_second_password_as(text, text, text) to anon, authenticated;
+grant execute on function public.get_my_security_status_as(text) to anon, authenticated;
 grant execute on function public.delete_post_as(bigint, text) to anon, authenticated;
 grant execute on function public.update_post_as(bigint, text, text, text) to anon, authenticated;
 grant execute on function public.delete_comment_as(bigint, text) to anon, authenticated;
