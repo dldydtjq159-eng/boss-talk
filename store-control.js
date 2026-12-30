@@ -14,6 +14,13 @@
        - 쓰기: RPC save_store_controls_as_admin(p_token, p_payload)
      테이블/함수가 아직 없으면(PGRST202·PGRST205) 이 브라우저 localStorage 로
      안전하게 폴백합니다.
+   · v2.14.4 자동 저장: 스위치·품절·시간·메모 등 설정을 바꾸면 저장 버튼 없이도
+     약 0.8초 디바운스 뒤 기존 save_store_controls_as_admin RPC 로 자동 저장합니다.
+     화면 상단 바에 `자동 저장 중…` → `저장됨 · 5분 내 자동 반영 (시각)` / `자동 저장 실패 · 다시 시도`
+     를 표시하고, 저장 요청 중 추가 변경이 있으면 완료 후 자동으로 다시 저장합니다.
+   · v2.14.4 매장 목록: 쿠팡이츠 미승인 찜닭연구소 2곳(1073564·1080322)을 제거해
+     배민 4곳 · 쿠팡이츠 3곳 · 땡겨요 1곳 = 8곳. DB payload 에 옛 키가 남아 있어도
+     normalizePayload 가 STORES 기준으로만 읽으므로 안전하게 무시합니다.
    · payload 확장 필드 (기존 필드는 그대로 유지)
        stores[key].startAt / endAt : 'YYYY-MM-DDTHH:mm' (현지 벽시계, KST)
        appliedTimes[key]           : 마지막 반영된 { startAt, endAt }
@@ -32,6 +39,7 @@
   var RPC_SAVE = 'save_store_controls_as_admin';
   var LS_KEY = 'bossTalk.storeControl.v1';
   var MEMO_MAX = 80;
+  var AUTO_DELAY = 800; // v2.14.4 자동 저장 디바운스(ms)
 
   var PLATFORMS = [
     { id: 'baemin', label: '배민', countLabel: '배민' },
@@ -39,7 +47,9 @@
     { id: 'ddangyo', label: '땡겨요', countLabel: '땡겨요' }
   ];
 
-  /* 매장 목록 (memory/topics/delivery-stores 기준) */
+  /* 매장 목록 (memory/topics/delivery-stores 기준)
+     v2.14.4: 쿠팡이츠 미승인 찜닭연구소 2곳(coupang:1073564 · coupang:1080322) 제거
+     → 배민 4곳 · 쿠팡이츠 3곳 · 땡겨요 1곳 = 8곳. */
   var STORES = [
     { key: 'baemin:14965894', platform: 'baemin', name: '김경영 김치찜연구소', id: '14965894' },
     { key: 'baemin:14965895', platform: 'baemin', name: '김경영 찜닭연구소', id: '14965895' },
@@ -47,14 +57,12 @@
     { key: 'baemin:14998861', platform: 'baemin', name: '야르분식 역북점', id: '14998861' },
     { key: 'coupang:967890', platform: 'coupang', name: '김경영요리연구소', id: '967890' },
     { key: 'coupang:1072121', platform: 'coupang', name: '김경영 김치찜 연구소', id: '1072121' },
-    { key: 'coupang:1073564', platform: 'coupang', name: '김경영 찜닭 연구소', id: '1073564' },
-    { key: 'coupang:1080322', platform: 'coupang', name: '김경영찜닭연구소', id: '1080322' },
     { key: 'coupang:1095076', platform: 'coupang', name: '야르분식', id: '1095076' },
     { key: 'ddangyo:kimkyungyoung', platform: 'ddangyo', name: '김경영요리연구소', id: '' }
   ];
 
   /* 2026-12-29 23시 기준 초기 상태 (DB에 저장 전 기본값으로만 사용)
-     · 배민 4곳 · 쿠팡이츠 5곳: 마감(12/30 하루 휴무 · 12/31 10:00 오픈 예정)
+     · 배민 4곳 · 쿠팡이츠 3곳: 마감(12/30 하루 휴무 · 12/31 10:00 오픈 예정)
      · 땡겨요: 이번 휴무 미적용 */
   var INITIAL_OPEN = {
     'baemin:14965894': false,
@@ -63,8 +71,6 @@
     'baemin:14998861': false,
     'coupang:967890': false,
     'coupang:1072121': false,
-    'coupang:1073564': false,
-    'coupang:1080322': false,
     'coupang:1095076': false,
     'ddangyo:kimkyungyoung': true
   };
@@ -92,6 +98,20 @@
     soStoreRefs: null,
     refs: null
   };
+
+  /* v2.14.4 자동 저장 상태 */
+  var auto = {
+    timer: null,
+    inflight: false,
+    queued: false,
+    status: 'idle',   // 'idle' | 'pending' | 'saving' | 'saved' | 'error' | 'hold'
+    savedAt: null,
+    error: '',
+    hold: '',
+    gen: 0
+  };
+
+  function storeCount() { return STORES.length; }
 
   /* ===================== 작은 유틸 ===================== */
   function clone(obj) {
@@ -154,6 +174,11 @@
 
   function storesOf(platformId) {
     return STORES.filter(function (s) { return s.platform === platformId; });
+  }
+
+  /* 플랫폼별 매장 수 요약 (예: '배민 4곳 · 쿠팡이츠 3곳 · 땡겨요 1곳') */
+  function platformCountText() {
+    return PLATFORMS.map(function (p) { return p.label + ' ' + storesOf(p.id).length + '곳'; }).join(' · ');
   }
 
   function notify(message, variant) {
@@ -641,6 +666,7 @@
       state.loaded = true;
       state.loadedFor = forKey;
       state.loading = false;
+      resetAuto();
       renderAll();
     }
 
@@ -670,6 +696,7 @@
       state.loaded = true;
       state.loadedFor = forKey;
       state.loading = false;
+      resetAuto();
       renderAll();
     }).catch(function (err) {
       if (isMissingSchemaError(err)) {
@@ -682,6 +709,7 @@
       state.loadedFor = forKey; // 자동 재시도 루프 방지 (다시 불러오기는 force 로)
       state.saved = null;
       state.draft = null;
+      resetAuto();
       state.loadError = (err && err.message === 'forbidden') ? 'forbidden' : 'error';
       renderAll();
     });
@@ -838,6 +866,7 @@
       p.untilIso = null;
     }
     renderAll();
+    scheduleAutosave();
   }
 
   function setAllOpen(open) {
@@ -849,7 +878,8 @@
       state.draft.pause.untilIso = null;
     }
     renderAll();
-    notify(open ? '전체 매장을 영업 ON으로 바꿨어요 — 아래 저장을 눌러 주세요.' : '전체 매장을 마감 OFF로 바꿨어요 — 아래 저장을 눌러 주세요.');
+    notify(open ? '전체 ' + storeCount() + '곳을 영업 ON으로 바꿨어요 — 자동으로 저장돼요.' : '전체 ' + storeCount() + '곳을 마감 OFF로 바꿨어요 — 자동으로 저장돼요.');
+    scheduleAutosave();
   }
 
   function setBulkInputs(startAt, endAt, status) {
@@ -859,7 +889,7 @@
     state.refs.bulkStatus.value = status || 'closed';
   }
 
-  /* 전체 10곳에 일괄 적용 (opts.pause24 는 프리셋 '24시간 중지' 용) */
+  /* 전체 매장에 일괄 적용 (opts.pause24 는 프리셋 '24시간 중지' 용) */
   function applyBulk(open, startAt, endAt, opts) {
     if (!state.draft || state.saving) return false;
     startAt = normDt(startAt);
@@ -898,6 +928,7 @@
       state.draft.pause.untilIso = opts.untilIso || null;
     }
     renderAll();
+    scheduleAutosave();
     return true;
   }
 
@@ -908,8 +939,8 @@
     var end = state.refs.bulkEnd.value;
     if (!applyBulk(open, start, end)) return;
     notify(open
-      ? '전체 10곳을 오픈으로 일괄 적용했어요 — 아래 저장을 눌러 주세요.'
-      : '전체 10곳에 마감·임시중지 일정을 일괄 적용했어요 — 아래 저장을 눌러 주세요.');
+      ? '전체 ' + storeCount() + '곳을 오픈으로 일괄 적용했어요 — 자동으로 저장돼요.'
+      : '전체 ' + storeCount() + '곳에 마감·임시중지 일정을 일괄 적용했어요 — 자동으로 저장돼요.');
   }
 
   function applyPreset(kind) {
@@ -928,7 +959,7 @@
         state.draft.pause.untilIso = null;
       }
       if (applyBulk(false, start, end)) {
-        notify('오늘 마감 ~ 내일 10:00 일정을 전체 10곳에 넣었어요 — 아래 저장을 눌러 주세요.');
+        notify('오늘 마감 ~ 내일 10:00 일정을 전체 ' + storeCount() + '곳에 넣었어요 — 자동으로 저장돼요.');
       }
       return;
     }
@@ -943,7 +974,7 @@
         startedAtIso: now.toISOString(),
         untilIso: until.toISOString()
       })) {
-        notify('10곳 모두 지금부터 24시간 중지로 넣었어요 — 아래 저장을 눌러 주세요.');
+        notify(storeCount() + '곳 모두 지금부터 24시간 중지로 넣었어요 — 자동으로 저장돼요.');
       }
       return;
     }
@@ -951,7 +982,7 @@
     if (kind === 'open-now') {
       setBulkInputs('', '', 'open');
       if (applyBulk(true, '', '')) {
-        notify('10곳 모두 지금 바로 오픈으로 바꿨어요 — 아래 저장을 눌러 주세요.');
+        notify(storeCount() + '곳 모두 지금 바로 오픈으로 바꿨어요 — 자동으로 저장돼요.');
       }
     }
   }
@@ -961,6 +992,7 @@
     if (!isDirty()) { notify('되돌릴 변경이 없어요.'); return; }
     state.draft = clone(state.saved);
     renderAll();
+    scheduleAutosave();
     notify('마지막으로 저장한 설정으로 되돌렸어요.');
   }
 
@@ -988,13 +1020,77 @@
     return '저장하지 못했어요. 잠시 후 다시 시도해 주세요.';
   }
 
-  function save() {
-    if (!state.draft || !state.saved || state.saving) return Promise.resolve(false);
-    var invalid = validateDraft();
-    if (invalid) { notify(invalid, 'error'); return Promise.resolve(false); }
-    state.saving = true;
-    renderAll();
+  /* ===================== 자동 저장 (v2.14.4) =====================
+     스위치·품절·시간·메모 등 설정을 바꾸면 저장 버튼 없이 약 0.8초 디바운스 뒤
+     save_store_controls_as_admin RPC 로 자동 저장합니다.
+     · 연속 변경 → 마지막 상태만 한 번에 저장 (디바운스)
+     · 저장 요청 중 추가 변경 → 직전 요청이 끝난 뒤 자동으로 다시 저장 */
+  function fmtClock(d) {
+    var t = d ? new Date(d) : new Date();
+    if (isNaN(t.getTime())) t = new Date();
+    return pad2(t.getHours()) + ':' + pad2(t.getMinutes()) + ':' + pad2(t.getSeconds());
+  }
 
+  function resetAuto() {
+    if (auto.timer) clearTimeout(auto.timer);
+    auto.timer = null;
+    auto.inflight = false;
+    auto.queued = false;
+    auto.status = 'idle';
+    auto.savedAt = null;
+    auto.error = '';
+    auto.hold = '';
+    auto.gen++;
+  }
+
+  function autoText() {
+    if (auto.status === 'pending' || auto.status === 'saving') return '자동 저장 중…';
+    if (auto.status === 'saved') {
+      return '저장됨 · 5분 내 자동 반영' + (auto.savedAt ? ' · ' + fmtClock(auto.savedAt) + ' 저장' : '');
+    }
+    if (auto.status === 'error') return '자동 저장 실패 · 다시 시도';
+    if (auto.status === 'hold') return '자동 저장 보류 · ' + (auto.hold || '입력값을 확인해 주세요.');
+    return '자동 저장 켜짐 · 누르면 바로 저장돼요';
+  }
+
+  function renderAutosaveBar() {
+    if (!state.refs || !state.refs.autoBar || !state.refs.autoText) return;
+    var r = state.refs;
+    r.autoBar.setAttribute('data-state', auto.status);
+    r.autoText.textContent = autoText();
+    if (r.autoRetry) r.autoRetry.hidden = auto.status !== 'error';
+    r.autoBar.title = (auto.status === 'error' && auto.error) ? auto.error : '';
+  }
+
+  function scheduleAutosave() {
+    if (!state.draft || !state.saved || !state.admin) return;
+    if (auto.timer) { clearTimeout(auto.timer); auto.timer = null; }
+    auto.error = '';
+    auto.hold = '';
+    if (!isDirty()) {
+      if (!auto.inflight) auto.status = auto.savedAt ? 'saved' : 'idle';
+      renderAutosaveBar();
+      return;
+    }
+    auto.status = 'pending';
+    renderAutosaveBar();
+    auto.timer = setTimeout(function () {
+      auto.timer = null;
+      runAutosave();
+    }, AUTO_DELAY);
+  }
+
+  function draftKey(p) {
+    if (!p) return '';
+    return JSON.stringify({
+      pause: p.pause,
+      stores: p.stores,
+      soldOutMenus: p.soldOutMenus,
+      soldOutOptions: p.soldOutOptions
+    });
+  }
+
+  function buildSavePayload() {
     var payload = clone(state.draft);
     payload.applied = clone(state.saved.applied);
     payload.appliedPause = Boolean(state.saved.appliedPause);
@@ -1014,49 +1110,142 @@
         cur.updatedAt = nowIso;
       }
     });
+    return payload;
+  }
 
-    return persist(payload).then(function (storedPayload) {
-      state.saving = false;
-      state.saved = storedPayload;
-      state.draft = clone(storedPayload);
-      state.loaded = true;
-      renderAll();
-      return copyRequest({ silent: true }).then(function (ok) {
-        if (ok) notify('저장했어요. 요청 문구를 복사했어요 — 피클에게 붙여넣어 보내 주세요.');
-        return true;
-      });
-    }).catch(function (err) {
-      state.saving = false;
-      renderAll();
-      var reason = '';
-      var msg = String((err && err.message) || '');
-      if (msg === 'forbidden') reason = 'forbidden';
-      else if (msg === 'save_too_large') reason = 'too_large';
-      else if (msg === 'local_storage') reason = 'local_storage';
-      else if (/Failed to fetch|NetworkError/i.test(msg)) reason = 'network';
+  function persistWithFallback(payload) {
+    return persist(payload).catch(function (err) {
       if (isMissingSchemaError(err)) {
         // RPC 가 그새 사라진 경우 → localStorage 폴백으로 한 번 더 시도
         state.storage = 'local';
         state.dbMissing = true;
-        return persist(payload).then(function (storedPayload) {
-          state.saved = storedPayload;
-          state.draft = clone(storedPayload);
-          renderAll();
-          notify('DB 테이블이 아직 없어 이 브라우저에만 저장했어요.');
-          return copyRequest({ silent: true }).then(function (ok) {
-            if (ok) notify('이 브라우저에 저장했어요. 요청 문구도 복사했어요 — 피클에게 붙여넣어 보내 주세요.');
-            return true;
-          });
-        });
+        return persist(payload);
       }
-      notify(failureMessage(reason), 'error');
+      throw err;
+    });
+  }
+
+  function errorReason(err) {
+    var msg = String((err && err.message) || '');
+    if (msg === 'forbidden') return 'forbidden';
+    if (msg === 'save_too_large') return 'too_large';
+    if (msg === 'local_storage') return 'local_storage';
+    if (/Failed to fetch|NetworkError/i.test(msg)) return 'network';
+    return '';
+  }
+
+  function runAutosave() {
+    if (!state.draft || !state.saved || !state.admin) return Promise.resolve();
+    if (state.saving || auto.inflight) { auto.queued = true; return Promise.resolve(); }
+    if (!isDirty()) {
+      if (auto.status !== 'error') auto.status = auto.savedAt ? 'saved' : 'idle';
+      renderAutosaveBar();
+      return Promise.resolve();
+    }
+    var invalid = validateDraft();
+    if (invalid) {
+      auto.status = 'hold';
+      auto.hold = invalid;
+      renderAutosaveBar();
+      return Promise.resolve();
+    }
+
+    auto.inflight = true;
+    auto.queued = false;
+    auto.status = 'saving';
+    auto.error = '';
+    renderAutosaveBar();
+
+    var gen = auto.gen;
+    var before = draftKey(state.draft);
+    var payload = buildSavePayload();
+
+    return persistWithFallback(payload).then(function (storedPayload) {
+      if (gen !== auto.gen) return;
+      auto.inflight = false;
+      state.saved = storedPayload;
+      // 요청 중 추가 변경이 없으면 draft 를 저장본으로 정리 (있으면 변경분 보존)
+      if (draftKey(state.draft) === before) state.draft = clone(storedPayload);
+      state.loaded = true;
+      auto.savedAt = storedPayload.savedAt || new Date().toISOString();
+      auto.status = 'saved';
+      auto.hold = '';
+      renderAll();
+      if (auto.queued || isDirty()) {
+        auto.queued = false;
+        if (auto.timer) { clearTimeout(auto.timer); auto.timer = null; }
+        auto.status = 'pending';
+        renderAutosaveBar();
+        auto.timer = setTimeout(function () { auto.timer = null; runAutosave(); }, 50);
+      }
+    }).catch(function (err) {
+      if (gen !== auto.gen) return;
+      auto.inflight = false;
+      auto.status = 'error';
+      auto.error = failureMessage(errorReason(err));
+      renderAutosaveBar();
+    });
+  }
+
+  function retryAutosave() {
+    if (auto.timer) { clearTimeout(auto.timer); auto.timer = null; }
+    auto.queued = false;
+    runAutosave();
+  }
+
+  /* 수동 '지금 바로 저장' 버튼 — 자동 저장을 기다리지 않고 즉시 저장 */
+  function save() {
+    if (!state.draft || !state.saved || state.saving) return Promise.resolve(false);
+    if (auto.timer) { clearTimeout(auto.timer); auto.timer = null; }
+    var invalid = validateDraft();
+    if (invalid) { notify(invalid, 'error'); return Promise.resolve(false); }
+    if (!isDirty()) {
+      notify('저장할 변경이 없어요.');
+      if (!auto.inflight && auto.status !== 'saved') {
+        auto.status = auto.savedAt ? 'saved' : 'idle';
+        renderAutosaveBar();
+      }
+      return Promise.resolve(true);
+    }
+
+    state.saving = true;
+    auto.status = 'saving';
+    auto.error = '';
+    renderAll();
+
+    var gen = auto.gen;
+    var before = draftKey(state.draft);
+    var payload = buildSavePayload();
+
+    return persistWithFallback(payload).then(function (storedPayload) {
+      if (gen !== auto.gen) return false;
+      state.saving = false;
+      auto.inflight = false;
+      auto.queued = false;
+      state.saved = storedPayload;
+      var same = draftKey(state.draft) === before;
+      if (same) state.draft = clone(storedPayload);
+      state.loaded = true;
+      auto.savedAt = storedPayload.savedAt || new Date().toISOString();
+      auto.status = 'saved';
+      renderAll();
+      notify('저장했어요.');
+      if (!same) scheduleAutosave();
+      return true;
+    }).catch(function (err) {
+      if (gen !== auto.gen) return false;
+      state.saving = false;
+      auto.status = 'error';
+      auto.error = failureMessage(errorReason(err));
+      renderAll();
+      notify(auto.error, 'error');
       return false;
     });
   }
 
   function markApplied() {
     if (!state.saved || !state.draft || state.saving) return Promise.resolve();
-    if (isDirty()) { notify('먼저 저장을 눌러 주세요.', 'error'); return Promise.resolve(); }
+    if (isDirty()) { notify('자동 저장이 끝난 뒤 다시 눌러 주세요.', 'error'); return Promise.resolve(); }
     var pend = pendingInfo();
     if (pend.total === 0) { notify('적용 대기 중인 변경이 없어요.'); return Promise.resolve(); }
     if (!window.confirm('실제 매장에 반영이 끝났다면 눌러 주세요. 적용 대기 표시가 사라져요.')) return Promise.resolve();
@@ -1082,6 +1271,8 @@
       state.saving = false;
       state.saved = storedPayload;
       state.draft = clone(storedPayload);
+      auto.savedAt = storedPayload.savedAt || auto.savedAt;
+      auto.status = 'saved';
       renderAll();
       notify('적용 대기 표시를 지웠어요.');
     }).catch(function () {
@@ -1102,7 +1293,8 @@
     state.draft.soldOutOptions = clone(baseO);
     renderSoldOutPanel();
     renderStatusBits();
-    notify('품절 변경을 되돌렸어요.' + (isDirty() ? ' 저장을 눌러 반영해 주세요.' : ''));
+    scheduleAutosave();
+    notify('품절 변경을 되돌렸어요.');
   }
 
   function matchQuery(mode, item, groupName, query) {
@@ -1143,7 +1335,8 @@
     if (!changed) { notify('보이는 항목이 이미 모두 판매중이에요.'); return; }
     renderSoldOutPanel();
     renderStatusBits();
-    notify('보이는 항목 ' + changed + '개를 판매중으로 바꿨어요 — 아래 저장을 눌러 주세요.');
+    scheduleAutosave();
+    notify('보이는 항목 ' + changed + '개를 판매중으로 바꿨어요 — 자동으로 저장돼요.');
   }
 
   /* ===================== DOM 만들기 ===================== */
@@ -1165,10 +1358,16 @@
             '<span class="sc-source" id="scSource">—</span>',
           '</div>',
           '<h2 class="sc-title">매장 ON·OFF</h2>',
-          '<p class="sc-desc">배민 4곳 · 쿠팡이츠 5곳 · 땡겨요 1곳 — 10개 매장의 영업 상태와 기간을 한 화면에서 관리하고, 배민 메뉴·옵션 품절도 함께 바꿔요. 바꾼 내용은 <b>저장 및 반영 요청</b>을 누른 뒤 요청 문구를 피클에게 보내면 실제 매장에 적용돼요.</p>',
+          '<p class="sc-desc">' + platformCountText() + ' — ' + storeCount() + '개 매장의 영업 상태와 기간을 한 화면에서 관리하고, 배민 메뉴·옵션 품절도 함께 바꿔요. 스위치를 누르면 <b>저장 버튼 없이 자동으로 저장</b>되고, 실제 매장은 5분 주기 자동 감지로 반영돼요.</p>',
         '</div>',
         '<div class="sc-notice" id="scNotice" hidden role="status"></div>',
         '<div id="scContent" hidden>',
+          '<div class="sc-auto" id="scAutoBar" data-state="idle" role="status" aria-live="polite">',
+            '<span class="sc-auto-dot" aria-hidden="true"></span>',
+            '<span class="sc-auto-text" id="scAutoText">자동 저장 켜짐 · 누르면 바로 저장돼요</span>',
+            '<button type="button" class="sc-auto-retry" id="scAutoRetry" hidden>다시 시도</button>',
+          '</div>',
+          '<p class="sc-auto-hint" id="scAutoHint">누르면 자동으로 저장되며, 실제 배민·쿠팡 매장은 5분 주기 자동 감지로 반영됩니다.</p>',
           '<div class="sc-subtabs" role="tablist" aria-label="매장 관리 구분">',
             '<button type="button" class="sc-subtab is-active" id="scTabStore" role="tab" aria-selected="true" aria-controls="scPaneStore">영업 ON·OFF</button>',
             '<button type="button" class="sc-subtab" id="scTabSoldOut" role="tab" aria-selected="false" aria-controls="scPaneSoldOut">메뉴 · 옵션 품절</button>',
@@ -1178,14 +1377,14 @@
             '<section class="sc-bulk" id="scBulkBar" aria-label="전체 일괄 적용">',
               '<div class="sc-bulk-head">',
                 '<h3 class="sc-bulk-title">전체 일괄 적용</h3>',
-                '<span class="sc-bulk-sub">시작~종료 날짜·시간과 상태를 정하면 전체 10곳에 한 번에 넣어요.</span>',
+                '<span class="sc-bulk-sub">시작~종료 날짜·시간과 상태를 정하면 전체 ' + storeCount() + '곳에 한 번에 넣어요.</span>',
               '</div>',
               '<div class="sc-bulk-grid">',
                 '<label class="sc-field"><span class="sc-field-label">시작</span><input class="sc-dt" type="datetime-local" id="scBulkStart" aria-label="일괄 적용 시작 날짜·시간"></label>',
                 '<label class="sc-field"><span class="sc-field-label">종료</span><input class="sc-dt" type="datetime-local" id="scBulkEnd" aria-label="일괄 적용 종료 날짜·시간"></label>',
               '</div>',
               '<label class="sc-field"><span class="sc-field-label">상태</span><select class="sc-select" id="scBulkStatus" aria-label="일괄 적용 영업 상태"><option value="closed">마감 / 임시중지</option><option value="open">오픈</option></select></label>',
-              '<button type="button" class="sc-bulk-apply" id="scBulkApply">전체 10곳에 일괄 적용</button>',
+              '<button type="button" class="sc-bulk-apply" id="scBulkApply">전체 ' + storeCount() + '곳에 일괄 적용</button>',
               '<div class="sc-presets">',
                 '<button type="button" class="sc-preset" id="scPresetToday">오늘 마감~내일 10시</button>',
                 '<button type="button" class="sc-preset" id="scPreset24h">24시간 중지</button>',
@@ -1226,14 +1425,14 @@
               '</div>',
               '<div class="sc-chips" id="scSoChips" role="group" aria-label="매장 선택"></div>',
               '<div class="sc-summary" id="scSoSummary"></div>',
-              '<p class="sc-so-hint"><b>배민 4곳 + 쿠팡이츠 승인 3곳 동시 반영</b> · 배민 4개 매장의 실제 메뉴·옵션이에요. 바꾼 품절은 <b>저장 및 반영 요청</b> 후 5분 자동 감지로 반영돼요.</p>',
+              '<p class="sc-so-hint"><b>배민 4곳 + 쿠팡이츠 승인 3곳 동시 반영</b> · 배민 4개 매장의 실제 메뉴·옵션이에요. 바꾼 품절은 누르면 <b>자동으로 저장</b>되고 5분 자동 감지로 반영돼요.</p>',
             '</div>',
             '<div id="scSoList" class="sc-so-list"></div>',
             '<div id="scSoEmpty" class="sc-so-empty" hidden></div>',
           '</div>',
 
           '<div class="sc-guide">',
-            '<p class="sc-guide-text">배민·쿠팡은 공개 API가 없어 DB에 저장된 뒤 피클에게 <b>‘매장 ON·OFF·품절 반영해 줘’</b>라고 보내면 실제 앱에 적용돼요. 저장하면 5분 자동 감지 스케줄도 함께 확인합니다.</p>',
+            '<p class="sc-guide-text">배민·쿠팡은 공개 API가 없어 DB에 저장된 뒤 5분 주기 자동 감지 스케줄이 실제 매장에 반영합니다. 바로 반영이 필요하면 아래 요청 문구를 복사해 피클에게 보내 주세요.</p>',
             '<textarea class="sc-request" id="scRequestText" rows="7" readonly aria-label="피클에게 보낼 요청 문구"></textarea>',
             '<div class="sc-guide-actions">',
               '<span class="sc-guide-state" id="scGuideState"></span>',
@@ -1245,7 +1444,7 @@
           '</div>',
           '<div class="sc-actions">',
             '<button type="button" class="btn btn-quiet" id="scRevertBtn">되돌리기</button>',
-            '<button type="button" class="btn btn-primary" id="scSaveBtn">저장 및 반영 요청</button>',
+            '<button type="button" class="btn btn-quiet sc-save-now" id="scSaveBtn">지금 바로 저장</button>',
           '</div>',
           '<p class="sc-foot" id="scFoot"></p>',
         '</div>',
@@ -1261,6 +1460,10 @@
       source: q('scSource'),
       notice: q('scNotice'),
       content: q('scContent'),
+      autoBar: q('scAutoBar'),
+      autoText: q('scAutoText'),
+      autoRetry: q('scAutoRetry'),
+      autoHint: q('scAutoHint'),
       tabStore: q('scTabStore'),
       tabSoldOut: q('scTabSoldOut'),
       paneStore: q('scPaneStore'),
@@ -1374,6 +1577,7 @@
           if (!state.draft || state.saving) return;
           state.draft.stores[st.key].open = !state.draft.stores[st.key].open;
           renderAll();
+          scheduleAutosave();
         });
 
         side.appendChild(badges);
@@ -1421,6 +1625,7 @@
           state.draft.stores[st.key].endAt = endInput.value || '';
           renderCards();
           renderStatusBits();
+          scheduleAutosave();
         }
         startInput.addEventListener('input', onTimeEdit);
         startInput.addEventListener('change', onTimeEdit);
@@ -1448,6 +1653,7 @@
           state.draft.stores[st.key].memo = memoInput.value.slice(0, MEMO_MAX);
           updateRequestText();
           renderStatusBits();
+          scheduleAutosave();
         });
         memoWrap.appendChild(memoLabel);
         memoWrap.appendChild(memoInput);
@@ -1495,6 +1701,7 @@
         notify('저장하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
       });
     });
+    refs.autoRetry.addEventListener('click', function () { retryAutosave(); });
 
     refs.soModeMenus.addEventListener('click', function () { setSoMode('menus'); });
     refs.soModeOptions.addEventListener('click', function () { setSoMode('options'); });
@@ -1626,7 +1833,7 @@
     if (isDirty()) {
       var c4 = document.createElement('span');
       c4.className = 'sc-sum is-dirty';
-      c4.textContent = '저장 안 됨';
+      c4.textContent = dirtyLabel();
       r.soSummary.appendChild(c4);
     }
   }
@@ -1803,6 +2010,7 @@
           refreshSoldOutRow('option', shopId, g.id, o.name);
           updateOptGroupCountEl(cnt, shopId, g.id, options);
           renderStatusBits();
+          scheduleAutosave();
         }
       }));
     });
@@ -1881,6 +2089,7 @@
                 setMenuSoldOut(sid, m.name, !isMenuSoldOut(sid, m.name));
                 refreshSoldOutRow('menu', sid, '', m.name);
                 renderStatusBits();
+                scheduleAutosave();
               }
             }));
             shown++;
@@ -1928,6 +2137,13 @@
   }
 
   /* ===================== 렌더링 ===================== */
+  /* 저장 안 된 변경의 요약 칩 문구 (v2.14.4 자동 저장 상태 반영) */
+  function dirtyLabel() {
+    if (auto.status === 'error') return '저장 안 됨';
+    if (auto.status === 'hold') return '저장 보류';
+    return '자동 저장 중…';
+  }
+
   function renderStatusBits() {
     // 무거운 재렌더 없이 요약·요청 문구·저장 버튼 상태만 갱신
     if (!state.refs || !state.draft || !state.saved) return;
@@ -1935,10 +2151,11 @@
     var dirty = isDirty();
     var pend = pendingInfo();
     r.saveBtn.disabled = state.saving;
-    r.saveBtn.textContent = state.saving ? '저장 중…' : '저장 및 반영 요청';
+    r.saveBtn.textContent = state.saving ? '저장 중…' : '지금 바로 저장';
     r.revertBtn.disabled = state.saving || !dirty;
     r.copyBtn.disabled = state.saving;
     r.appliedBtn.hidden = pend.total === 0;
+    renderAutosaveBar();
 
     // 요약 (영업 ON·OFF 탭)
     var counts = draftCounts();
@@ -1972,21 +2189,21 @@
     if (dirty) {
       var sumDirty = document.createElement('span');
       sumDirty.className = 'sc-sum is-dirty';
-      sumDirty.textContent = '저장 안 됨';
+      sumDirty.textContent = dirtyLabel();
       r.summary.appendChild(sumDirty);
     }
 
     // 안내 상태
     r.guideState.classList.toggle('is-pending', pend.total > 0);
     r.guideState.textContent = pend.total > 0
-      ? '적용 대기 ' + pend.total + '건 — 저장 후 요청 문구를 피클에게 보내세요.'
+      ? '적용 대기 ' + pend.total + '건 — 5분 주기 자동 감지로 실제 매장에 반영돼요.'
       : '적용 대기 없음 — 저장된 설정과 실제 반영 상태가 같아요.';
 
     // 푸터
     if (state.saved.savedAt) {
       r.foot.textContent = '마지막 저장: ' + fmtFullDateTime(state.saved.savedAt) + (state.saved.savedBy ? ' (' + state.saved.savedBy + ')' : '');
     } else if (state.storage === 'db') {
-      r.foot.textContent = '아직 DB에 저장된 설정이 없어 기본값을 보여 주고 있어요. 저장을 누르면 DB에 기록돼요.';
+      r.foot.textContent = '아직 DB에 저장된 설정이 없어 기본값을 보여 주고 있어요. 누르면 자동으로 DB에 저장돼요.';
     } else {
       r.foot.textContent = '아직 저장된 설정이 없어 기본값을 보여 주고 있어요.';
     }
@@ -2178,6 +2395,7 @@
       state.draft = null;
       state.storage = 'none';
       state.dbMissing = false;
+      resetAuto();
     } else {
       var isPreview = false;
       try { isPreview = Boolean(c.isPreview && c.isPreview()); } catch (e3) { isPreview = false; }
@@ -2186,6 +2404,7 @@
         state.loaded = false;
         state.saved = null;
         state.draft = null;
+        resetAuto();
       }
       if (wasAdmin !== admin) {
         // 새로 관리자가 된 경우엔 자동으로 다시 불러옵니다
@@ -2225,7 +2444,9 @@
         soldOutPending: p.soldOut,
         dirty: isDirty(),
         subtab: state.subtab,
-        catalog: getCatalog() ? getCatalog().stores.length : 0
+        catalog: getCatalog() ? getCatalog().stores.length : 0,
+        stores: storeCount(),
+        auto: autoStatus()
       };
     },
     _test: {
@@ -2233,7 +2454,24 @@
       getDraft: function () { return clone(state.draft); },
       getSaved: function () { return clone(state.saved); },
       pendingInfo: function () { return pendingInfo(); },
-      requestText: function () { return buildRequestText(); }
+      requestText: function () { return buildRequestText(); },
+      autoStatus: function () { return autoStatus(); },
+      storeKeys: function () { return STORES.map(function (s) { return s.key; }); },
+      saveNow: function () { return save(); },
+      retryAutosave: function () { retryAutosave(); }
     }
   };
+
+  function autoStatus() {
+    return {
+      status: auto.status,
+      savedAt: auto.savedAt,
+      error: auto.error,
+      hold: auto.hold,
+      inflight: auto.inflight,
+      queued: auto.queued,
+      timer: Boolean(auto.timer),
+      text: autoText()
+    };
+  }
 })();

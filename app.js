@@ -11951,7 +11951,7 @@
     updateLayout: () => updateLayoutMode({ force: true }),
     mobileGroups: () => mobileNavGroups(currentRole()).map((g) => ({ key: g.key, label: g.label, items: countNavNodes(g.items) })),
     sidebarGroups: () => sidebarNavGroups(currentRole()).map((g) => ({ key: g.key, label: g.label, items: countNavNodes(g.items) })),
-    version: '2.14.3'
+    version: '2.14.4'
   };
 
   init().catch((err) => {

@@ -523,14 +523,15 @@
 .sc-memo::placeholder { color: var(--faint); font-weight: 500; }
 .sc-memo:focus { outline: none; border-color: var(--gold); box-shadow: 0 0 0 2px rgba(245, 199, 106, 0.2); }
 
-/* ---------- 하단 액션 ---------- */
+/* ---------- 하단 액션 (v2.14.4: 자동 저장이 기본 · 수동 저장은 보조 버튼) ---------- */
 .sc-actions {
   display: flex;
   gap: 8px;
   padding: 4px 0 0;
 }
-.sc-actions .btn { flex: 1; height: 48px; border-radius: 14px; font-size: 14.5px; font-weight: 800; }
-.sc-actions .btn-quiet { flex: 0 0 88px; }
+.sc-actions .btn { flex: 1; height: 42px; border-radius: 12px; font-size: 13px; font-weight: 800; }
+.sc-actions .btn-quiet { flex: 1; }
+.sc-actions .sc-save-now { border-color: color-mix(in srgb, var(--gold) 42%, var(--line)); }
 .sc-foot {
   margin: 0 0 8px;
   text-align: center;
@@ -1100,8 +1101,7 @@
 @media (max-width: 420px) {
   .sc-title { font-size: 20px; }
   .sc-card-name { font-size: 13px; }
-  .sc-actions .btn { font-size: 14px; }
-  .sc-actions .btn-quiet { flex-basis: 78px; }
+  .sc-actions .btn { font-size: 12.5px; }
   .sc-subtab { font-size: 12.5px; height: 40px; }
   .sc-so-name { font-size: 12px; }
 }
@@ -1133,4 +1133,102 @@
   .sc-subtab { height: 44px; font-size: 13px; }
   .sc-preset { min-height: 42px; font-size: 11.5px; }
   .sc-so-name { font-size: 13px; }
+}
+
+/* =========================================================
+   v2.14.4 — 자동 저장 상태 바
+   · 변경 직후 `자동 저장 중…` → `저장됨 · 5분 내 자동 반영 · HH:MM:SS 저장`
+   · 실패 시 `자동 저장 실패 · 다시 시도` + [다시 시도] 버튼
+   ========================================================= */
+.sc-auto {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 40px;
+  padding: 8px 12px;
+  border-radius: 13px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 12.5px;
+  font-weight: 800;
+  line-height: 1.4;
+  word-break: keep-all;
+  transition: background 160ms ease, border-color 160ms ease, color 160ms ease;
+}
+.sc-auto-dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--muted);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--muted) 22%, transparent);
+}
+.sc-auto-text { flex: 1 1 auto; min-width: 0; }
+.sc-auto[data-state="pending"],
+.sc-auto[data-state="saving"] {
+  color: var(--amber-ink);
+  border-color: color-mix(in srgb, var(--amber) 34%, var(--line));
+  background: var(--amber-soft);
+}
+.sc-auto[data-state="pending"] .sc-auto-dot,
+.sc-auto[data-state="saving"] .sc-auto-dot {
+  background: var(--amber);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--amber) 24%, transparent);
+  animation: scAutoPulse 0.9s ease-in-out infinite;
+}
+.sc-auto[data-state="saved"] {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 34%, var(--line));
+  background: var(--ok-soft);
+}
+.sc-auto[data-state="saved"] .sc-auto-dot {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent);
+}
+.sc-auto[data-state="error"] {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 38%, var(--line));
+  background: var(--danger-soft);
+}
+.sc-auto[data-state="error"] .sc-auto-dot {
+  background: var(--danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 22%, transparent);
+}
+.sc-auto[data-state="hold"] {
+  color: var(--amber-ink);
+  border-color: color-mix(in srgb, var(--amber) 34%, var(--line));
+  background: var(--amber-soft);
+}
+.sc-auto[data-state="hold"] .sc-auto-dot { background: var(--amber); }
+.sc-auto-retry {
+  flex: 0 0 auto;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.sc-auto-retry:active { transform: scale(0.97); }
+.sc-auto-retry[hidden] { display: none; }
+.sc-auto-hint {
+  margin: -4px 2px 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--faint);
+  word-break: keep-all;
+}
+@keyframes scAutoPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sc-auto[data-state="pending"] .sc-auto-dot,
+  .sc-auto[data-state="saving"] .sc-auto-dot { animation: none; }
 }
