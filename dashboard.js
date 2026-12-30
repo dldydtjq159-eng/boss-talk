@@ -415,9 +415,22 @@
 
   function reviewPhotoCount(item) {
     const arr = pickFirst(item, ['photos', 'images', 'photoUrls', 'photo_urls']);
-    if (Array.isArray(arr)) return arr.length;
+    if (Array.isArray(arr) && arr.length > 0) return arr.length;
     const n = Number(pickFirst(item, ['photoCount', 'photo_count', 'imageCount', 'image_count', 'photosCount', 'photos_count']));
-    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+    if (Number.isFinite(n) && n > 0) return Math.floor(n);
+    // 사진 개수 없이 불리언만 있는 리뷰(v2.13.1) — true / 'true' / 1 / '1' 이면 사진 있음(1)
+    const flag = pickFirst(item, ['hasPhoto', 'has_photo']);
+    if (flag === true || flag === 1 || flag === 'true' || flag === '1') return 1;
+    return 0;
+  }
+
+  // 배열 길이나 숫자 개수 없이 hasPhoto 불리언만으로 사진 여부를 알려 주는 리뷰인지
+  function reviewPhotoIsFlagOnly(item) {
+    const arr = pickFirst(item, ['photos', 'images', 'photoUrls', 'photo_urls']);
+    if (Array.isArray(arr) && arr.length > 0) return false;
+    const n = Number(pickFirst(item, ['photoCount', 'photo_count', 'imageCount', 'image_count', 'photosCount', 'photos_count']));
+    if (Number.isFinite(n) && n > 0) return false;
+    return reviewPhotoCount(item) > 0;
   }
 
   function reviewReply(item) {
@@ -463,7 +476,10 @@
     card.append(el('p', 'dash-review-body' + (body ? '' : ' is-empty'), body || '리뷰 내용 없이 별점만 남겼어요.'));
 
     const photos = reviewPhotoCount(item);
-    if (photos > 0) card.append(el('p', 'dash-review-photos', `📷 사진 ${photos}장`));
+    if (photos > 0) {
+      const photoLabel = reviewPhotoIsFlagOnly(item) ? '📷 사진 있음' : `📷 사진 ${photos}장`;
+      card.append(el('p', 'dash-review-photos', photoLabel));
+    }
 
     const reply = reviewReply(item);
     const replyBox = el('div', 'dash-review-reply' + (reply ? ' is-done' : ' is-pending'));
@@ -1260,7 +1276,7 @@
   }
 
   window.BOSS_DASHBOARD = {
-    version: '2.9.0',
+    version: '2.13.1',
     setupNotice: SETUP_NOTICE,
     loadingNotice: LOADING_NOTICE,
     expiredNotice: EXPIRED_NOTICE,
@@ -1274,7 +1290,7 @@
     setCombinedLabel,
     hasData: () => Boolean(DATA)
   };
-  window.__BOSS_TALK_DASH__ = { version: '2.9.0', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE) };
+  window.__BOSS_TALK_DASH__ = { version: '2.13.1', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE) };
 
   /* 시작 상태: 데이터 로드 전 — 로딩 안내 문구 */
   clearData();

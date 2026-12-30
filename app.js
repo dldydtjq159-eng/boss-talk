@@ -4019,6 +4019,8 @@
       const msg = REVIEW_WORKER_MESSAGES[code] || (data && data.message) || '매장 정보를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.';
       setReviewFetchStatus(row, 'error', msg);
       if (code === 'invalid_token' || code === 'unauthorized') toast(msg, 'error');
+      // 구독권이 없으면 인라인 문구만 띄우지 않고 구독권/오픈카톡 안내 팝업도 함께 띄웁니다 (v2.13.1)
+      if (code === 'subscription_required') openSubscriptionPopup();
       return;
     }
 
@@ -4320,7 +4322,7 @@
         renderReviewAutoPanel();
         fillReviewForm();
         const conn = reviewUi.settings.connection_status;
-        if (conn === 'pending') toast('연동 요청을 저장했어요 · 샵인샵 확인 후 자동 답글이 시작돼요');
+        if (conn === 'pending') toast('연동 요청을 저장했어요 · 자동 리뷰 답글 실행은 연동 요청(준비) 단계예요');
         else toast('리뷰 자동 답글 설정을 저장했어요');
       } else if (res && res.error === 'consent_required') {
         showConsentError('계정을 등록하려면 [필수] 계정 연동 및 유의사항에 동의해 주세요.');
@@ -9526,7 +9528,7 @@
     reviewAccounts: () => collectReviewAccountRows().filter((r) => r.account_id),
     consentAgreed: () => Boolean($('reviewConsentAgree') && $('reviewConsentAgree').checked),
     openConsentModal: () => openConsentModal(),
-    version: '2.13.0'
+    version: '2.13.1'
   };
 
   init().catch((err) => {

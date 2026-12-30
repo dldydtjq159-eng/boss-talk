@@ -8,7 +8,7 @@
        - 오프라인이거나 네트워크가 실패할 때만 캐시로 대신 응답합니다.
    · Supabase API(다른 출처) · POST 등 쓰기 요청은 전혀 가로채지 않습니다.
    ========================================================= */
-const CACHE_NAME = 'boss-talk-v1';
+const CACHE_NAME = 'boss-talk-v2.13.1';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -29,7 +29,11 @@ self.addEventListener('install', (event) => {
   self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then((cache) => Promise.all(CORE_ASSETS.map((url) => cache.add(url).catch(() => undefined))))
+      .then((cache) => {
+        // 설치 시에는 HTTP 캐시를 건너뛰고(no-cache) 항상 최신 파일을 받아 둡니다.
+        const requests = CORE_ASSETS.map((url) => new Request(url, { cache: 'no-cache' }));
+        return Promise.all(requests.map((req) => cache.add(req).catch(() => undefined)));
+      })
       .catch(() => undefined)
   );
 });
@@ -37,7 +41,11 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))))
+      .then((keys) => Promise.all(
+        keys
+          .filter((key) => key.startsWith('boss-talk-') && key !== CACHE_NAME) // 예전 boss-talk-v1 등 이전 캐시 이름 삭제
+          .map((key) => caches.delete(key))
+      ))
       .then(() => self.clients.claim())
       .catch(() => undefined)
   );
