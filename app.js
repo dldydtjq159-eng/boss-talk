@@ -2523,6 +2523,63 @@
     toast('로그인 후 이용할 수 있어요');
   }
 
+  /* ===================== 비밀번호 보기/숨기기 토글 ===================== */
+  const PW_EYE_SVG = '<svg class="pw-icon pw-icon-eye" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2.2 12S5.8 5.2 12 5.2 21.8 12 21.8 12 18.2 18.8 12 18.8 2.2 12 2.2 12z"/><circle cx="12" cy="12" r="3.1"/></svg>';
+  const PW_EYE_OFF_SVG = '<svg class="pw-icon pw-icon-eye-off" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3.2 3.2l17.6 17.6"/><path d="M10.6 5.4A11 11 0 0 1 12 5.2c6.2 0 9.8 6.8 9.8 6.8a18 18 0 0 1-3.3 4.4"/><path d="M6.5 6.7A17.6 17.6 0 0 0 2.2 12s3.6 6.8 9.8 6.8a10.7 10.7 0 0 0 4.5-1"/><path d="M9.9 9.9a3.1 3.1 0 0 0 4.2 4.2"/></svg>';
+
+  // HTML에 토글 없이 들어온 input[type="password"]도 자동으로 감싸 줍니다.
+  function enhancePasswordInputs(root) {
+    const scope = root || document;
+    scope.querySelectorAll('input[type="password"]').forEach((input) => {
+      if (input.closest('.pw-field')) return;
+      const wrap = document.createElement('div');
+      wrap.className = 'pw-field';
+      input.parentNode.insertBefore(wrap, input);
+      wrap.appendChild(input);
+      input.classList.add('has-pw-toggle');
+      wrap.insertAdjacentHTML('beforeend',
+        '<button type="button" class="pw-toggle" aria-label="비밀번호 보기" aria-pressed="false" aria-controls="' + (input.id || '') + '" title="비밀번호 보기" data-show-label="비밀번호 보기" data-hide-label="비밀번호 숨기기">' +
+        PW_EYE_SVG + PW_EYE_OFF_SVG + '</button>');
+    });
+  }
+
+  function applyPasswordToggleState(toggle, visible) {
+    if (!toggle) return;
+    const showLabel = toggle.getAttribute('data-show-label') || '비밀번호 보기';
+    const hideLabel = toggle.getAttribute('data-hide-label') || '비밀번호 숨기기';
+    const label = visible ? hideLabel : showLabel;
+    toggle.setAttribute('aria-pressed', String(visible));
+    toggle.setAttribute('aria-label', label);
+    toggle.setAttribute('title', label);
+  }
+
+  function togglePasswordField(toggle, fromPointer) {
+    if (!toggle) return;
+    const wrap = toggle.closest('.pw-field');
+    const input = wrap ? wrap.querySelector('input') : null;
+    if (!input) return;
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    applyPasswordToggleState(toggle, show);
+    // 마우스·터치로 눌렀을 때는 입력칸에 포커스를 그대로 두어 바로 이어서 타이핑할 수 있게 합니다.
+    // (키보드 Enter/Space로 눌렀을 때는 버튼에 포커스를 남겨 둡니다.)
+    if (fromPointer) {
+      try { input.focus({ preventScroll: true }); } catch (e) { input.focus(); }
+      try { input.setSelectionRange(input.value.length, input.value.length); } catch (e) { /* noop */ }
+    }
+  }
+
+  // 로그인 창을 닫거나 로그인↔회원가입 탭을 바꾸면 비밀번호를 다시 가려 둡니다.
+  function hideAllPasswords(root) {
+    const scope = root || document;
+    scope.querySelectorAll('.pw-field').forEach((wrap) => {
+      const input = wrap.querySelector('input');
+      const toggle = wrap.querySelector('.pw-toggle');
+      if (input && input.type !== 'password') input.type = 'password';
+      applyPasswordToggleState(toggle, false);
+    });
+  }
+
   function openAuth(mode) {
     state.authMode = mode === 'signup' ? 'signup' : 'login';
     $('loginForm').reset();
@@ -2548,6 +2605,7 @@
 
   function setAuthMode(mode, skipFocus) {
     state.authMode = mode === 'signup' ? 'signup' : 'login';
+    hideAllPasswords($('authOverlay'));
     const isLogin = state.authMode === 'login';
     $('loginForm').hidden = !isLogin;
     $('signupForm').hidden = isLogin;
@@ -2563,6 +2621,7 @@
   }
 
   function closeAuth() {
+    hideAllPasswords($('authOverlay'));
     closeOverlay($('authOverlay'));
     state.pendingAction = null;
   }
@@ -2580,6 +2639,7 @@
       delete nextSession.expiresAt;
     }
     setSession(nextSession, rememberOn);
+    hideAllPasswords($('authOverlay'));
     closeOverlay($('authOverlay'));
     toast(message);
     const pending = state.pendingAction;
@@ -8213,6 +8273,16 @@
     $('authTabSignup').addEventListener('click', () => setAuthMode('signup'));
     $('goSignup').addEventListener('click', () => setAuthMode('signup'));
     $('goLogin').addEventListener('click', () => setAuthMode('login'));
+    /* 비밀번호 보기/숨기기(눈 아이콘) 토글 — 버튼이 나중에 추가돼도 동작하도록 위임 */
+    document.addEventListener('mousedown', (event) => {
+      const toggle = event.target && event.target.closest ? event.target.closest('.pw-toggle') : null;
+      if (toggle) event.preventDefault(); // 클릭해도 입력칸 포커스가 풀리지 않게
+    });
+    document.addEventListener('click', (event) => {
+      const toggle = event.target && event.target.closest ? event.target.closest('.pw-toggle') : null;
+      if (!toggle) return;
+      togglePasswordField(toggle, event.detail > 0);
+    });
     $('loginForm').addEventListener('submit', handleLoginSubmit);
     $('signupForm').addEventListener('submit', handleSignupSubmit);
     $('loginId').addEventListener('input', () => { $('loginError').textContent = ''; $('loginId').classList.remove('invalid'); });
@@ -8687,6 +8757,7 @@
     initCalc();
     setupInstallUI();
     registerServiceWorker();
+    enhancePasswordInputs();
     wireEvents();
     state.loading = true;
     renderFeed();
@@ -8766,7 +8837,7 @@
     reviewSettings: () => (reviewUi.settings ? Object.assign({}, reviewUi.settings) : null),
     loadReviewTab: () => loadReviewAutoTab({ showPopup: true }),
     openSubPopup: () => openSubscriptionPopup(),
-    version: '2.11.0'
+    version: '2.11.1'
   };
 
   init().catch((err) => {
