@@ -14,7 +14,7 @@
 <meta name="description" content="김경영 요리연구소 사장님 톡 — 배달·자영업 사장님 소통방 &amp; 자료실. 매출·정산, 배민, 쿠팡, 식자재, 리뷰·CS, 자료 공유까지">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-<link rel="stylesheet" href="style.css?v=2.11.1">
+<link rel="stylesheet" href="style.css?v=2.12.0">
 <link rel="stylesheet" href="store-control.css?v=2.6.5">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2316181D'/%3E%3Crect x='0' y='0' width='8' height='64' fill='%23E23744'/%3E%3Cpath d='M18 20h34a5 5 0 0 1 5 5v17a5 5 0 0 1-5 5H37l-9 8v-8H18a5 5 0 0 1-5-5V25a5 5 0 0 1 5-5z' fill='%23F5C76A'/%3E%3Cpath d='M24 29h22M24 36h14' stroke='%2316181D' stroke-width='3.5' stroke-linecap='round'/%3E%3C/svg%3E">
 </head>
@@ -397,6 +397,7 @@
           <span class="sub-badge sub-badge--active" id="reviewSubBadge">구독 확인 중…</span>
           <span class="sub-badge sub-badge--unlinked" id="reviewConnBadge" hidden>미연동</span>
           <span class="sub-badge sub-badge--sis" id="reviewSisBadge" hidden>샵인샵</span>
+          <span class="sub-badge sub-badge--accounts" id="reviewAccountsBadge" hidden>계정 0개</span>
         </div>
 
         <div class="review-field review-switch-row">
@@ -428,36 +429,33 @@
           <span class="review-check-text">불만 리뷰도 정성 답글 포함<small>별점이 낮거나 불만이 담긴 리뷰에도 사과·개선 답글을 달아요</small></span>
         </label>
 
+        <!-- 계정 · 매장 여러 개 등록 (사장님 포털 아이디만 입력 · 비밀번호 입력칸은 절대 두지 않습니다) -->
         <div class="review-field">
-          <label class="label" for="reviewAutoStores">연동 요청 매장명 <em class="label-opt">선택</em></label>
-          <input id="reviewAutoStores" class="input" type="text" maxlength="200" placeholder="예: 김경영 김치찜연구소, 김경영 찜닭연구소, 야르분식 역북점" autocomplete="off">
+          <div class="review-accounts-head">
+            <div class="review-accounts-title">
+              <span class="label">연동 계정 · 매장 <em class="label-opt">여러 개 등록 가능</em></span>
+              <span class="review-accounts-count" id="reviewAccountCount">계정 1개</span>
+            </div>
+            <button type="button" class="btn btn-quiet review-account-add" id="reviewAccountAddBtn">+ 계정 · 매장 추가</button>
+          </div>
+          <div class="review-accounts" id="reviewAccountList" aria-live="polite"></div>
+          <p class="review-field-hint">행마다 플랫폼 · 계정 아이디 · 매장명을 입력해요. 아이디만 저장하며 비밀번호는 이 화면에 저장하지 않아요. (최대 20개)</p>
         </div>
 
-        <!-- 사장님 포털 아이디만 입력 (비밀번호 입력칸은 절대 두지 않습니다) -->
-        <div class="review-id-grid">
-          <div class="review-field">
-            <label class="label" for="reviewBaeminId">배민 아이디</label>
-            <input id="reviewBaeminId" class="input" type="text" maxlength="40" placeholder="배민셀프서비스 아이디" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+        <!-- [필수] 계정 연동 및 개인정보·유의사항 동의 (저장 버튼 바로 위) -->
+        <div class="review-consent" id="reviewConsentBox">
+          <div class="review-consent-row">
+            <label class="review-check review-consent-check" for="reviewConsentAgree">
+              <input type="checkbox" id="reviewConsentAgree">
+              <span class="review-check-box" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+              </span>
+              <span class="review-check-text">[필수] 계정 연동 및 유의사항에 동의합니다.</span>
+            </label>
+            <button type="button" class="btn btn-quiet review-consent-open" id="reviewConsentOpenBtn">전문 보기</button>
           </div>
-          <div class="review-field">
-            <label class="label" for="reviewCoupangId">쿠팡이츠 아이디</label>
-            <input id="reviewCoupangId" class="input" type="text" maxlength="40" placeholder="쿠팡이츠 사장님포털 아이디" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
-          </div>
-        </div>
-
-        <label class="review-check" for="reviewShopInShop">
-          <input type="checkbox" id="reviewShopInShop">
-          <span class="review-check-box" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
-          </span>
-          <span class="review-check-text">샵인샵(다중 매장) 운영 중<small>한 아이디로 여러 매장을 운영하면 매장 구분 확인이 필요해요</small></span>
-        </label>
-
-        <div class="review-sis-box" id="reviewShopInShopBox" hidden>
-          <span class="review-sis-badge">샵인샵 감지</span>
-          <label class="label" for="reviewShopInShopStores">샵인샵 매장 목록 · 개수 입력 <em class="label-opt">샵인샵 운영 중일 때</em></label>
-          <textarea id="reviewShopInShopStores" class="input textarea textarea-sm" rows="2" maxlength="200" placeholder="예: 역북점 김치찜(본점), 역북점 야르분식 — 2곳"></textarea>
-          <p class="review-field-hint">같은 아이디로 운영 중인 매장 이름과 개수를 적어 주세요. 확인 후 매장별로 답글을 나눠 달아요.</p>
+          <p class="review-consent-error" id="reviewConsentError" role="alert" hidden></p>
+          <span class="sub-badge sub-badge--consent" id="reviewConsentBadge" hidden>동의 완료</span>
         </div>
 
         <div class="review-actions">
@@ -1035,6 +1033,45 @@
   </div>
 </div>
 
+<!-- ================= 계정 연동 및 개인정보·유의사항 동의 전문 모달 ================= -->
+<div class="overlay overlay-center" id="consentOverlay" hidden>
+  <div class="dialog consent-dialog" role="dialog" aria-modal="true" aria-labelledby="consentTitle">
+    <div class="consent-head">
+      <span class="consent-head-ic" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5h7l4 4V20a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1z"/><path d="M14 3.5V8h4"/><path d="M9 12h6M9 15.5h4"/></svg>
+      </span>
+      <h2 id="consentTitle">계정 연동 및 개인정보·유의사항 동의</h2>
+    </div>
+    <div class="consent-body" id="consentBody" tabindex="0">
+      <section class="consent-sec">
+        <h3><span class="consent-no">1</span>목적</h3>
+        <p>배달 플랫폼 리뷰 조회, 샵인샵(다중 매장) 매장 목록 확인 및 승인된 말투 기준 답글 등록 자동화 서비스 제공</p>
+      </section>
+      <section class="consent-sec">
+        <h3><span class="consent-no">2</span>수집·이용 항목</h3>
+        <p>플랫폼 구분, 플랫폼 로그인 아이디(비밀번호는 별도 보안 연동 전 이 화면에 저장하지 않음), 매장명 및 샵인샵 정보, 리뷰·답글 내역</p>
+      </section>
+      <section class="consent-sec">
+        <h3><span class="consent-no">3</span>보관 및 보안 원칙</h3>
+        <p>서비스 목적 외 사용 금지, 공개 게시판 및 브라우저 평문 저장 금지, 구독 만료/해지 요청 시 지체 없이 파기</p>
+      </section>
+      <section class="consent-sec">
+        <h3><span class="consent-no">4</span>이용 제한 및 유의사항</h3>
+        <p>공식 공개 API 부재로 정책 변경·점검·보안문자(CAPTCHA)·2단계 인증 시 지연/중단 가능, 이물질·건강 이상·환불 요구·법적 분쟁 등 민감 리뷰는 자동 답글 제외 및 별도 확인 요청, 정당한 매장 운영자/위임 대리인 확인</p>
+      </section>
+      <section class="consent-sec">
+        <h3><span class="consent-no">5</span>해지 및 동의 철회</h3>
+        <p>언제든 요청 가능, 확인 후 24시간 이내 처리</p>
+      </section>
+      <p class="consent-version">동의서 버전 2026-12-30</p>
+    </div>
+    <div class="dialog-actions consent-actions">
+      <button type="button" class="btn btn-quiet" id="consentCloseBtn">닫기</button>
+      <button type="button" class="btn btn-primary" id="consentAgreeBtn">동의하고 닫기</button>
+    </div>
+  </div>
+</div>
+
 <!-- ================= 삭제 확인 다이얼로그 ================= -->
 <div class="overlay overlay-center" id="confirmOverlay" hidden>
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
@@ -1090,6 +1127,6 @@
 <script src="dashboard.js?v=2.9.0"></script>
 <script src="menu-catalog.js?v=2.6.4"></script>
 <script src="store-control.js?v=2.10.0"></script>
-<script src="app.js?v=2.11.1"></script>
+<script src="app.js?v=2.12.0"></script>
 </body>
 </html>

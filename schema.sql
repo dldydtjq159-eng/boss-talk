@@ -233,8 +233,21 @@ create table if not exists public.review_auto_settings (
   coupang_id text not null default '',
   is_shop_in_shop boolean not null default false,
   connection_status text not null default 'unlinked' check (connection_status in ('unlinked', 'pending', 'active')),
+  linked_accounts jsonb not null default '[]'::jsonb,
+  consent_agreed boolean not null default false,
+  consent_agreed_at timestamptz,
+  consent_version text not null default '2026-12-30',
   updated_at timestamptz not null default now()
 );
+-- 기존 DB에도 다중 계정·동의 컬럼을 멱등하게 추가합니다 (v2.12.0)
+alter table public.review_auto_settings add column if not exists linked_accounts jsonb not null default '[]'::jsonb;
+alter table public.review_auto_settings add column if not exists consent_agreed boolean not null default false;
+alter table public.review_auto_settings add column if not exists consent_agreed_at timestamptz;
+alter table public.review_auto_settings add column if not exists consent_version text not null default '2026-12-30';
+comment on column public.review_auto_settings.linked_accounts is '리뷰 자동 답글 연동 계정·매장 배열 [{platform,account_id,store_name,shop_in_shop,shop_in_shop_stores}] (최대 20개 · 비밀번호 없음)';
+comment on column public.review_auto_settings.consent_agreed is '계정 연동 및 개인정보·유의사항 동의 여부';
+comment on column public.review_auto_settings.consent_agreed_at is '계정 연동 및 개인정보·유의사항에 동의한 시각';
+comment on column public.review_auto_settings.consent_version is '동의한 동의서 버전 (기본 2026-12-30)';
 revoke all on public.review_auto_settings from anon, authenticated;
 alter table public.review_auto_settings enable row level security;
 
@@ -722,6 +735,24 @@ begin
         'review_coupang_id', coalesce(ras.coupang_id, ''),
         'review_is_shop_in_shop', coalesce(ras.is_shop_in_shop, false),
         'review_shop_in_shop_stores', coalesce(ras.shop_in_shop_stores, ''),
+        'review_linked_accounts', case
+          when ras.owner_id is null then '[]'::jsonb
+          when jsonb_typeof(ras.linked_accounts) = 'array' and jsonb_array_length(ras.linked_accounts) > 0 then ras.linked_accounts
+          else coalesce((
+            select jsonb_agg(jsonb_build_object(
+              'platform', t.platform,
+              'account_id', t.account_id,
+              'store_name', '',
+              'shop_in_shop', case when t.ord = 1 then coalesce(ras.is_shop_in_shop, false) else false end,
+              'shop_in_shop_stores', case when t.ord = 1 then coalesce(ras.shop_in_shop_stores, '') else '' end
+            ) order by t.ord)
+            from (values ('baemin', ras.baemin_id, 1), ('coupang', ras.coupang_id, 2)) as t(platform, account_id, ord)
+            where coalesce(t.account_id, '') <> ''
+          ), '[]'::jsonb)
+        end,
+        'review_consent_agreed', coalesce(ras.consent_agreed, false),
+        'review_consent_agreed_at', ras.consent_agreed_at,
+        'review_consent_version', coalesce(ras.consent_version, '2026-12-30'),
         'review_updated_at', ras.updated_at
       )
     order by case when a.user_id = 'dldydtjq159' then 0 else 1 end, a.created_at asc
@@ -1655,6 +1686,23 @@ begin
       'coupang_id', coalesce(v_row.coupang_id, ''),
       'is_shop_in_shop', coalesce(v_row.is_shop_in_shop, false),
       'shop_in_shop_stores', coalesce(v_row.shop_in_shop_stores, ''),
+      'linked_accounts', case
+        when jsonb_typeof(v_row.linked_accounts) = 'array' and jsonb_array_length(v_row.linked_accounts) > 0 then v_row.linked_accounts
+        else coalesce((
+          select jsonb_agg(jsonb_build_object(
+            'platform', t.platform,
+            'account_id', t.account_id,
+            'store_name', '',
+            'shop_in_shop', case when t.ord = 1 then coalesce(v_row.is_shop_in_shop, false) else false end,
+            'shop_in_shop_stores', case when t.ord = 1 then coalesce(v_row.shop_in_shop_stores, '') else '' end
+          ) order by t.ord)
+          from (values ('baemin', v_row.baemin_id, 1), ('coupang', v_row.coupang_id, 2)) as t(platform, account_id, ord)
+          where coalesce(t.account_id, '') <> ''
+        ), '[]'::jsonb)
+      end,
+      'consent_agreed', coalesce(v_row.consent_agreed, false),
+      'consent_agreed_at', v_row.consent_agreed_at,
+      'consent_version', coalesce(v_row.consent_version, '2026-12-30'),
       'connection_status', coalesce(v_row.connection_status, 'unlinked'),
       'updated_at', v_row.updated_at,
       'exists', v_row.owner_id is not null
@@ -1667,6 +1715,8 @@ $$;
 --    · 아이디가 하나라도 있으면 connection_status = 'pending' (샵인샵 확인·연동 대기)
 --      (이미 'active' 이고 아이디가 그대로면 'active' 유지 / 아이디가 모두 비면 'unlinked')
 --    · 비밀번호는 받지도 저장하지도 않습니다
+drop function if exists public.save_review_auto_settings_as(text, boolean, text, boolean, text, text, text, boolean, text);
+
 create or replace function public.save_review_auto_settings_as(
   p_token text,
   p_enabled boolean,
@@ -1676,7 +1726,10 @@ create or replace function public.save_review_auto_settings_as(
   p_baemin_id text default '',
   p_coupang_id text default '',
   p_is_shop_in_shop boolean default false,
-  p_shop_in_shop_stores text default ''
+  p_shop_in_shop_stores text default '',
+  p_linked_accounts jsonb default '[]'::jsonb,
+  p_consent_agreed boolean default false,
+  p_consent_version text default '2026-12-30'
 )
 returns jsonb
 language plpgsql
@@ -1692,7 +1745,21 @@ declare
   v_baemin text := lower(left(btrim(coalesce(p_baemin_id, '')), 40));
   v_coupang text := lower(left(btrim(coalesce(p_coupang_id, '')), 40));
   v_prev public.review_auto_settings%rowtype;
+  v_accounts jsonb := '[]'::jsonb;
+  v_item jsonb;
+  v_platform text;
+  v_account_id text;
+  v_store text;
+  v_sis boolean;
+  v_sis_stores text;
+  v_has_ids boolean := false;
+  v_any_sis boolean := false;
+  v_new_sig text;
+  v_prev_sig text;
   v_status text;
+  v_consent boolean := coalesce(p_consent_agreed, false);
+  v_consent_ver text := left(btrim(coalesce(p_consent_version, '2026-12-30')), 40);
+  v_consent_at timestamptz;
   v_row public.review_auto_settings%rowtype;
 begin
   select * into v_acc
@@ -1719,30 +1786,142 @@ begin
   if v_tone not in ('warm', 'polite', 'brief') then
     v_tone := 'warm';
   end if;
+  if v_consent_ver = '' then
+    v_consent_ver := '2026-12-30';
+  end if;
+
+  -- linked_accounts 정리: 최대 20개 · 아이디가 빈 행은 저장하지 않음 · 비밀번호 없음
+  if p_linked_accounts is not null and jsonb_typeof(p_linked_accounts) = 'array' then
+    for v_item in select elem from jsonb_array_elements(p_linked_accounts) as t(elem) limit 20
+    loop
+      if jsonb_typeof(v_item) <> 'object' then
+        continue;
+      end if;
+      v_platform := lower(btrim(coalesce(v_item->>'platform', 'baemin')));
+      if v_platform not in ('baemin', 'coupang') then
+        v_platform := 'baemin';
+      end if;
+      v_account_id := lower(left(btrim(coalesce(v_item->>'account_id', '')), 40));
+      if v_account_id = '' then
+        continue;
+      end if;
+      v_store := left(btrim(coalesce(v_item->>'store_name', '')), 80);
+      v_sis := lower(coalesce(v_item->>'shop_in_shop', 'false')) in ('true', 't', '1', 'yes');
+      v_sis_stores := case when v_sis then left(btrim(coalesce(v_item->>'shop_in_shop_stores', '')), 200) else '' end;
+      v_accounts := v_accounts || jsonb_build_array(jsonb_build_object(
+        'platform', v_platform,
+        'account_id', v_account_id,
+        'store_name', v_store,
+        'shop_in_shop', v_sis,
+        'shop_in_shop_stores', v_sis_stores
+      ));
+    end loop;
+  end if;
+
+  -- 구버전 클라이언트(baemin_id / coupang_id 만 보내는 경우) 호환
+  if jsonb_array_length(v_accounts) = 0 and (v_baemin <> '' or v_coupang <> '') then
+    if v_baemin <> '' then
+      v_accounts := v_accounts || jsonb_build_array(jsonb_build_object(
+        'platform', 'baemin',
+        'account_id', v_baemin,
+        'store_name', '',
+        'shop_in_shop', coalesce(p_is_shop_in_shop, false),
+        'shop_in_shop_stores', case when coalesce(p_is_shop_in_shop, false) then v_shop_stores else '' end
+      ));
+    end if;
+    if v_coupang <> '' then
+      v_accounts := v_accounts || jsonb_build_array(jsonb_build_object(
+        'platform', 'coupang',
+        'account_id', v_coupang,
+        'store_name', '',
+        'shop_in_shop', case when v_baemin = '' then coalesce(p_is_shop_in_shop, false) else false end,
+        'shop_in_shop_stores', case when v_baemin = '' and coalesce(p_is_shop_in_shop, false) then v_shop_stores else '' end
+      ));
+    end if;
+  end if;
+
+  v_has_ids := jsonb_array_length(v_accounts) > 0;
+
+  -- 계정 아이디가 하나라도 있으면 동의 체크 필수 (서버 검증)
+  if v_has_ids and not v_consent then
+    return jsonb_build_object('ok', false, 'error', 'consent_required');
+  end if;
+
+  -- 첫 배민/쿠팡 행 → 기존 단일 컬럼에도 동기화
+  if v_has_ids then
+    v_baemin := coalesce((select elem->>'account_id' from jsonb_array_elements(v_accounts) as t(elem) where elem->>'platform' = 'baemin' limit 1), '');
+    v_coupang := coalesce((select elem->>'account_id' from jsonb_array_elements(v_accounts) as t(elem) where elem->>'platform' = 'coupang' limit 1), '');
+    v_stores := left(coalesce((
+      select string_agg(elem->>'store_name', ', ' order by ord)
+      from jsonb_array_elements(v_accounts) with ordinality as t(elem, ord)
+      where coalesce(elem->>'store_name', '') <> ''
+    ), ''), 200);
+    v_any_sis := exists (select 1 from jsonb_array_elements(v_accounts) as t(elem) where elem->'shop_in_shop' = 'true'::jsonb);
+    v_shop_stores := left(coalesce((
+      select string_agg(elem->>'shop_in_shop_stores', ', ' order by ord)
+      from jsonb_array_elements(v_accounts) with ordinality as t(elem, ord)
+      where elem->'shop_in_shop' = 'true'::jsonb and coalesce(elem->>'shop_in_shop_stores', '') <> ''
+    ), ''), 200);
+  else
+    v_baemin := '';
+    v_coupang := '';
+    v_any_sis := false;
+    v_shop_stores := '';
+  end if;
 
   select * into v_prev
   from public.review_auto_settings
   where owner_id = v_acc.user_id
   limit 1;
 
-  if v_baemin = '' and v_coupang = '' then
+  -- 연동 상태: 아이디 없음 = unlinked / 같은 아이디 목록으로 재저장 = active 유지 / 그 외 pending
+  v_new_sig := coalesce((
+    select string_agg((elem->>'platform') || ':' || (elem->>'account_id'), '|' order by ord)
+    from jsonb_array_elements(v_accounts) with ordinality as t(elem, ord)
+  ), '');
+  if v_prev.owner_id is not null then
+    if jsonb_typeof(v_prev.linked_accounts) = 'array' and jsonb_array_length(v_prev.linked_accounts) > 0 then
+      v_prev_sig := coalesce((
+        select string_agg((elem->>'platform') || ':' || (elem->>'account_id'), '|' order by ord)
+        from jsonb_array_elements(v_prev.linked_accounts) with ordinality as t(elem, ord)
+      ), '');
+    else
+      v_prev_sig := btrim(concat_ws('|',
+        case when coalesce(v_prev.baemin_id, '') <> '' then 'baemin:' || v_prev.baemin_id end,
+        case when coalesce(v_prev.coupang_id, '') <> '' then 'coupang:' || v_prev.coupang_id end
+      ), '|');
+    end if;
+  end if;
+
+  if not v_has_ids then
     v_status := 'unlinked';
   elsif v_prev.owner_id is not null
         and v_prev.connection_status = 'active'
-        and v_prev.baemin_id = v_baemin
-        and v_prev.coupang_id = v_coupang then
+        and v_prev_sig = v_new_sig then
     v_status := 'active';
   else
     v_status := 'pending';
   end if;
 
+  -- 동의 기록: 동의하면 최초 동의 시각 유지, 동의 해제하면 시각 비움
+  if v_consent then
+    v_consent_at := case
+      when v_prev.owner_id is not null and coalesce(v_prev.consent_agreed, false) then coalesce(v_prev.consent_agreed_at, now())
+      else now()
+    end;
+  else
+    v_consent_at := null;
+  end if;
+
   insert into public.review_auto_settings (
     owner_id, enabled, tone, reply_complaints, store_names,
-    baemin_id, coupang_id, is_shop_in_shop, shop_in_shop_stores, connection_status, updated_at
+    baemin_id, coupang_id, is_shop_in_shop, shop_in_shop_stores, connection_status,
+    linked_accounts, consent_agreed, consent_agreed_at, consent_version, updated_at
   )
   values (
     v_acc.user_id, coalesce(p_enabled, false), v_tone, coalesce(p_reply_complaints, true), v_stores,
-    v_baemin, v_coupang, coalesce(p_is_shop_in_shop, false), v_shop_stores, v_status, now()
+    v_baemin, v_coupang, coalesce(v_any_sis, false), v_shop_stores, v_status,
+    v_accounts, v_consent, v_consent_at, v_consent_ver, now()
   )
   on conflict (owner_id) do update
   set enabled = excluded.enabled,
@@ -1753,6 +1932,10 @@ begin
       coupang_id = excluded.coupang_id,
       is_shop_in_shop = excluded.is_shop_in_shop,
       shop_in_shop_stores = excluded.shop_in_shop_stores,
+      linked_accounts = excluded.linked_accounts,
+      consent_agreed = excluded.consent_agreed,
+      consent_agreed_at = excluded.consent_agreed_at,
+      consent_version = excluded.consent_version,
       connection_status = excluded.connection_status,
       updated_at = now()
   returning * into v_row;
@@ -1773,6 +1956,10 @@ begin
       'coupang_id', v_row.coupang_id,
       'is_shop_in_shop', v_row.is_shop_in_shop,
       'shop_in_shop_stores', v_row.shop_in_shop_stores,
+      'linked_accounts', v_row.linked_accounts,
+      'consent_agreed', v_row.consent_agreed,
+      'consent_agreed_at', v_row.consent_agreed_at,
+      'consent_version', v_row.consent_version,
       'connection_status', v_row.connection_status,
       'updated_at', v_row.updated_at,
       'exists', true
@@ -1793,7 +1980,7 @@ revoke all on function public.set_account_subscription_as_admin(text, text, time
 revoke all on function public.list_accounts_as_admin(text) from public;
 revoke all on function public.get_my_subscription(text) from public;
 revoke all on function public.get_review_auto_settings_as(text) from public;
-revoke all on function public.save_review_auto_settings_as(text, boolean, text, boolean, text, text, text, boolean, text) from public;
+revoke all on function public.save_review_auto_settings_as(text, boolean, text, boolean, text, text, text, boolean, text, jsonb, boolean, text) from public;
 revoke all on function public.set_account_role_as_admin(text, text, text) from public;
 revoke all on function public.get_my_role(text) from public;
 revoke all on function public.delete_account_as_admin(text, text) from public;
@@ -1820,7 +2007,7 @@ grant execute on function public.set_account_subscription_as_admin(text, text, t
 grant execute on function public.list_accounts_as_admin(text) to anon, authenticated;
 grant execute on function public.get_my_subscription(text) to anon, authenticated;
 grant execute on function public.get_review_auto_settings_as(text) to anon, authenticated;
-grant execute on function public.save_review_auto_settings_as(text, boolean, text, boolean, text, text, text, boolean, text) to anon, authenticated;
+grant execute on function public.save_review_auto_settings_as(text, boolean, text, boolean, text, text, text, boolean, text, jsonb, boolean, text) to anon, authenticated;
 grant execute on function public.set_account_role_as_admin(text, text, text) to anon, authenticated;
 grant execute on function public.get_my_role(text) to anon, authenticated;
 grant execute on function public.delete_account_as_admin(text, text) to anon, authenticated;

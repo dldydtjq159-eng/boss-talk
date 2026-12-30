@@ -71,6 +71,8 @@
   const REVIEW_AUTO_TAB = '리뷰 자동 답글';
   const SUB_OPEN_KAKAO_URL = 'https://open.kakao.com/o/sHKAKH3i';
   const REVIEW_TONES = ['warm', 'polite', 'brief'];
+  const REVIEW_CONSENT_VERSION = '2026-12-30';
+  const MAX_REVIEW_ACCOUNTS = 20;
   const REVIEW_CONN_LABEL = {
     unlinked: '미연동',
     pending: '연동 대기 · 샵인샵 확인 중',
@@ -1574,8 +1576,8 @@
       const map = previewReview.read();
       const raw = map[id] || null;
       const settings = raw
-        ? Object.assign({}, raw, { exists: true })
-        : { enabled: false, tone: 'warm', reply_complaints: true, store_names: '', baemin_id: '', coupang_id: '', is_shop_in_shop: false, shop_in_shop_stores: '', connection_status: 'unlinked', updated_at: null, exists: false };
+        ? Object.assign({ linked_accounts: [], consent_agreed: false, consent_agreed_at: null, consent_version: REVIEW_CONSENT_VERSION }, raw, { exists: true })
+        : { enabled: false, tone: 'warm', reply_complaints: true, store_names: '', baemin_id: '', coupang_id: '', is_shop_in_shop: false, shop_in_shop_stores: '', linked_accounts: [], consent_agreed: false, consent_agreed_at: null, consent_version: REVIEW_CONSENT_VERSION, connection_status: 'unlinked', updated_at: null, exists: false };
       return Object.assign({ ok: true, settings }, base);
     },
 
@@ -1592,22 +1594,30 @@
       const map = previewReview.read();
       const prev = map[id] || null;
       const tone = REVIEW_TONES.includes(String(input && input.tone)) ? input.tone : 'warm';
-      const baemin = String((input && input.baeminId) || '').trim().toLowerCase().slice(0, 40);
-      const coupang = String((input && input.coupangId) || '').trim().toLowerCase().slice(0, 40);
+      const accounts = sanitizeLinkedAccounts(input && input.linkedAccounts, input);
+      const hasIds = accounts.length > 0;
+      const consent = Boolean(input && input.consentAgreed);
+      if (hasIds && !consent) return { ok: false, error: 'consent_required' };
+      const legacy = legacyFieldsFromAccounts(accounts);
       let status;
-      if (!baemin && !coupang) status = 'unlinked';
-      else if (prev && prev.connection_status === 'active' && prev.baemin_id === baemin && prev.coupang_id === coupang) status = 'active';
+      if (!hasIds) status = 'unlinked';
+      else if (prev && prev.connection_status === 'active' && linkedAccountsSignature(sanitizeLinkedAccounts(prev.linked_accounts, prev)) === linkedAccountsSignature(accounts)) status = 'active';
       else status = 'pending';
+      const prevConsentAt = prev && prev.consent_agreed ? (prev.consent_agreed_at || null) : null;
       const settings = {
         owner_id: id,
         enabled: Boolean(input && input.enabled),
         tone,
         reply_complaints: Boolean(input && input.replyComplaints),
-        store_names: String((input && input.storeNames) || '').trim().slice(0, 200),
-        baemin_id: baemin,
-        coupang_id: coupang,
-        is_shop_in_shop: Boolean(input && input.isShopInShop),
-        shop_in_shop_stores: String((input && input.shopInShopStores) || '').trim().slice(0, 200),
+        store_names: hasIds ? legacy.store_names : String((input && input.storeNames) || '').trim().slice(0, 200),
+        baemin_id: legacy.baemin_id,
+        coupang_id: legacy.coupang_id,
+        is_shop_in_shop: legacy.is_shop_in_shop,
+        shop_in_shop_stores: legacy.shop_in_shop_stores,
+        linked_accounts: accounts,
+        consent_agreed: consent,
+        consent_agreed_at: consent ? (prevConsentAt || new Date().toISOString()) : null,
+        consent_version: String((input && input.consentVersion) || REVIEW_CONSENT_VERSION),
         connection_status: status,
         updated_at: new Date().toISOString(),
         exists: true
@@ -2081,7 +2091,10 @@
           p_baemin_id: String((input && input.baeminId) || ''),
           p_coupang_id: String((input && input.coupangId) || ''),
           p_is_shop_in_shop: Boolean(input && input.isShopInShop),
-          p_shop_in_shop_stores: String((input && input.shopInShopStores) || '')
+          p_shop_in_shop_stores: String((input && input.shopInShopStores) || ''),
+          p_linked_accounts: Array.isArray(input && input.linkedAccounts) ? input.linkedAccounts : [],
+          p_consent_agreed: Boolean(input && input.consentAgreed),
+          p_consent_version: String((input && input.consentVersion) || REVIEW_CONSENT_VERSION)
         }
       });
       return (data && typeof data === 'object') ? data : { ok: false, error: 'unknown' };
@@ -2842,7 +2855,11 @@
       reviewCoupangId: ownerReview.coupang_id || '',
       reviewIsShopInShop: Boolean(ownerReview.is_shop_in_shop),
       reviewShopInShopStores: ownerReview.shop_in_shop_stores || '',
-      reviewStoreNames: ownerReview.store_names || ''
+      reviewStoreNames: ownerReview.store_names || '',
+      reviewLinkedAccounts: Array.isArray(ownerReview.linked_accounts) ? ownerReview.linked_accounts : [],
+      reviewConsentAgreed: Boolean(ownerReview.consent_agreed),
+      reviewConsentAgreedAt: ownerReview.consent_agreed_at || null,
+      reviewConsentVersion: ownerReview.consent_version || REVIEW_CONSENT_VERSION
     });
     const grants = readAdminGrants();
     getRegisteredMembers().forEach((acc) => {
@@ -2870,7 +2887,11 @@
         reviewCoupangId: rev.coupang_id || '',
         reviewIsShopInShop: Boolean(rev.is_shop_in_shop),
         reviewShopInShopStores: rev.shop_in_shop_stores || '',
-        reviewStoreNames: rev.store_names || ''
+        reviewStoreNames: rev.store_names || '',
+        reviewLinkedAccounts: Array.isArray(rev.linked_accounts) ? rev.linked_accounts : [],
+        reviewConsentAgreed: Boolean(rev.consent_agreed),
+        reviewConsentAgreedAt: rev.consent_agreed_at || null,
+        reviewConsentVersion: rev.consent_version || REVIEW_CONSENT_VERSION
       });
     });
     grants.forEach((id) => {
@@ -2906,7 +2927,11 @@
         reviewCoupangId: acc.review_coupang_id || '',
         reviewIsShopInShop: Boolean(acc.review_is_shop_in_shop),
         reviewShopInShopStores: acc.review_shop_in_shop_stores || '',
-        reviewStoreNames: acc.review_store_names || ''
+        reviewStoreNames: acc.review_store_names || '',
+        reviewLinkedAccounts: Array.isArray(acc.review_linked_accounts) ? acc.review_linked_accounts : [],
+        reviewConsentAgreed: Boolean(acc.review_consent_agreed),
+        reviewConsentAgreedAt: acc.review_consent_agreed_at || null,
+        reviewConsentVersion: acc.review_consent_version || REVIEW_CONSENT_VERSION
       };
       if (isOwnerId(id)) {
         row.userId = ADMIN_ID;
@@ -3047,25 +3072,64 @@
 
     const conn = row.reviewConnectionStatus || 'unlinked';
     const connText = conn === 'pending' ? '연동 대기' : conn === 'active' ? '연동 완료' : '미연동';
+    const accounts = sanitizeLinkedAccounts(row.reviewLinkedAccounts, {
+      baemin_id: row.reviewBaeminId,
+      coupang_id: row.reviewCoupangId,
+      is_shop_in_shop: row.reviewIsShopInShop,
+      shop_in_shop_stores: row.reviewShopInShopStores
+    });
+    const bmCount = accounts.filter((a) => a.platform === 'baemin').length;
+    const cpCount = accounts.filter((a) => a.platform === 'coupang').length;
+    const hasSis = accounts.some((a) => a.shop_in_shop);
     line.append(span('sub-badge sub-badge--conn-' + conn, `리뷰 ${connText}`));
-    if (row.reviewIsShopInShop) line.append(span('sub-badge sub-badge--sis', '샵인샵'));
+    if (accounts.length) {
+      const accBadge = span('sub-badge sub-badge--accounts', `배민 ${bmCount} · 쿠팡 ${cpCount}`);
+      accBadge.dataset.accBadge = row.userId;
+      line.append(accBadge);
+    }
+    if (hasSis || row.reviewIsShopInShop) line.append(span('sub-badge sub-badge--sis', '샵인샵'));
     if (row.reviewEnabled && conn !== 'unlinked') line.append(span('sub-badge sub-badge--on', '자동 답글 ON'));
+    const consentOk = Boolean(row.reviewConsentAgreed);
+    const consentBadge = span('sub-badge ' + (consentOk ? 'sub-badge--consent' : 'sub-badge--consent-no'), consentOk ? '동의 완료' : '미동의');
+    consentBadge.dataset.consentBadge = row.userId;
+    if (consentOk && row.reviewConsentAgreedAt) consentBadge.title = `${formatKstDateTime(row.reviewConsentAgreedAt)} 동의 · 동의서 v${row.reviewConsentVersion || REVIEW_CONSENT_VERSION}`;
+    line.append(consentBadge);
     sub.append(line);
 
-    const meta = div('role-sub-meta');
-    meta.append(
-      span('role-sub-id' + (row.reviewBaeminId ? ' is-set' : ''), `배민 ID ${row.reviewBaeminId || '—'}`),
-      span('role-sub-id' + (row.reviewCoupangId ? ' is-set' : ''), `쿠팡 ID ${row.reviewCoupangId || '—'}`)
-    );
-    sub.append(meta);
+    if (accounts.length) {
+      const accBox = div('role-sub-accounts');
+      accounts.forEach((acc) => {
+        const item = div('role-sub-account');
+        item.dataset.accRow = row.userId;
+        const plat = span('role-sub-plat role-sub-plat--' + acc.platform, acc.platform === 'coupang' ? '쿠팡이츠' : '배민');
+        const idEl = span('role-sub-acc-id', acc.account_id);
+        item.append(plat, idEl);
+        if (acc.store_name) item.append(span('role-sub-acc-store', acc.store_name));
+        if (acc.shop_in_shop) item.append(span('sub-badge sub-badge--sis', '샵인샵'));
+        accBox.append(item);
+        if (acc.shop_in_shop && acc.shop_in_shop_stores) {
+          const sisLine = div('role-sub-account-sis');
+          sisLine.textContent = `샵인샵 매장: ${acc.shop_in_shop_stores}`;
+          accBox.append(sisLine);
+        }
+      });
+      sub.append(accBox);
+    } else {
+      const meta = div('role-sub-meta');
+      meta.append(
+        span('role-sub-id', `배민 ID ${row.reviewBaeminId || '—'}`),
+        span('role-sub-id', `쿠팡 ID ${row.reviewCoupangId || '—'}`)
+      );
+      sub.append(meta);
+    }
 
-    const storeBits = [];
-    if (row.reviewStoreNames) storeBits.push(`매장명: ${row.reviewStoreNames}`);
-    if (row.reviewIsShopInShop) storeBits.push(`샵인샵 매장: ${row.reviewShopInShopStores || '확인 필요'}`);
-    if (storeBits.length) {
-      const storeLine = div('role-sub-store');
-      storeLine.textContent = storeBits.join(' · ');
-      sub.append(storeLine);
+    if (consentOk) {
+      const consentLine = div('role-sub-consent');
+      const at = row.reviewConsentAgreedAt ? formatKstDateTime(row.reviewConsentAgreedAt) : '';
+      consentLine.textContent = at
+        ? `${at} 동의 · 동의서 v${row.reviewConsentVersion || REVIEW_CONSENT_VERSION}`
+        : `동의서 v${row.reviewConsentVersion || REVIEW_CONSENT_VERSION}`;
+      sub.append(consentLine);
     }
 
     if (row.level === 'owner' || row.subscriptionIsOwner) {
@@ -3455,6 +3519,59 @@
     return { is_owner: owner, active, expires_at: expiresAt || null, expires_date: dateStr, days_left: days };
   }
 
+  /* ----- 다중 계정·매장(linked_accounts) · 동의서 helper ----- */
+  function sanitizeLinkedAccounts(list, legacy) {
+    const out = [];
+    const src = Array.isArray(list) ? list : [];
+    for (let i = 0; i < src.length && out.length < MAX_REVIEW_ACCOUNTS; i++) {
+      const it = (src[i] && typeof src[i] === 'object') ? src[i] : {};
+      const platform = String(it.platform || '').toLowerCase() === 'coupang' ? 'coupang' : 'baemin';
+      const rawId = it.account_id !== undefined ? it.account_id : (it.accountId !== undefined ? it.accountId : '');
+      const accountId = String(rawId || '').trim().toLowerCase().slice(0, 40);
+      if (!accountId) continue;
+      const sis = Boolean(it.shop_in_shop !== undefined ? it.shop_in_shop : it.shopInShop);
+      const rawStores = it.shop_in_shop_stores !== undefined ? it.shop_in_shop_stores : (it.shopInShopStores || '');
+      out.push({
+        platform,
+        account_id: accountId,
+        store_name: String(it.store_name !== undefined ? it.store_name : (it.storeName || '')).trim().slice(0, 80),
+        shop_in_shop: sis,
+        shop_in_shop_stores: sis ? String(rawStores || '').trim().slice(0, 200) : ''
+      });
+    }
+    if (!out.length && legacy && typeof legacy === 'object') {
+      const bm = String(legacy.baeminId !== undefined ? legacy.baeminId : (legacy.baemin_id || '')).trim().toLowerCase().slice(0, 40);
+      const cp = String(legacy.coupangId !== undefined ? legacy.coupangId : (legacy.coupang_id || '')).trim().toLowerCase().slice(0, 40);
+      const sis = Boolean(legacy.isShopInShop !== undefined ? legacy.isShopInShop : legacy.is_shop_in_shop);
+      const sisStores = String(legacy.shopInShopStores !== undefined ? legacy.shopInShopStores : (legacy.shop_in_shop_stores || '')).trim().slice(0, 200);
+      if (bm) out.push({ platform: 'baemin', account_id: bm, store_name: '', shop_in_shop: sis, shop_in_shop_stores: sis ? sisStores : '' });
+      if (cp) out.push({ platform: 'coupang', account_id: cp, store_name: '', shop_in_shop: !bm && sis, shop_in_shop_stores: (!bm && sis) ? sisStores : '' });
+    }
+    return out;
+  }
+
+  function legacyFieldsFromAccounts(accounts) {
+    const list = Array.isArray(accounts) ? accounts : [];
+    const bm = list.find((a) => a.platform === 'baemin');
+    const cp = list.find((a) => a.platform === 'coupang');
+    return {
+      baemin_id: bm ? bm.account_id : '',
+      coupang_id: cp ? cp.account_id : '',
+      store_names: list.map((a) => a.store_name).filter(Boolean).join(', ').slice(0, 200),
+      is_shop_in_shop: list.some((a) => a.shop_in_shop),
+      shop_in_shop_stores: list.filter((a) => a.shop_in_shop).map((a) => a.shop_in_shop_stores).filter(Boolean).join(', ').slice(0, 200)
+    };
+  }
+
+  function linkedAccountsSignature(list) {
+    return (Array.isArray(list) ? list : []).map((a) => `${a.platform}:${a.account_id}`).join('|');
+  }
+
+  function linkedAccountsFromSettings(set) {
+    const s = set || {};
+    return sanitizeLinkedAccounts(s.linked_accounts, s);
+  }
+
   function normalizeReviewSettings(raw) {
     const r = raw && typeof raw === 'object' ? raw : {};
     const tone = REVIEW_TONES.includes(String(r.tone || '')) ? String(r.tone) : 'warm';
@@ -3469,6 +3586,10 @@
       coupang_id: String(r.coupang_id || ''),
       is_shop_in_shop: Boolean(r.is_shop_in_shop),
       shop_in_shop_stores: String(r.shop_in_shop_stores || ''),
+      linked_accounts: sanitizeLinkedAccounts(r.linked_accounts, r),
+      consent_agreed: Boolean(r.consent_agreed),
+      consent_agreed_at: r.consent_agreed_at || null,
+      consent_version: String(r.consent_version || REVIEW_CONSENT_VERSION),
       connection_status: conn,
       updated_at: r.updated_at || null,
       exists: Boolean(r.exists)
@@ -3497,10 +3618,273 @@
     if (sw) sw.classList.toggle('is-on', Boolean(enabled && enabled.checked));
   }
 
-  function updateShopInShopUI() {
-    const sis = $('reviewShopInShop');
-    const box = $('reviewShopInShopBox');
-    if (box && sis) box.hidden = !sis.checked;
+  /* ----- 연동 계정 · 매장 행 (동적 추가/삭제 · 최대 20개 · 아이디만) ----- */
+  function buildReviewAccountRow(entry, index) {
+    const e = entry || {};
+    const row = document.createElement('div');
+    row.className = 'review-account';
+    row.dataset.reviewAccount = '';
+
+    const head = document.createElement('div');
+    head.className = 'review-account-head';
+    const no = document.createElement('span');
+    no.className = 'review-account-no';
+    no.textContent = `계정 ${index + 1}`;
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'btn btn-sm btn-danger-outline review-account-del';
+    del.dataset.reviewAccountDel = '';
+    del.textContent = '삭제';
+    del.setAttribute('aria-label', `계정 ${index + 1} 삭제`);
+    head.append(no, del);
+
+    const grid = document.createElement('div');
+    grid.className = 'review-account-grid';
+
+    const pf = document.createElement('div');
+    pf.className = 'review-field review-account-pf';
+    const pfLabel = document.createElement('span');
+    pfLabel.className = 'label';
+    pfLabel.textContent = '플랫폼';
+    const sel = document.createElement('select');
+    sel.className = 'input review-account-platform';
+    sel.dataset.reviewAccountPlatform = '';
+    [['baemin', '배민'], ['coupang', '쿠팡이츠']].forEach(([v, label]) => {
+      const o = document.createElement('option');
+      o.value = v;
+      o.textContent = label;
+      sel.append(o);
+    });
+    sel.value = e.platform === 'coupang' ? 'coupang' : 'baemin';
+    pf.append(pfLabel, sel);
+
+    const idf = document.createElement('div');
+    idf.className = 'review-field review-account-idf';
+    const idLabel = document.createElement('span');
+    idLabel.className = 'label';
+    idLabel.textContent = '아이디';
+    const idInput = document.createElement('input');
+    idInput.className = 'input';
+    idInput.type = 'text';
+    idInput.maxLength = 40;
+    idInput.dataset.reviewAccountId = '';
+    idInput.placeholder = sel.value === 'coupang' ? '쿠팡이츠 사장님포털 아이디' : '배민셀프서비스 아이디';
+    idInput.autocomplete = 'off';
+    idInput.setAttribute('autocapitalize', 'none');
+    idInput.setAttribute('autocorrect', 'off');
+    idInput.spellcheck = false;
+    idInput.value = e.account_id || '';
+    idf.append(idLabel, idInput);
+
+    const sf = document.createElement('div');
+    sf.className = 'review-field review-account-storef';
+    const sLabel = document.createElement('span');
+    sLabel.className = 'label';
+    sLabel.innerHTML = '매장명 <em class="label-opt">선택</em>';
+    const storeInput = document.createElement('input');
+    storeInput.className = 'input';
+    storeInput.type = 'text';
+    storeInput.maxLength = 80;
+    storeInput.dataset.reviewAccountStore = '';
+    storeInput.placeholder = '예: 김경영 김치찜연구소';
+    storeInput.autocomplete = 'off';
+    storeInput.value = e.store_name || '';
+    sf.append(sLabel, storeInput);
+
+    grid.append(pf, idf, sf);
+
+    const sisCheck = document.createElement('label');
+    sisCheck.className = 'review-check review-account-sis-check';
+    const sisInput = document.createElement('input');
+    sisInput.type = 'checkbox';
+    sisInput.dataset.reviewAccountSis = '';
+    sisInput.checked = Boolean(e.shop_in_shop);
+    const box = document.createElement('span');
+    box.className = 'review-check-box';
+    box.setAttribute('aria-hidden', 'true');
+    box.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+    const txt = document.createElement('span');
+    txt.className = 'review-check-text';
+    txt.innerHTML = '샵인샵(다중 매장)<small>한 아이디로 여러 매장을 운영하면 매장 구분 확인이 필요해요</small>';
+    sisCheck.append(sisInput, box, txt);
+
+    const sisBox = document.createElement('div');
+    sisBox.className = 'review-sis-box review-account-sis-box';
+    sisBox.hidden = !e.shop_in_shop;
+    const sisBadge = document.createElement('span');
+    sisBadge.className = 'review-sis-badge';
+    sisBadge.textContent = '샵인샵 감지';
+    const sisLabel = document.createElement('span');
+    sisLabel.className = 'label';
+    sisLabel.innerHTML = '샵인샵 매장 목록 · 개수 입력 <em class="label-opt">샵인샵 운영 중일 때</em>';
+    const sisArea = document.createElement('textarea');
+    sisArea.className = 'input textarea textarea-sm';
+    sisArea.rows = 2;
+    sisArea.maxLength = 200;
+    sisArea.dataset.reviewAccountSisStores = '';
+    sisArea.placeholder = '예: 역북점 김치찜(본점), 역북점 야르분식 — 2곳';
+    sisArea.value = e.shop_in_shop_stores || '';
+    const sisHint = document.createElement('p');
+    sisHint.className = 'review-field-hint';
+    sisHint.textContent = '같은 아이디로 운영 중인 매장 이름과 개수를 적어 주세요. 확인 후 매장별로 답글을 나눠 달아요.';
+    sisBox.append(sisBadge, sisLabel, sisArea, sisHint);
+
+    row.append(head, grid, sisCheck, sisBox);
+    return row;
+  }
+
+  function blankReviewAccount() {
+    return { platform: 'baemin', account_id: '', store_name: '', shop_in_shop: false, shop_in_shop_stores: '' };
+  }
+
+  function renderReviewAccountRows(entries) {
+    const list = $('reviewAccountList');
+    if (!list) return;
+    list.textContent = '';
+    const arr = Array.isArray(entries) ? entries.filter((e) => e && e.account_id) : [];
+    const rows = arr.length ? arr.slice(0, MAX_REVIEW_ACCOUNTS) : [blankReviewAccount()];
+    rows.forEach((e, i) => list.append(buildReviewAccountRow(e, i)));
+    updateReviewAccountUI();
+  }
+
+  function updateReviewAccountUI() {
+    const list = $('reviewAccountList');
+    if (!list) return;
+    const rows = Array.from(list.querySelectorAll('[data-review-account]'));
+    const countEl = $('reviewAccountCount');
+    if (countEl) countEl.textContent = `계정 ${rows.length}개`;
+    rows.forEach((row, i) => {
+      row.dataset.accountIndex = String(i);
+      const no = row.querySelector('.review-account-no');
+      if (no) no.textContent = `계정 ${i + 1}`;
+      const del = row.querySelector('[data-review-account-del]');
+      if (del) del.setAttribute('aria-label', `계정 ${i + 1} 삭제`);
+      const sel = row.querySelector('[data-review-account-platform]');
+      const idInput = row.querySelector('[data-review-account-id]');
+      if (sel && idInput) {
+        sel.setAttribute('aria-label', `계정 ${i + 1} 플랫폼`);
+        idInput.setAttribute('aria-label', `계정 ${i + 1} 아이디`);
+        idInput.placeholder = sel.value === 'coupang' ? '쿠팡이츠 사장님포털 아이디' : '배민셀프서비스 아이디';
+      }
+      const storeInput = row.querySelector('[data-review-account-store]');
+      if (storeInput) storeInput.setAttribute('aria-label', `계정 ${i + 1} 매장명 (선택)`);
+      const sis = row.querySelector('[data-review-account-sis]');
+      const box = row.querySelector('.review-account-sis-box');
+      if (box && sis) box.hidden = !sis.checked;
+      const sisArea = row.querySelector('[data-review-account-sis-stores]');
+      if (sisArea) sisArea.setAttribute('aria-label', `계정 ${i + 1} 샵인샵 매장 목록 · 개수`);
+    });
+    const add = $('reviewAccountAddBtn');
+    if (add) {
+      const full = rows.length >= MAX_REVIEW_ACCOUNTS;
+      add.disabled = full;
+      add.textContent = full ? `계정 최대 ${MAX_REVIEW_ACCOUNTS}개` : '+ 계정 · 매장 추가';
+    }
+  }
+
+  function addReviewAccountRow() {
+    const list = $('reviewAccountList');
+    if (!list) return;
+    const rows = list.querySelectorAll('[data-review-account]');
+    if (rows.length >= MAX_REVIEW_ACCOUNTS) {
+      toast(`계정은 최대 ${MAX_REVIEW_ACCOUNTS}개까지 등록할 수 있어요.`, 'error');
+      return;
+    }
+    const row = buildReviewAccountRow(blankReviewAccount(), rows.length);
+    list.append(row);
+    updateReviewAccountUI();
+    const input = row.querySelector('[data-review-account-id]');
+    if (input) input.focus();
+    if (row.scrollIntoView) row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+
+  function removeReviewAccountRow(btn) {
+    const list = $('reviewAccountList');
+    if (!list || !btn) return;
+    const row = btn.closest('[data-review-account]');
+    if (!row) return;
+    const rows = list.querySelectorAll('[data-review-account]');
+    if (rows.length <= 1) {
+      // 마지막 한 행은 지우지 않고 빈 행으로 비웁니다
+      list.textContent = '';
+      list.append(buildReviewAccountRow(blankReviewAccount(), 0));
+      updateReviewAccountUI();
+      return;
+    }
+    row.remove();
+    updateReviewAccountUI();
+  }
+
+  function collectReviewAccountRows() {
+    const list = $('reviewAccountList');
+    if (!list) return [];
+    return Array.from(list.querySelectorAll('[data-review-account]')).map((row) => {
+      const sel = row.querySelector('[data-review-account-platform]');
+      const idInput = row.querySelector('[data-review-account-id]');
+      const storeInput = row.querySelector('[data-review-account-store]');
+      const sis = row.querySelector('[data-review-account-sis]');
+      const sisArea = row.querySelector('[data-review-account-sis-stores]');
+      return {
+        platform: (sel && sel.value === 'coupang') ? 'coupang' : 'baemin',
+        account_id: idInput ? String(idInput.value || '').trim() : '',
+        store_name: storeInput ? String(storeInput.value || '').trim() : '',
+        shop_in_shop: Boolean(sis && sis.checked),
+        shop_in_shop_stores: sisArea ? String(sisArea.value || '').trim() : ''
+      };
+    });
+  }
+
+  /* ----- 동의 배지 · 오류 · 전문 모달 ----- */
+  function updateReviewConsentBadge() {
+    const badge = $('reviewConsentBadge');
+    if (!badge) return;
+    const set = reviewUi.settings || {};
+    if (set.consent_agreed) {
+      badge.hidden = false;
+      badge.textContent = set.consent_agreed_at ? `동의 완료 (${formatKstDateTime(set.consent_agreed_at)})` : '동의 완료';
+    } else {
+      badge.hidden = true;
+    }
+  }
+
+  function showConsentError(msg) {
+    const err = $('reviewConsentError');
+    if (err) {
+      err.textContent = msg;
+      err.hidden = false;
+    }
+    const box = $('reviewConsentBox');
+    if (box) {
+      box.classList.remove('shake');
+      void box.offsetWidth;
+      box.classList.add('shake');
+      if (box.scrollIntoView) box.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+    const cb = $('reviewConsentAgree');
+    if (cb) cb.focus({ preventScroll: true });
+  }
+
+  function hideConsentError() {
+    const err = $('reviewConsentError');
+    if (err) {
+      err.hidden = true;
+      err.textContent = '';
+    }
+    const box = $('reviewConsentBox');
+    if (box) box.classList.remove('shake');
+  }
+
+  function openConsentModal() {
+    const overlay = $('consentOverlay');
+    if (!overlay) return;
+    const body = $('consentBody');
+    if (body) body.scrollTop = 0;
+    openOverlay(overlay);
+  }
+
+  function closeConsentModal() {
+    const overlay = $('consentOverlay');
+    if (overlay && !overlay.hidden) closeOverlay(overlay);
   }
 
   function fillReviewForm() {
@@ -3510,23 +3894,17 @@
     if (enabled) enabled.checked = set.enabled;
     const comp = $('reviewAutoComplaints');
     if (comp) comp.checked = set.reply_complaints;
-    const stores = $('reviewAutoStores');
-    if (stores) stores.value = set.store_names;
-    const bm = $('reviewBaeminId');
-    if (bm) bm.value = set.baemin_id;
-    const cp = $('reviewCoupangId');
-    if (cp) cp.value = set.coupang_id;
-    const sis = $('reviewShopInShop');
-    if (sis) sis.checked = set.is_shop_in_shop;
-    const sisStores = $('reviewShopInShopStores');
-    if (sisStores) sisStores.value = set.shop_in_shop_stores;
+    renderReviewAccountRows(linkedAccountsFromSettings(set));
+    const consent = $('reviewConsentAgree');
+    if (consent) consent.checked = Boolean(set.consent_agreed);
+    hideConsentError();
     document.querySelectorAll('#reviewTones .review-tone-btn').forEach((b) => {
       const on = b.dataset.reviewTone === set.tone;
       b.classList.toggle('is-active', on);
       b.setAttribute('aria-checked', String(on));
     });
     updateReviewSwitchUI();
-    updateShopInShopUI();
+    updateReviewConsentBadge();
   }
 
   function renderReviewAutoPanel() {
@@ -3555,23 +3933,37 @@
       badge.textContent = reviewSubscriptionBadgeText(sub);
       badge.className = 'sub-badge ' + (sub.is_owner ? 'sub-badge--owner' : sub.active ? 'sub-badge--active' : 'sub-badge--expired');
     }
+    const accList = linkedAccountsFromSettings(set);
+    const sisList = accList.filter((a) => a.shop_in_shop);
     const connBadge = $('reviewConnBadge');
     if (connBadge) {
       connBadge.hidden = false;
-      connBadge.textContent = reviewConnBadgeText(set.connection_status, set.is_shop_in_shop);
+      connBadge.textContent = reviewConnBadgeText(set.connection_status, sisList.length > 0);
       connBadge.className = 'sub-badge sub-badge--conn-' + set.connection_status;
     }
     const sisBadge = $('reviewSisBadge');
     if (sisBadge) {
-      if (set.is_shop_in_shop) {
+      if (sisList.length) {
         sisBadge.hidden = false;
-        const stores = set.shop_in_shop_stores.trim();
+        const stores = sisList.map((a) => a.shop_in_shop_stores).filter(Boolean).join(', ').trim();
         sisBadge.textContent = stores ? `샵인샵 · ${stores}` : '샵인샵 · 매장 확인 중';
         sisBadge.className = 'sub-badge sub-badge--sis';
       } else {
         sisBadge.hidden = true;
       }
     }
+    const accBadge = $('reviewAccountsBadge');
+    if (accBadge) {
+      if (accList.length) {
+        const bm = accList.filter((a) => a.platform === 'baemin').length;
+        const cp = accList.filter((a) => a.platform === 'coupang').length;
+        accBadge.hidden = false;
+        accBadge.textContent = `계정 ${accList.length}개 · 배민 ${bm} · 쿠팡 ${cp}`;
+      } else {
+        accBadge.hidden = true;
+      }
+    }
+    updateReviewConsentBadge();
     const status = $('reviewAutoStatus');
     if (status) status.textContent = set.updated_at ? `마지막 저장 ${formatKstDateTime(set.updated_at)}` : '아직 저장한 설정이 없어요.';
   }
@@ -3659,16 +4051,48 @@
       openSubscriptionPopup();
       return;
     }
+    const rows = collectReviewAccountRows();
+    const incomplete = rows.find((r) => !r.account_id && (r.store_name || r.shop_in_shop || r.shop_in_shop_stores));
+    if (incomplete) {
+      const idx = rows.indexOf(incomplete) + 1;
+      toast(`계정 ${idx}의 아이디가 비어 있어요. 아이디를 입력하거나 행을 삭제해 주세요.`, 'error');
+      const list = $('reviewAccountList');
+      const rowEl = list ? list.querySelectorAll('[data-review-account]')[idx - 1] : null;
+      const idInput = rowEl ? rowEl.querySelector('[data-review-account-id]') : null;
+      if (rowEl) rowEl.classList.add('is-invalid');
+      if (idInput) idInput.focus();
+      return;
+    }
+    const accounts = rows.filter((r) => r.account_id).slice(0, MAX_REVIEW_ACCOUNTS);
+    const hasIds = accounts.length > 0;
+    const consentEl = $('reviewConsentAgree');
+    const consentAgreed = Boolean(consentEl && consentEl.checked);
+    if (hasIds && !consentAgreed) {
+      showConsentError('계정을 등록하려면 [필수] 계정 연동 및 유의사항에 동의해 주세요.');
+      toast('계정 연동 및 유의사항에 동의해 주세요.', 'error');
+      return;
+    }
+    hideConsentError();
+    const legacy = legacyFieldsFromAccounts(accounts);
     const activeTone = document.querySelector('#reviewTones .review-tone-btn.is-active');
     const input = {
       enabled: Boolean($('reviewAutoEnabled') && $('reviewAutoEnabled').checked),
       tone: activeTone ? activeTone.dataset.reviewTone : 'warm',
       replyComplaints: Boolean($('reviewAutoComplaints') && $('reviewAutoComplaints').checked),
-      storeNames: $('reviewAutoStores') ? $('reviewAutoStores').value : '',
-      baeminId: $('reviewBaeminId') ? $('reviewBaeminId').value : '',
-      coupangId: $('reviewCoupangId') ? $('reviewCoupangId').value : '',
-      isShopInShop: Boolean($('reviewShopInShop') && $('reviewShopInShop').checked),
-      shopInShopStores: $('reviewShopInShopStores') ? $('reviewShopInShopStores').value : ''
+      storeNames: legacy.store_names,
+      baeminId: legacy.baemin_id,
+      coupangId: legacy.coupang_id,
+      isShopInShop: legacy.is_shop_in_shop,
+      shopInShopStores: legacy.shop_in_shop_stores,
+      linkedAccounts: accounts.map((r) => ({
+        platform: r.platform,
+        account_id: r.account_id,
+        store_name: r.store_name,
+        shop_in_shop: r.shop_in_shop,
+        shop_in_shop_stores: r.shop_in_shop ? r.shop_in_shop_stores : ''
+      })),
+      consentAgreed,
+      consentVersion: REVIEW_CONSENT_VERSION
     };
     const btn = $('reviewAutoSaveBtn');
     reviewUi.saving = true;
@@ -3685,6 +4109,9 @@
         const conn = reviewUi.settings.connection_status;
         if (conn === 'pending') toast('연동 요청을 저장했어요 · 샵인샵 확인 후 자동 답글이 시작돼요');
         else toast('리뷰 자동 답글 설정을 저장했어요');
+      } else if (res && res.error === 'consent_required') {
+        showConsentError('계정을 등록하려면 [필수] 계정 연동 및 유의사항에 동의해 주세요.');
+        toast('계정 연동 및 유의사항에 동의해 주세요.', 'error');
       } else if (res && res.error === 'subscription_required') {
         reviewUi.locked = true;
         reviewUi.settings = null;
@@ -4567,6 +4994,7 @@
     setSession(null);
     closeOverlay($('accountOverlay'));
     if ($('subOverlay') && !$('subOverlay').hidden) closeOverlay($('subOverlay'));
+    if ($('consentOverlay') && !$('consentOverlay').hidden) closeOverlay($('consentOverlay'));
     toast('로그아웃했어요');
     if (!$('composeOverlay').hidden) closeCompose();
     if (!$('resourceOverlay').hidden) closeResource();
@@ -4580,7 +5008,7 @@
     if (!state.session) return;
     dashRequestSeq++;
     setSession(null);
-    ['accountOverlay', 'roleOverlay', 'boardOverlay', 'subOverlay'].forEach((id) => {
+    ['accountOverlay', 'roleOverlay', 'boardOverlay', 'subOverlay', 'consentOverlay'].forEach((id) => {
       const overlay = $(id);
       if (overlay && !overlay.hidden) closeOverlay(overlay);
     });
@@ -4609,7 +5037,7 @@
     state.sessionAutoExpired = false;
     dashRequestSeq++;
     setSession(null);
-    ['accountOverlay', 'roleOverlay', 'boardOverlay', 'subOverlay'].forEach((id) => {
+    ['accountOverlay', 'roleOverlay', 'boardOverlay', 'subOverlay', 'consentOverlay'].forEach((id) => {
       const overlay = $(id);
       if (overlay && !overlay.hidden) closeOverlay(overlay);
     });
@@ -4647,7 +5075,7 @@
           $('accountOverlay').hidden && $('confirmOverlay').hidden && $('roleOverlay').hidden &&
           $('boardOverlay').hidden && $('submenuOverlay').hidden && $('installOverlay').hidden &&
           $('recipeOverlay').hidden && $('memoOverlay').hidden && $('compOverlay').hidden &&
-          $('subOverlay').hidden) {
+          $('subOverlay').hidden && $('consentOverlay').hidden) {
         document.body.classList.remove('modal-open');
       }
     }, 260);
@@ -8373,8 +8801,46 @@
     }
     const reviewEnabledEl = $('reviewAutoEnabled');
     if (reviewEnabledEl) reviewEnabledEl.addEventListener('change', updateReviewSwitchUI);
-    const reviewSisEl = $('reviewShopInShop');
-    if (reviewSisEl) reviewSisEl.addEventListener('change', updateShopInShopUI);
+    const reviewAccountListEl = $('reviewAccountList');
+    if (reviewAccountListEl) {
+      reviewAccountListEl.addEventListener('click', (event) => {
+        const del = event.target && event.target.closest ? event.target.closest('[data-review-account-del]') : null;
+        if (del) removeReviewAccountRow(del);
+      });
+      reviewAccountListEl.addEventListener('change', (event) => {
+        const t = event.target;
+        if (!t) return;
+        if (t.matches && t.matches('[data-review-account-sis], [data-review-account-platform]')) updateReviewAccountUI();
+      });
+      reviewAccountListEl.addEventListener('input', (event) => {
+        const t = event.target;
+        if (!t) return;
+        const row = t.closest ? t.closest('[data-review-account]') : null;
+        if (row) row.classList.remove('is-invalid');
+      });
+    }
+    const reviewAccountAddBtnEl = $('reviewAccountAddBtn');
+    if (reviewAccountAddBtnEl) reviewAccountAddBtnEl.addEventListener('click', addReviewAccountRow);
+    const reviewConsentOpenBtnEl = $('reviewConsentOpenBtn');
+    if (reviewConsentOpenBtnEl) reviewConsentOpenBtnEl.addEventListener('click', openConsentModal);
+    const consentCloseBtnEl = $('consentCloseBtn');
+    if (consentCloseBtnEl) consentCloseBtnEl.addEventListener('click', closeConsentModal);
+    const consentAgreeBtnEl = $('consentAgreeBtn');
+    if (consentAgreeBtnEl) {
+      consentAgreeBtnEl.addEventListener('click', () => {
+        const cb = $('reviewConsentAgree');
+        if (cb) cb.checked = true;
+        hideConsentError();
+        closeConsentModal();
+        toast('계정 연동 및 유의사항에 동의했어요');
+      });
+    }
+    const reviewConsentAgreeEl = $('reviewConsentAgree');
+    if (reviewConsentAgreeEl) {
+      reviewConsentAgreeEl.addEventListener('change', () => {
+        if (reviewConsentAgreeEl.checked) hideConsentError();
+      });
+    }
     const reviewSaveBtnEl = $('reviewAutoSaveBtn');
     if (reviewSaveBtnEl) reviewSaveBtnEl.addEventListener('click', () => saveReviewAutoSettings());
     const subCloseBtnEl = $('subCloseBtn');
@@ -8564,6 +9030,7 @@
       ['memoOverlay', () => closeOverlay($('memoOverlay'))],
       ['compOverlay', closeCompetitorPopup],
       ['subOverlay', () => closeOverlay($('subOverlay'))],
+      ['consentOverlay', closeConsentModal],
       ['confirmOverlay', closeConfirm]
     ].forEach(([id, fn]) => {
       $(id).addEventListener('click', (event) => {
@@ -8700,7 +9167,8 @@
       if (event.key !== 'Escape') return;
       if (document.querySelector('.chip-item.open')) {
         closeChipDropdowns();
-      } else if (!$('subOverlay').hidden) closeOverlay($('subOverlay'));
+      } else if (!$('consentOverlay').hidden) closeConsentModal();
+      else if (!$('subOverlay').hidden) closeOverlay($('subOverlay'));
       else if (!$('submenuOverlay').hidden) closeSubmenuSheet();
       else if (!$('installOverlay').hidden) closeOverlay($('installOverlay'));
       else if (!$('confirmOverlay').hidden) closeConfirm();
@@ -8837,7 +9305,10 @@
     reviewSettings: () => (reviewUi.settings ? Object.assign({}, reviewUi.settings) : null),
     loadReviewTab: () => loadReviewAutoTab({ showPopup: true }),
     openSubPopup: () => openSubscriptionPopup(),
-    version: '2.11.1'
+    reviewAccounts: () => collectReviewAccountRows().filter((r) => r.account_id),
+    consentAgreed: () => Boolean($('reviewConsentAgree') && $('reviewConsentAgree').checked),
+    openConsentModal: () => openConsentModal(),
+    version: '2.12.0'
   };
 
   init().catch((err) => {
