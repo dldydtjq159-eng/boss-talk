@@ -1226,7 +1226,7 @@
               '</div>',
               '<div class="sc-chips" id="scSoChips" role="group" aria-label="매장 선택"></div>',
               '<div class="sc-summary" id="scSoSummary"></div>',
-              '<p class="sc-so-hint">배민 4개 매장의 실제 메뉴·옵션이에요. 바꾼 품절은 <b>저장 및 반영 요청</b> 후 5분 자동 감지로 반영돼요.</p>',
+              '<p class="sc-so-hint"><b>배민 4곳 + 쿠팡이츠 승인 3곳 동시 반영</b> · 배민 4개 매장의 실제 메뉴·옵션이에요. 바꾼 품절은 <b>저장 및 반영 요청</b> 후 5분 자동 감지로 반영돼요.</p>',
             '</div>',
             '<div id="scSoList" class="sc-so-list"></div>',
             '<div id="scSoEmpty" class="sc-so-empty" hidden></div>',

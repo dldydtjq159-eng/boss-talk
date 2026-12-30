@@ -21,7 +21,8 @@
 | `dashboard.js` | 배민·쿠팡 탭 인라인 대시보드 렌더러 — 관리자 토큰으로 Supabase RPC에서 받은 데이터만 메모리에서 렌더(매출 데이터는 저장소에 없음) |
 | `store-control.js` | 관리자 전용 `매장 ON·OFF` 탭 — 매장별 영업 ON/OFF · 전체 24시간 임시중지 · 휴무 메모 · 요청 문구 복사 (Supabase `store_controls` RPC, 없으면 localStorage 폴백) |
 | `store-control.css` | `매장 ON·OFF` 패널 전용 스타일 |
-| `app.js` | 화면 동작 전체 — 인증, 관리자 권한(role), 게시글, 댓글, 좋아요, 파일 첨부, 자료실, Supabase 연동 |
+| `app.js` | 화면 동작 전체 — 인증, 관리자 권한(role), 게시글, 댓글, 좋아요, 파일 첨부, 자료실, 메모장(public.memos), 경쟁 매장 순위 팝업, 모바일 화면 보기, Supabase 연동 |
+| `competitor-ranking.json` | 역북동 경쟁 매장 순위 공개 데이터(네이버 플레이스 공개 리뷰수·별점 + 배민 연동 메뉴·가격, 4개 업종 32곳) — 관리자 경쟁 매장 순위 팝업에서 사용. 매출·주문건수 등 비공개 정보 없음 |
 | `schema.sql` | Supabase SQL Editor에 붙여넣는 테이블·권한·RLS·RPC·Storage 정책·시드 (대시보드 스냅샷 테이블·관리자 RPC·하위 메뉴 `boards.parent_name` 포함) |
 | `manifest.webmanifest` | PWA 앱 매니페스트 (`사장님 톡` 이름·아이콘·standalone 설정) |
 | `sw.js` | 서비스 워커 — 같은 출처 정적 파일만 네트워크 우선 캐시(오프라인 폴백), Supabase API는 가로채지 않음 |
@@ -57,12 +58,13 @@
 - 왼쪽 메뉴 **SQL Editor → New query**
 - 이 저장소의 `schema.sql` **전체 내용을 복사해서 붙여넣고 [Run]**
 - `Success`가 뜨면 아래가 한 번에 만들어집니다.
-- **이미 운영 중인 프로젝트라면**: 등급제(`vip`)를 쓰려면 `boss-talk-tier-migration.sql`을 한 번 더 실행하세요. `accounts.role` 체크 제약에 `'vip'` 추가 + `set_account_role_as_admin` 3단계 허용 + `get_my_role` RPC 생성이 들어 있고, 여러 번 실행해도 안전합니다. (`schema.sql`·`boss-talk-supabase-setup.sql`에도 이미 반영되어 있어 새로 만드는 프로젝트는 따로 실행할 필요가 없습니다.)
-  - 테이블: `posts`, `comments`, `post_likes`, `files`, `boards`, `accounts`, `dashboard_snapshots`, `store_controls`, `signup_config`
+- **이미 운영 중인 프로젝트라면**: 등급제(`vip`)를 쓰려면 `boss-talk-tier-migration.sql`을, 메모장(public.memos)을 쓰려면 `boss-talk-memo-migration.sql`을 한 번 더 실행하세요(이번 `schema.sql`에도 반영됨). `accounts.role` 체크 제약에 `'vip'` 추가 + `set_account_role_as_admin` 3단계 허용 + `get_my_role` RPC, 그리고 메모장 테이블 `public.memos` + RPC 4개(`list_memos_as`·`create_memo_as`·`update_memo_as`·`delete_memo_as`)가 들어 있고, 여러 번 실행해도 안전합니다. (`schema.sql`·`boss-talk-supabase-setup.sql`에도 이미 반영되어 있어 새로 만드는 프로젝트는 따로 실행할 필요가 없습니다.)
+  - 테이블: `posts`, `comments`, `post_likes`, `files`, `boards`, `accounts`, `dashboard_snapshots`, `store_controls`, `signup_config`, `memos`
   - 권한·RLS·삭제 RPC(`delete_post_as`, `delete_comment_as`), 가입/로그인 RPC(`register_account`, `login_account`, `get_account_salt`)
   - 관리자 대시보드·권한 RPC(`get_dashboard_snapshot`, `list_accounts_as_admin`, `set_account_role_as_admin`, `get_my_role`)
   - 관리자 게시판 관리 RPC(`add_board_as_admin`, `delete_board_as_admin`, `reorder_boards_as_admin`) + 기본 게시판 시드(자유·식자재·리뷰·CS·질문·매출·정산)
   - 관리자 매장 ON·OFF RPC(`get_store_controls_as_admin`, `save_store_controls_as_admin`)
+  - 메모장 RPC(`list_memos_as`, `create_memo_as`, `update_memo_as`, `delete_memo_as`) — `public.memos`는 RLS 잠금, 계정별 분리, 최고 관리자 `dldydtjq159`는 전체 열람·수정·삭제
   - 회원가입 가입코드 검증: `signup_config`(RLS 잠금, 랜덤 솔트 + SHA-256 해시만 저장) + `register_account(p_invite_code)` — 가입코드가 비었거나 해시가 다르면 `invalid_invite_code`로 가입 차단
   - 관리자 계정 시드(`dldydtjq159`, 해시만 저장)
   - Storage 버킷 `boss-talk-files` 생성 시도 + 정책
@@ -100,6 +102,9 @@ window.BOSS_TALK_CONFIG = {
 ## 4. 기능 요약
 
 - **대문**: `김경영 요리연구소` (블랙 + 크림슨/골드 명함 스타일, 라이트/다크 전환). **대문 제목·상단 `김경영 요리연구소` 로고를 누르면 현재 등급의 메인 화면으로 이동**합니다(검색어 초기화 · 열린 창 닫기 · 맨 위로).
+- **메모장 (v2.10.0)**: 헤더 왼쪽의 **주황 말풍선 아이콘**(`.brand-mark`)을 누르면 `메모장` 모달이 열립니다(옆의 `김경영 요리연구소` 글자는 기존처럼 메인 이동). 메모는 **로그인 계정마다 따로** 저장되고(`public.memos` · RPC 4개, 미리보기 모드는 localStorage), 목록에서 `수정` · `삭제`가 됩니다. **최고 관리자 `dldydtjq159`**는 모든 회원의 메모를 볼 수 있고, 메모마다 작성자 배지(`내 메모` / `@아이디 닉네임`)와 `전체 | 내 메모` 필터가 표시됩니다. 다른 관리자(`admin`)·VIP·일반은 본인 메모만 보이고, 수정·삭제는 작성자 본인 또는 최고 관리자만 가능합니다.
+- **역북동 경쟁 매장 순위 팝업 (v2.10.0)**: 관리자 로그인 시 `🏆 역북동 경쟁 매장 순위` 팝업이 자동으로 한 번 뜹니다(공개 리뷰수·인기 메뉴 기준, 24시간 주문건수는 비공개 안내). `김치찜 | 찜닭 | 분식 | 치킨` 탭 전환, 순위·매장명(`내 매장` 배지)·거리·리뷰수·별점·대표 메뉴·가격을 보여 주고, 하단 `24시간 동안 보지 않기`(`localStorage 'boss_talk_comp_hide_until'`) · `닫기` 버튼이 있습니다. 숨김 중에도 메인 화면의 `🏆 경쟁 매장 순위 다시 보기` 버튼으로 바로 열 수 있습니다.
+- **모바일 화면으로 보기 (v2.10.0)**: 하단 푸터의 `모바일 화면으로 보기` 버튼을 누르면 사이트 전체가 가운데 **430px 모바일 프레임 + 그림자**로 전환되고 문구가 `PC 화면으로 보기`로 바뀝니다(`localStorage 'boss_talk_mobile_view'` 저장으로 새로고침해도 유지).
 - **회원 등급제 (v2.9.0)** — 등급에 따라 보이는 메뉴가 다르고, 없는 메뉴는 새어 나오지 않습니다.
   | 등급 | 보이는 메뉴 |
   | --- | --- |
@@ -259,5 +264,9 @@ window.BOSS_TALK_CONFIG = {
 - [x] 메인 화면 좌 배민 / 우 쿠팡 최근 7일 판매 막대 그래프 + 최근 판매일 금액·건수 + 전일 대비 `+/-` 금액·% 배지 + 기준 시각·새로고침(관리자 전용, 60초 자동 갱신, 휴무일 제외 비교)
 - [x] 원가율 계산기 간단 모드 — 판매가(큰 입력·금액 칩) → 재료 원가(행마다 `= X원`) → `총 원가/원가율/남는 금액` 요약 카드(신호등 색), 포장비·플랫폼 수수료는 접이식 상세로
 - [x] 대문 제목·상단 로고 클릭 → 현재 등급의 메인 화면으로 이동
+- [x] 메모장(v2.10.0) — 헤더 말풍선 아이콘 → 계정별 메모 작성·수정·삭제, 최고 관리자 전체 열람·작성자 배지·`전체 | 내 메모` 필터(`public.memos` + `list/create/update/delete_memo_as` RPC)
+- [x] 역북동 경쟁 매장 순위 팝업(v2.10.0) — 관리자 자동 표시 · 4업종 탭 · `24시간 동안 보지 않기` · `다시 보기` 버튼
+- [x] 모바일 화면으로 보기 ↔ PC 화면으로 보기(v2.10.0) — 430px 중앙 프레임, `localStorage` 유지
+- [x] `매장 ON·OFF` 메뉴·옵션 품절 안내에 `배민 4곳 + 쿠팡이츠 승인 3곳 동시 반영` 표기
 - [x] 사용자 입력은 전부 `textContent`로만 출력 (XSS 방지)
 - [x] 콘솔 오류 0건

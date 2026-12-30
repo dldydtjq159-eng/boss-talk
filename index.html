@@ -14,8 +14,8 @@
 <meta name="description" content="김경영 요리연구소 사장님 톡 — 배달·자영업 사장님 소통방 &amp; 자료실. 매출·정산, 배민, 쿠팡, 식자재, 리뷰·CS, 자료 공유까지">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-<link rel="stylesheet" href="style.css?v=2.9.0">
-<link rel="stylesheet" href="store-control.css?v=2.6.4">
+<link rel="stylesheet" href="style.css?v=2.10.0">
+<link rel="stylesheet" href="store-control.css?v=2.6.5">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2316181D'/%3E%3Crect x='0' y='0' width='8' height='64' fill='%23E23744'/%3E%3Cpath d='M18 20h34a5 5 0 0 1 5 5v17a5 5 0 0 1-5 5H37l-9 8v-8H18a5 5 0 0 1-5-5V25a5 5 0 0 1 5-5z' fill='%23F5C76A'/%3E%3Cpath d='M24 29h22M24 36h14' stroke='%2316181D' stroke-width='3.5' stroke-linecap='round'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -25,7 +25,7 @@
 <header class="topbar">
   <div class="topbar-inner">
     <a class="brand" href="./" id="brandHome" aria-label="김경영 요리연구소 · 사장님 톡 홈으로">
-      <span class="brand-mark" aria-hidden="true">
+      <span class="brand-mark" id="brandMemoBtn" role="button" tabindex="0" aria-label="메모장 열기" title="메모장 열기">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8v.5z"/><path d="M8.5 10.5h7M8.5 13.5h4.5"/></svg>
       </span>
       <span class="brand-text">
@@ -124,9 +124,12 @@
           <h2 class="main-sales-title">배민 · 쿠팡 최근 7일 판매</h2>
           <p class="main-sales-meta" id="mainSalesUpdated">기준 시각: —</p>
         </div>
-        <button class="main-sales-refresh" id="mainSalesRefreshBtn" type="button" aria-label="매출 데이터 새로고침">
-          <span class="main-sales-refresh-ic" aria-hidden="true">↻</span><span>새로고침</span>
-        </button>
+        <div class="main-sales-head-actions">
+          <button class="main-sales-comp" id="compRankBtn" type="button" aria-label="경쟁 매장 순위 다시 보기">🏆 경쟁 매장 순위 다시 보기</button>
+          <button class="main-sales-refresh" id="mainSalesRefreshBtn" type="button" aria-label="매출 데이터 새로고침">
+            <span class="main-sales-refresh-ic" aria-hidden="true">↻</span><span>새로고침</span>
+          </button>
+        </div>
       </div>
       <div class="main-sales-grid">
         <article class="ms-card ms-card--baemin" id="mainSalesBaemin" aria-label="배민 최근 7일 판매 그래프"></article>
@@ -451,6 +454,10 @@
         실제 DB 연결 방법은 <code>README.md</code>를 참고하세요.
       </p>
       <button class="footer-reset" id="resetPreviewBtn" type="button" hidden>예시 데이터 초기화</button>
+      <button class="footer-view-toggle" id="mobileViewToggle" type="button" aria-pressed="false" title="PC에서는 모바일 폭(430px) 프레임으로 미리 보기">
+        <svg class="footer-view-toggle-ic" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg>
+        <span id="mobileViewToggleLabel">모바일 화면으로 보기</span>
+      </button>
     </footer>
   </section>
 
@@ -814,6 +821,74 @@
   </div>
 </div>
 
+<!-- ================= 메모장 (왼쪽 주황 말풍선 아이콘 클릭) ================= -->
+<div class="overlay overlay-center" id="memoOverlay" hidden>
+  <div class="dialog memo-dialog" role="dialog" aria-modal="true" aria-labelledby="memoTitle">
+    <div class="memo-head">
+      <div class="memo-head-text">
+        <span class="memo-eyebrow">나만의 메모</span>
+        <h2 id="memoTitle">메모장</h2>
+        <p class="memo-sub" id="memoSub">로그인한 계정에만 저장되는 메모요. 언제든 수정·삭제할 수 있어요.</p>
+      </div>
+      <button class="icon-btn" id="memoClose" type="button" aria-label="메모장 닫기">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="memo-toolbar">
+      <div class="memo-filter" id="memoFilter" role="tablist" aria-label="메모 범위" hidden>
+        <button class="memo-filter-chip is-active" id="memoFilterAll" type="button" role="tab" aria-selected="true" data-memo-filter="all">전체</button>
+        <button class="memo-filter-chip" id="memoFilterMine" type="button" role="tab" aria-selected="false" data-memo-filter="mine">내 메모</button>
+      </div>
+      <span class="memo-count" id="memoCount"></span>
+      <button class="btn btn-primary btn-sm memo-new-btn" id="memoNewBtn" type="button">+ 새 메모</button>
+    </div>
+    <form class="memo-form" id="memoForm" hidden novalidate>
+      <div class="memo-form-head">
+        <strong id="memoFormTitle">새 메모</strong>
+      </div>
+      <label class="label" for="memoTitleInput">제목 <em class="label-opt">선택</em></label>
+      <input id="memoTitleInput" class="input" type="text" maxlength="80" placeholder="제목 (없어도 저장돼요)" autocomplete="off">
+      <label class="label" for="memoBodyInput">본문</label>
+      <textarea id="memoBodyInput" class="input textarea memo-textarea" rows="5" maxlength="5000" placeholder="메모 내용을 적어주세요."></textarea>
+      <p class="field-error" id="memoError" role="alert"></p>
+      <div class="memo-form-actions">
+        <button type="button" class="btn btn-quiet" id="memoCancelBtn">취소</button>
+        <button type="submit" class="btn btn-primary" id="memoSaveBtn">저장</button>
+      </div>
+    </form>
+    <p class="memo-status" id="memoStatus" role="status" hidden></p>
+    <ul class="memo-list" id="memoList" aria-live="polite"></ul>
+    <p class="memo-empty" id="memoEmpty" hidden>아직 메모가 없어요. <strong>+ 새 메모</strong>를 눌러 첫 메모를 적어보세요.</p>
+  </div>
+</div>
+
+<!-- ================= 역북동 경쟁 매장 순위 팝업 (관리자) ================= -->
+<div class="overlay overlay-center" id="compOverlay" hidden>
+  <div class="dialog comp-dialog" role="dialog" aria-modal="true" aria-labelledby="compTitle">
+    <div class="comp-head">
+      <div class="comp-head-text">
+        <h2 id="compTitle">🏆 역북동 경쟁 매장 순위</h2>
+        <p class="comp-sub">공개 리뷰수·인기 메뉴 기준 (배민·쿠팡 실제 24시간 주문건수는 비공개)</p>
+      </div>
+      <button class="icon-btn comp-close-x" id="compCloseX" type="button" aria-label="경쟁 매장 순위 닫기">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="comp-tabs" id="compTabs" role="tablist" aria-label="업종 선택">
+      <button class="comp-tab is-active" type="button" role="tab" aria-selected="true" data-comp-cat="김치찜">김치찜</button>
+      <button class="comp-tab" type="button" role="tab" aria-selected="false" data-comp-cat="찜닭">찜닭</button>
+      <button class="comp-tab" type="button" role="tab" aria-selected="false" data-comp-cat="분식">분식</button>
+      <button class="comp-tab" type="button" role="tab" aria-selected="false" data-comp-cat="치킨">치킨</button>
+    </div>
+    <p class="comp-meta" id="compMeta"></p>
+    <div class="comp-body" id="compBody" aria-live="polite"></div>
+    <div class="comp-actions">
+      <button class="btn btn-quiet" id="compHideBtn" type="button">24시간 동안 보지 않기</button>
+      <button class="btn btn-primary" id="compCloseBtn" type="button">닫기</button>
+    </div>
+  </div>
+</div>
+
 <!-- ================= 삭제 확인 다이얼로그 ================= -->
 <div class="overlay overlay-center" id="confirmOverlay" hidden>
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
@@ -868,7 +943,7 @@
 <script src="config.js?v=2.6.4"></script>
 <script src="dashboard.js?v=2.9.0"></script>
 <script src="menu-catalog.js?v=2.6.4"></script>
-<script src="store-control.js?v=2.6.4"></script>
-<script src="app.js?v=2.9.1"></script>
+<script src="store-control.js?v=2.10.0"></script>
+<script src="app.js?v=2.10.0"></script>
 </body>
 </html>

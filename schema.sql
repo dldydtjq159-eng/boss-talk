@@ -5,7 +5,7 @@
 --         이 파일 전체를 붙여넣고 [Run] 한 번 누르면 끝!
 --
 -- 구성
---   1) 테이블: posts / comments / post_likes / files / boards / site_tab_labels / accounts / dashboard_snapshots / store_controls / signup_config
+--   1) 테이블: posts / comments / post_likes / files / boards / site_tab_labels / accounts / dashboard_snapshots / store_controls / signup_config / memos
 --   2) 인덱스
 --   3) 권한 (비밀번호 해시·토큰 컬럼은 익명에게 노출하지 않음)
 --   4) RLS 정책 (읽기·작성 허용, 삭제는 토큰 확인 RPC로만)
@@ -188,6 +188,23 @@ create table if not exists public.signup_config (
 revoke all on public.signup_config from anon, authenticated;
 alter table public.signup_config enable row level security;
 
+-- 사장님 톡 메모장 (계정별 메모 · RLS 잠금)
+-- · 직접 SELECT/INSERT/UPDATE/DELETE 정책 없음 (RLS 켜고 정책 0개)
+-- · 오직 SECURITY DEFINER RPC list_memos_as / create_memo_as / update_memo_as / delete_memo_as 로만 접근
+-- · 최고 관리자 dldydtjq159 는 모든 회원 메모를 열람·수정·삭제할 수 있습니다.
+-- · 계정이 추방(삭제)되면 그 계정의 메모도 함께 삭제됩니다(on delete cascade).
+create table if not exists public.memos (
+  id uuid primary key default gen_random_uuid(),
+  owner_id text not null references public.accounts(user_id) on delete cascade,
+  owner_nickname text,
+  title text,
+  body text not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+revoke all on public.memos from anon, authenticated;
+alter table public.memos enable row level security;
+
 -- ---------------------------------------------------------
 -- 2) 인덱스
 -- ---------------------------------------------------------
@@ -199,6 +216,8 @@ create index if not exists post_likes_post_id_idx on public.post_likes (post_id)
 create index if not exists files_post_id_idx on public.files (post_id);
 create index if not exists boards_sort_order_idx on public.boards (sort_order, name);
 create index if not exists boards_parent_name_idx on public.boards (parent_name);
+create index if not exists memos_owner_id_updated_at_idx on public.memos (owner_id, updated_at desc);
+create index if not exists memos_updated_at_idx on public.memos (updated_at desc);
 
 -- ---------------------------------------------------------
 -- 3) 권한
@@ -212,6 +231,7 @@ revoke all on public.files from anon, authenticated;
 revoke all on public.boards from anon, authenticated;
 revoke all on public.site_tab_labels from anon, authenticated;
 revoke all on public.accounts from anon, authenticated;
+revoke all on public.memos from anon, authenticated;
 
 grant select (id, category, title, body, nickname, author_id, created_at) on public.posts to anon, authenticated;
 grant insert (category, title, body, nickname, author_id) on public.posts to anon, authenticated;
@@ -261,6 +281,7 @@ alter table public.files enable row level security;
 alter table public.boards enable row level security;
 alter table public.site_tab_labels enable row level security;
 alter table public.accounts enable row level security;
+alter table public.memos enable row level security;
 
 drop policy if exists "posts_select_anon" on public.posts;
 create policy "posts_select_anon"
@@ -1184,6 +1205,232 @@ begin
 end;
 $$;
 
+-- 5-13) 메모장: 계정별 메모 · 최고 관리자 dldydtjq159 는 모든 회원 메모 열람/수정/삭제
+--    · p_token 이 유효하지 않으면 {'ok':false,'reason':'invalid_token'}
+--    · list_memos_as : 최고 관리자면 scope 'all'(전체 메모), 그 외 계정은 scope 'mine'(본인 메모만)
+--    · create/update/delete : 작성자 본인 또는 최고 관리자만 가능
+create or replace function public.list_memos_as(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_is_owner boolean := false;
+  v_list jsonb;
+begin
+  select * into v_acc
+  from public.accounts
+  where token = coalesce(p_token, '')
+  limit 1;
+
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+
+  v_is_owner := (v_acc.user_id = 'dldydtjq159');
+
+  if v_is_owner then
+    select jsonb_agg(
+      jsonb_build_object(
+        'id', m.id,
+        'owner_id', m.owner_id,
+        'owner_nickname', coalesce(nullif(m.owner_nickname, ''), a.nickname, m.owner_id),
+        'title', m.title,
+        'body', m.body,
+        'created_at', m.created_at,
+        'updated_at', m.updated_at,
+        'is_mine', (m.owner_id = v_acc.user_id)
+      )
+      order by m.updated_at desc, m.created_at desc
+    )
+    into v_list
+    from public.memos m
+    left join public.accounts a on a.user_id = m.owner_id;
+  else
+    select jsonb_agg(
+      jsonb_build_object(
+        'id', m.id,
+        'owner_id', m.owner_id,
+        'owner_nickname', coalesce(nullif(m.owner_nickname, ''), a.nickname, m.owner_id),
+        'title', m.title,
+        'body', m.body,
+        'created_at', m.created_at,
+        'updated_at', m.updated_at,
+        'is_mine', true
+      )
+      order by m.updated_at desc, m.created_at desc
+    )
+    into v_list
+    from public.memos m
+    left join public.accounts a on a.user_id = m.owner_id
+    where m.owner_id = v_acc.user_id;
+  end if;
+
+  return jsonb_build_object(
+    'ok', true,
+    'scope', case when v_is_owner then 'all' else 'mine' end,
+    'is_owner', v_is_owner,
+    'memos', coalesce(v_list, '[]'::jsonb)
+  );
+end;
+$$;
+
+create or replace function public.create_memo_as(
+  p_token text,
+  p_title text,
+  p_body text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_title text := nullif(btrim(coalesce(p_title, '')), '');
+  v_body text := coalesce(p_body, '');
+  v_row public.memos%rowtype;
+begin
+  select * into v_acc
+  from public.accounts
+  where token = coalesce(p_token, '')
+  limit 1;
+
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+
+  if v_title is not null and char_length(v_title) > 80 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_title');
+  end if;
+  if char_length(btrim(v_body)) < 1 or char_length(v_body) > 5000 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_body');
+  end if;
+
+  insert into public.memos (owner_id, owner_nickname, title, body)
+  values (v_acc.user_id, v_acc.nickname, v_title, v_body)
+  returning * into v_row;
+
+  return jsonb_build_object(
+    'ok', true,
+    'memo', jsonb_build_object(
+      'id', v_row.id,
+      'owner_id', v_row.owner_id,
+      'owner_nickname', v_acc.nickname,
+      'title', v_row.title,
+      'body', v_row.body,
+      'created_at', v_row.created_at,
+      'updated_at', v_row.updated_at,
+      'is_mine', true
+    )
+  );
+end;
+$$;
+
+create or replace function public.update_memo_as(
+  p_token text,
+  p_memo_id uuid,
+  p_title text,
+  p_body text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_title text := nullif(btrim(coalesce(p_title, '')), '');
+  v_body text := coalesce(p_body, '');
+  v_row public.memos%rowtype;
+begin
+  select * into v_acc
+  from public.accounts
+  where token = coalesce(p_token, '')
+  limit 1;
+
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+
+  if v_title is not null and char_length(v_title) > 80 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_title');
+  end if;
+  if char_length(btrim(v_body)) < 1 or char_length(v_body) > 5000 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_body');
+  end if;
+
+  select * into v_row from public.memos where id = p_memo_id;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  if v_acc.user_id <> 'dldydtjq159' and v_row.owner_id <> v_acc.user_id then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  update public.memos
+  set title = v_title,
+      body = v_body,
+      updated_at = now()
+  where id = p_memo_id
+  returning * into v_row;
+
+  return jsonb_build_object(
+    'ok', true,
+    'memo', jsonb_build_object(
+      'id', v_row.id,
+      'owner_id', v_row.owner_id,
+      'owner_nickname', coalesce(nullif(v_row.owner_nickname, ''), v_row.owner_id),
+      'title', v_row.title,
+      'body', v_row.body,
+      'created_at', v_row.created_at,
+      'updated_at', v_row.updated_at,
+      'is_mine', (v_row.owner_id = v_acc.user_id)
+    )
+  );
+end;
+$$;
+
+create or replace function public.delete_memo_as(
+  p_token text,
+  p_memo_id uuid
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_owner text;
+begin
+  select * into v_acc
+  from public.accounts
+  where token = coalesce(p_token, '')
+  limit 1;
+
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+
+  select owner_id into v_owner from public.memos where id = p_memo_id;
+  if v_owner is null then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  if v_acc.user_id <> 'dldydtjq159' and v_owner <> v_acc.user_id then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  delete from public.memos where id = p_memo_id;
+
+  return jsonb_build_object('ok', true, 'id', p_memo_id);
+end;
+$$;
+
 revoke all on function public.register_account(text, text, text, text, text) from public;
 revoke all on function public.get_account_salt(text) from public;
 revoke all on function public.login_account(text, text) from public;
@@ -1202,6 +1449,10 @@ revoke all on function public.reorder_boards_as_admin(text, text[]) from public;
 revoke all on function public.rename_board_as_admin(text, text, text) from public;
 revoke all on function public.get_store_controls_as_admin(text) from public;
 revoke all on function public.save_store_controls_as_admin(text, jsonb) from public;
+revoke all on function public.list_memos_as(text) from public;
+revoke all on function public.create_memo_as(text, text, text) from public;
+revoke all on function public.update_memo_as(text, uuid, text, text) from public;
+revoke all on function public.delete_memo_as(text, uuid) from public;
 
 grant execute on function public.register_account(text, text, text, text, text) to anon, authenticated;
 grant execute on function public.get_account_salt(text) to anon, authenticated;
@@ -1221,6 +1472,10 @@ grant execute on function public.reorder_boards_as_admin(text, text[]) to anon, 
 grant execute on function public.rename_board_as_admin(text, text, text) to anon, authenticated;
 grant execute on function public.get_store_controls_as_admin(text) to anon, authenticated;
 grant execute on function public.save_store_controls_as_admin(text, jsonb) to anon, authenticated;
+grant execute on function public.list_memos_as(text) to anon, authenticated;
+grant execute on function public.create_memo_as(text, text, text) to anon, authenticated;
+grant execute on function public.update_memo_as(text, uuid, text, text) to anon, authenticated;
+grant execute on function public.delete_memo_as(text, uuid) to anon, authenticated;
 
 -- ---------------------------------------------------------
 -- 6) 관리자 계정 시드 (dldydtjq159 / role=admin)

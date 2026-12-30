@@ -1,0 +1,2174 @@
+{
+ "updated_at": "2026-12-30 09:39",
+ "area": "용인시 처인구 역북동",
+ "center": {
+  "label": "김경영요리연구소 역북점(중부대로1281번길 10-1)",
+  "lat": 37.237611,
+  "lng": 127.187728
+ },
+ "radius_note": "중심점 기준 반경 약 2.5km 이내 매장 위주로 정리(찜닭은 후보가 적어 3.2km까지 포함)",
+ "note": "배민·쿠팡이츠는 타 매장 실제 24시간 주문 건수를 비공개하므로 공개 인기순/리뷰순/대표메뉴 기준 자료입니다. 순위는 네이버 플레이스에 공개된 방문자 리뷰수 내림차순이며, 메뉴·가격은 네이버 플레이스에 연동된 배민 실제 메뉴(없으면 네이버 등록 메뉴)입니다.",
+ "rank_basis": "네이버 플레이스 방문자 리뷰수(공개) → 배민 메뉴 연동 여부·거리 순으로 동률 정리",
+ "platform_field_note": "platform은 '해당 매장 데이터를 어디서 확인했는지' 표시입니다. '배민'=네이버 플레이스에 배민 메뉴·가격이 연동돼 배민 입점이 확인된 매장, '네이버 플레이스'=네이버 공개 정보만 확인된 매장(배민·쿠팡이츠 입점 여부는 앱에서만 확인 가능).",
+ "source_status": {
+  "naver_place": {
+   "status": "ok",
+   "detail": "매장별 방문자 리뷰수·별점·리뷰 키워드·주소·전화·배달/포장 여부 확인(공개 웹). 네이버는 리뷰가 적은 매장의 별점을 표시하지 않아 rating이 null인 곳이 많음"
+  },
+  "baemin_menu": {
+   "status": "ok(일부)",
+   "detail": "네이버 플레이스에 연동된 배민 메뉴·가격으로 확인. 경쟁 31곳 중 17곳은 배민 메뉴가 연동돼 있고, 나머지는 네이버 등록 메뉴(27곳 메뉴 확인) 또는 메뉴 미공개"
+  },
+  "baemin_web": {
+   "status": "blocked",
+   "detail": "배달의민족 고객 웹(baemin.com)은 앱 설치 유도 페이지만 제공, 가게 목록·순위·리뷰 조회 불가(앱 전용)"
+  },
+  "baemin_review_count": {
+   "status": "blocked",
+   "detail": "배민 리뷰수·별점은 사장님 계정에서만 보이며 고객 웹에 공개되지 않음"
+  },
+  "coupang_eats_web": {
+   "status": "blocked",
+   "detail": "쿠팡이츠 고객 웹(www.coupangeats.com)은 403/브랜드 소개 페이지만 열리고 가게 목록·메뉴·리뷰 조회 불가. 공유 링크(web.coupangeats.com/share?storeId=)는 앱 실행 페이지만 반환"
+  },
+  "coupang_eats_review_count": {
+   "status": "blocked",
+   "detail": "쿠팡이츠 리뷰수·별점 공개 경로 없음(배달지 기준 앱 전용)"
+  },
+  "live_order_count": {
+   "status": "not_public",
+   "detail": "24시간 실시간 주문 건수는 어느 플랫폼도 공개하지 않음 — 수집·추정하지 않았음"
+  }
+ },
+ "categories": {
+  "김치찜": [
+   {
+    "rank": 1,
+    "store_name": "돈다랑",
+    "platform": "배민",
+    "platform_note": "배민 메뉴가 네이버 플레이스에 연동돼 있음(배민 입점 확인)",
+    "sub_category": "한식·김치찌개/김치찜/제육 (식육 숯불구이 병행)",
+    "rating": 4.44,
+    "review_count": 56,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [
+     "맛 37",
+     "만족도 27",
+     "서비스 22",
+     "음식량 9"
+    ],
+    "popular_menus": [
+     {
+      "name": "김치찌개(조리)",
+      "price": 11000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "김치찜(조리)",
+      "price": 12000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "제육볶음",
+      "price": 14000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "계란말이",
+      "price": 7500,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "김치찌개(비조리)",
+      "price": 11000,
+      "representative": true,
+      "price_source": "배민"
+     }
+    ],
+    "menu_note": null,
+    "menu_price_range": {
+     "min": 2000,
+     "max": 14000,
+     "menu_count": 19
+    },
+    "baemin_menu_count": 19,
+    "address": "경기 용인시 처인구 성산로 10 102호 돈다랑",
+    "distance_m": 151,
+    "phone": "0507-1440-0997",
+    "delivery": true,
+    "packaging": true,
+    "source_url": "https://m.place.naver.com/place/1264074507/home",
+    "is_mine": false
+   },
+   {
+    "rank": 2,
+    "store_name": "팔팔김치찜 용인명지대점",
+    "platform": "배민",
+    "platform_note": "배민 메뉴가 네이버 플레이스에 연동돼 있음(배민 입점 확인)",
+    "sub_category": "김치찜 전문",
+    "rating": null,
+    "review_count": 16,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [
+     "맛 6",
+     "만족도 3",
+     "음식량 1"
+    ],
+    "popular_menus": [
+     {
+      "name": "1.5인분 팔팔 김치찜 단품",
+      "price": 12900,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "팔팔 돼지김치찜 [生 돼지 듬뿍](김치찜 단품)",
+      "price": 25900,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "팔팔 돼지김치찜 [生 돼지 듬뿍](김치찜 세트(밥2+후라이2+김1))",
+      "price": 29900,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "팔팔 우삼겹 김치찜 [우삼겹 듬뿍](김치찜 단품)",
+      "price": 25900,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "팔팔 우삼겹 김치찜 [우삼겹 듬뿍](김치찜 세트(밥2+후라이2+김1))",
+      "price": 29900,
+      "representative": true,
+      "price_source": "배민"
+     }
+    ],
+    "menu_note": null,
+    "menu_price_range": {
+     "min": 500,
+     "max": 29900,
+     "menu_count": 38
+    },
+    "baemin_menu_count": 38,
+    "address": "경기 용인시 처인구 명지로 24 1층",
+    "distance_m": 405,
+    "phone": null,
+    "delivery": true,
+    "packaging": true,
+    "source_url": "https://m.place.naver.com/place/1327387609/home",
+    "is_mine": false
+   },
+   {
+    "rank": 3,
+    "store_name": "서대문김치찜&김치찌개 용인처인점",
+    "platform": "네이버 플레이스",
+    "platform_note": "배민 메뉴 미연동 — 배민 입점 여부는 앱에서만 확인 가능",
+    "sub_category": "김치찜·김치찌개 전문",
+    "rating": null,
+    "review_count": 9,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [
+     "맛 4",
+     "만족도 4",
+     "음식량 1",
+     "메뉴 1"
+    ],
+    "popular_menus": [
+     {
+      "name": "골라골라 반반 왕창 김치찜 2~4인",
+      "price": 33500,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "生삼겹 왕창 김치찜 2~3/ 3~4인",
+      "price": 33500,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "왕창 김치찌개 2~5인 - 사리선택",
+      "price": 33500,
+      "representative": false,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "꽁치 왕창 김치찜 2~5인",
+      "price": 34500,
+      "representative": false,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "우삼겹 왕창 김치찜 2~4인",
+      "price": 33500,
+      "representative": false,
+      "price_source": "네이버 플레이스"
+     }
+    ],
+    "menu_note": null,
+    "menu_price_range": {
+     "min": 13500,
+     "max": 34500,
+     "menu_count": 8
+    },
+    "baemin_menu_count": 0,
+    "address": "경기 용인시 처인구 명지로60번길 15-23 1층 101호",
+    "distance_m": 831,
+    "phone": null,
+    "delivery": true,
+    "packaging": true,
+    "source_url": "https://m.place.naver.com/place/1180812992/home",
+    "is_mine": false
+   },
+   {
+    "rank": 4,
+    "store_name": "찐대박김치찜",
+    "platform": "배민",
+    "platform_note": "배민 메뉴가 네이버 플레이스에 연동돼 있음(배민 입점 확인)",
+    "sub_category": "김치찜 전문",
+    "rating": null,
+    "review_count": 4,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [],
+    "popular_menus": [
+     {
+      "name": "1인삼겹김치찜[백반세트](밥1+후라이1+햄1)",
+      "price": 16000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "찐~삼겹김치찜(2인분)",
+      "price": 27000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "찐~삼겹김치찜(3인분)",
+      "price": 40000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "찐~삼겹김치찜(4인분)",
+      "price": 53000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "찐~등갈비김치찜([2인분])",
+      "price": 30000,
+      "representative": true,
+      "price_source": "배민"
+     }
+    ],
+    "menu_note": null,
+    "menu_price_range": {
+     "min": 1000,
+     "max": 59000,
+     "menu_count": 38
+    },
+    "baemin_menu_count": 38,
+    "address": "경기 용인시 처인구 금령로34번길 5 1층(김량장동)",
+    "distance_m": 1149,
+    "phone": "0507-1459-0437",
+    "delivery": true,
+    "packaging": true,
+    "source_url": "https://m.place.naver.com/place/1683260049/home",
+    "is_mine": false
+   },
+   {
+    "rank": 5,
+    "store_name": "이모네 묵은지김치찜",
+    "platform": "네이버 플레이스",
+    "platform_note": "배민 메뉴 미연동 — 배민 입점 여부는 앱에서만 확인 가능",
+    "sub_category": "묵은지 김치찜",
+    "rating": null,
+    "review_count": 2,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [],
+    "popular_menus": [],
+    "menu_note": "네이버·배민 메뉴 미공개(배달앱 앱 화면에서만 확인 가능)",
+    "menu_price_range": null,
+    "baemin_menu_count": 0,
+    "address": "경기 용인시 처인구 학산로 3-12",
+    "distance_m": 1015,
+    "phone": "031-337-0466",
+    "delivery": false,
+    "packaging": false,
+    "source_url": "https://m.place.naver.com/place/1708905002/home",
+    "is_mine": false
+   },
+   {
+    "rank": 6,
+    "store_name": "은행골 김치찜",
+    "platform": "네이버 플레이스",
+    "platform_note": "배민 메뉴 미연동 — 배민 입점 여부는 앱에서만 확인 가능",
+    "sub_category": "김치찜",
+    "rating": 5.0,
+    "review_count": 2,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [
+     "맛 1"
+    ],
+    "popular_menus": [],
+    "menu_note": "네이버·배민 메뉴 미공개(배달앱 앱 화면에서만 확인 가능)",
+    "menu_price_range": null,
+    "baemin_menu_count": 0,
+    "address": "경기 용인시 처인구 백옥대로 1123",
+    "distance_m": 1846,
+    "phone": "031-339-8295",
+    "delivery": false,
+    "packaging": false,
+    "source_url": "https://m.place.naver.com/place/1207792077/home",
+    "is_mine": false
+   },
+   {
+    "rank": 7,
+    "store_name": "야야할매 김치찜 용인역북점",
+    "platform": "네이버 플레이스",
+    "platform_note": "배민 메뉴 미연동 — 배민 입점 여부는 앱에서만 확인 가능",
+    "sub_category": "김치찜 전문(1인 세트 구성)",
+    "rating": null,
+    "review_count": 0,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [],
+    "popular_menus": [
+     {
+      "name": "야야할매 김치찜 [1인 세트]",
+      "price": 13900,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "저당 다이어트 김치찜 [단품]",
+      "price": 22900,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "저당 다이어트 김치찜 [1인 세트]",
+      "price": 13900,
+      "representative": false,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "스팸 김치찜 [1인 세트]",
+      "price": 13900,
+      "representative": false,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "스팸 김치찜 [단품]",
+      "price": 22900,
+      "representative": false,
+      "price_source": "네이버 플레이스"
+     }
+    ],
+    "menu_note": null,
+    "menu_price_range": {
+     "min": 500,
+     "max": 26900,
+     "menu_count": 17
+    },
+    "baemin_menu_count": 0,
+    "address": "경기 용인시 처인구 명지로 24 B111호",
+    "distance_m": 405,
+    "phone": "0507-1311-8533",
+    "delivery": true,
+    "packaging": true,
+    "source_url": "https://m.place.naver.com/place/2068347034/home",
+    "is_mine": false
+   },
+   {
+    "rank": 8,
+    "store_name": "알찬제육과백대감김치찜 명지대점",
+    "platform": "네이버 플레이스",
+    "platform_note": "배민 메뉴 미연동 — 배민 입점 여부는 앱에서만 확인 가능",
+    "sub_category": "제육+김치찜",
+    "rating": null,
+    "review_count": 0,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [],
+    "popular_menus": [
+     {
+      "name": "알찬 직화제육",
+      "price": 14000,
+      "representative": false,
+      "price_source": "네이버 플레이스"
+     }
+    ],
+    "menu_note": null,
+    "menu_price_range": {
+     "min": 14000,
+     "max": 14000,
+     "menu_count": 1
+    },
+    "baemin_menu_count": 0,
+    "address": "경기 용인시 처인구 명지로 24 B1층 B111호",
+    "distance_m": 405,
+    "phone": null,
+    "delivery": true,
+    "packaging": true,
+    "source_url": "https://m.place.naver.com/place/1901216302/home",
+    "is_mine": false
+   },
+   {
+    "rank": null,
+    "store_name": "김경영요리연구소 역북점",
+    "platform": "배민·쿠팡이츠·땡겨요",
+    "platform_note": "우리 매장 — 네이버 플레이스에는 단체 주문 메뉴 5개만 등록돼 있고 방문자 리뷰 0건",
+    "sub_category": "내 매장(한식·김치찜·치킨·찜닭 취급)",
+    "rating": null,
+    "review_count": 0,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [],
+    "popular_menus": [
+     {
+      "name": "(단체할인)왕갈비양념치킨+음료500",
+      "price": 18000,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "(단체주문)양념치킨 1마리+콜라500",
+      "price": 18000,
+      "representative": false,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "(단체할인)삼겹 김치찜",
+      "price": 13000,
+      "representative": false,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "(단체할인)목살김치찜",
+      "price": 13000,
+      "representative": false,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "(단체할인)마늘간장치킨+음료500",
+      "price": 18000,
+      "representative": false,
+      "price_source": "네이버 플레이스"
+     }
+    ],
+    "menu_price_range": {
+     "min": 13000,
+     "max": 18000,
+     "menu_count": 5
+    },
+    "baemin_menu_count": 0,
+    "address": "경기 용인시 처인구 중부대로1281번길 10-1 1층 상가",
+    "distance_m": 0,
+    "phone": "0507-1334-8724",
+    "delivery": true,
+    "packaging": true,
+    "source_url": "https://m.place.naver.com/place/3033944940/home",
+    "is_mine": true
+   }
+  ],
+  "찜닭": [
+   {
+    "rank": 1,
+    "store_name": "두찜 용인명지대점",
+    "platform": "배민",
+    "platform_note": "배민 메뉴가 네이버 플레이스에 연동돼 있음(배민 입점 확인)",
+    "sub_category": "찜닭 프랜차이즈",
+    "rating": null,
+    "review_count": 312,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [
+     "맛 53",
+     "만족도 27",
+     "음식량 7",
+     "서비스 5"
+    ],
+    "popular_menus": [
+     {
+      "name": "두찜 실비한우곱찜닭",
+      "price": 34800,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "두찜 까만찜닭",
+      "price": 27800,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "불닭로제찜닭",
+      "price": 26800,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "[원조K로제] 두찜 로제찜닭",
+      "price": 30800,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "마라로제찜닭",
+      "price": 26800,
+      "representative": true,
+      "price_source": "배민"
+     }
+    ],
+    "menu_note": null,
+    "menu_price_range": {
+     "min": 1000,
+     "max": 34800,
+     "menu_count": 52
+    },
+    "baemin_menu_count": 52,
+    "address": "경기 용인시 처인구 명지로60번길 37-12 1층",
+    "distance_m": 987,
+    "phone": "0507-1365-3001",
+    "delivery": true,
+    "packaging": true,
+    "source_url": "https://m.place.naver.com/place/1392247436/home",
+    "is_mine": false
+   },
+   {
+    "rank": 2,
+    "store_name": "일미리금계찜닭 용인 유림점",
+    "platform": "배민",
+    "platform_note": "배민 메뉴가 네이버 플레이스에 연동돼 있음(배민 입점 확인)",
+    "sub_category": "찜닭 프랜차이즈(유림점, 3.1km)",
+    "rating": null,
+    "review_count": 74,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [
+     "맛 15",
+     "만족도 5",
+     "음식량 2",
+     "메뉴 2"
+    ],
+    "popular_menus": [
+     {
+      "name": "(NEW/순살) 마라찜닭(순살(소))",
+      "price": 28000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "구름치즈찜닭(순살)(순살(소))",
+      "price": 28000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "구름치즈찜닭(순살)(순살(중))",
+      "price": 36000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "구름치즈찜닭(순살)(순살(대))",
+      "price": 44000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "순살 금계찜닭(순살(소))",
+      "price": 25000,
+      "representative": true,
+      "price_source": "배민"
+     }
+    ],
+    "menu_note": null,
+    "menu_price_range": {
+     "min": 1000,
+     "max": 52000,
+     "menu_count": 93
+    },
+    "baemin_menu_count": 93,
+    "address": "경기 용인시 처인구 백옥대로 1374 1층 112호",
+    "distance_m": 3150,
+    "phone": "031-336-9982",
+    "delivery": true,
+    "packaging": true,
+    "source_url": "https://m.place.naver.com/place/1474745284/home",
+    "is_mine": false
+   },
+   {
+    "rank": 3,
+    "store_name": "베스트생갈비찜&찜닭 처인점",
+    "platform": "배민",
+    "platform_note": "배민 메뉴가 네이버 플레이스에 연동돼 있음(배민 입점 확인)",
+    "sub_category": "갈비찜+찜닭",
+    "rating": null,
+    "review_count": 36,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [
+     "맛 6",
+     "만족도 4",
+     "음식량 3"
+    ],
+    "popular_menus": [
+     {
+      "name": "[근거리.무료배달]돼지 생갈비찜 (한돈)(1인분 (밥+김))",
+      "price": 21800,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "[근거리.무료배달]돼지 생갈비찜 (한돈)(소 (2~3인분))",
+      "price": 31000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "[근거리.무료배달]돼지 생갈비찜 (한돈)(중 (3~4인분))",
+      "price": 41000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "[근거리.무료배달]돼지 생갈비찜 (한돈)(대 (4~5인분))",
+      "price": 48000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "[근거리 무료배달]부들부들 소갈비찜(1인분 (밥+김))",
+      "price": 29800,
+      "representative": true,
+      "price_source": "배민"
+     }
+    ],
+    "menu_note": null,
+    "menu_price_range": {
+     "min": 1000,
+     "max": 69000,
+     "menu_count": 62
+    },
+    "baemin_menu_count": 62,
+    "address": "경기 용인시 처인구 학산로 87",
+    "distance_m": 1822,
+    "phone": "031-321-1888",
+    "delivery": false,
+    "packaging": false,
+    "source_url": "https://m.place.naver.com/place/1285832222/home",
+    "is_mine": false
+   },
+   {
+    "rank": 4,
+    "store_name": "동궁찜닭 용인명지대점",
+    "platform": "네이버 플레이스",
+    "platform_note": "배민 메뉴 미연동 — 배민 입점 여부는 앱에서만 확인 가능",
+    "sub_category": "찜닭 프랜차이즈",
+    "rating": null,
+    "review_count": 8,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [
+     "맛 7",
+     "만족도 6",
+     "음식량 5",
+     "서비스 3"
+    ],
+    "popular_menus": [
+     {
+      "name": "황금찜닭 반마리",
+      "price": 23000,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "안동찜닭 반마리",
+      "price": 23000,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "묵은지찜닭 반마리",
+      "price": 27000,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "고추장찜닭 반마리",
+      "price": 23000,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "닭도리탕 반마리",
+      "price": 23000,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     }
+    ],
+    "menu_note": null,
+    "menu_price_range": {
+     "min": 500,
+     "max": 47000,
+     "menu_count": 55
+    },
+    "baemin_menu_count": 0,
+    "address": "경기 용인시 처인구 중부대로1353번길 10-16 1층",
+    "distance_m": 864,
+    "phone": "0507-1428-3560",
+    "delivery": false,
+    "packaging": false,
+    "source_url": "https://m.place.naver.com/place/2085426178/home",
+    "is_mine": false
+   },
+   {
+    "rank": 5,
+    "store_name": "찜닭애빠지다",
+    "platform": "네이버 플레이스",
+    "platform_note": "배민 메뉴 미연동 — 배민 입점 여부는 앱에서만 확인 가능",
+    "sub_category": "찜닭(2.4km)",
+    "rating": null,
+    "review_count": 2,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [],
+    "popular_menus": [],
+    "menu_note": "네이버·배민 메뉴 미공개(배달앱 앱 화면에서만 확인 가능)",
+    "menu_price_range": null,
+    "baemin_menu_count": 0,
+    "address": "경기 용인시 처인구 마평동 955",
+    "distance_m": 2359,
+    "phone": "031-323-2612",
+    "delivery": false,
+    "packaging": false,
+    "source_url": "https://m.place.naver.com/place/1590246574/home",
+    "is_mine": false
+   },
+   {
+    "rank": 6,
+    "store_name": "행복한찜닭 용인처인구점",
+    "platform": "배민",
+    "platform_note": "배민 메뉴가 네이버 플레이스에 연동돼 있음(배민 입점 확인)",
+    "sub_category": "찜닭 프랜차이즈",
+    "rating": null,
+    "review_count": 0,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [],
+    "popular_menus": [
+     {
+      "name": "[판매1위]행복간장찜닭(소(600g))",
+      "price": 28900,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "[판매1위]행복간장찜닭(중(800g))",
+      "price": 34900,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "[판매1위]행복간장찜닭(대(1kg))",
+      "price": 40900,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "[인기메뉴]묵은지찜닭(소(600g))",
+      "price": 31900,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "[인기메뉴]묵은지찜닭(중(800g))",
+      "price": 37900,
+      "representative": true,
+      "price_source": "배민"
+     }
+    ],
+    "menu_note": null,
+    "menu_price_range": {
+     "min": 700,
+     "max": 55000,
+     "menu_count": 38
+    },
+    "baemin_menu_count": 38,
+    "address": "경기 용인시 처인구 중부대로 1355-1 1층",
+    "distance_m": 752,
+    "phone": "0507-1364-4195",
+    "delivery": true,
+    "packaging": true,
+    "source_url": "https://m.place.naver.com/place/1311738536/home",
+    "is_mine": false
+   },
+   {
+    "rank": 7,
+    "store_name": "홍여사네1인찜닭 김량장동점",
+    "platform": "네이버 플레이스",
+    "platform_note": "배민 메뉴 미연동 — 배민 입점 여부는 앱에서만 확인 가능",
+    "sub_category": "1인 찜닭",
+    "rating": null,
+    "review_count": 0,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [],
+    "popular_menus": [],
+    "menu_note": "네이버·배민 메뉴 미공개(배달앱 앱 화면에서만 확인 가능)",
+    "menu_price_range": null,
+    "baemin_menu_count": 0,
+    "address": "경기 용인시 처인구 중부대로1388번길 9",
+    "distance_m": 1103,
+    "phone": "031-335-9334",
+    "delivery": false,
+    "packaging": false,
+    "source_url": "https://m.place.naver.com/place/1870545938/home",
+    "is_mine": false
+   }
+  ],
+  "분식": [
+   {
+    "rank": 1,
+    "store_name": "청년다방 용인역북점",
+    "platform": "네이버 플레이스",
+    "platform_note": "배민 메뉴 미연동 — 배민 입점 여부는 앱에서만 확인 가능",
+    "sub_category": "떡볶이 프랜차이즈",
+    "rating": null,
+    "review_count": 923,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [
+     "맛 289",
+     "만족도 140",
+     "서비스 48",
+     "음식량 29"
+    ],
+    "popular_menus": [
+     {
+      "name": "크림카레떡볶이",
+      "price": 19000,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "말차크림차돌떡볶이",
+      "price": 21000,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "크림차돌떡볶이",
+      "price": 19000,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "불향차돌떡볶이",
+      "price": 19000,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "통큰오짱떡볶이",
+      "price": 19000,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     }
+    ],
+    "menu_note": null,
+    "menu_price_range": {
+     "min": 4500,
+     "max": 25500,
+     "menu_count": 16
+    },
+    "baemin_menu_count": 0,
+    "address": "경기 용인시 처인구 명지로60번길 8-4",
+    "distance_m": 733,
+    "phone": "031-322-1718",
+    "delivery": true,
+    "packaging": true,
+    "source_url": "https://m.place.naver.com/place/1566165284/home",
+    "is_mine": false
+   },
+   {
+    "rank": 2,
+    "store_name": "동대문엽기떡볶이 용인역북점",
+    "platform": "배민",
+    "platform_note": "배민 메뉴가 네이버 플레이스에 연동돼 있음(배민 입점 확인)",
+    "sub_category": "떡볶이 프랜차이즈",
+    "rating": null,
+    "review_count": 749,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [
+     "맛 118",
+     "만족도 59",
+     "서비스 12",
+     "음식량 11"
+    ],
+    "popular_menus": [
+     {
+      "name": "마라떡볶이",
+      "price": 16000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "엽기메뉴",
+      "price": 14000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "로제메뉴",
+      "price": 16000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "마라로제떡볶이",
+      "price": 18000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "실속세트",
+      "price": 17500,
+      "representative": true,
+      "price_source": "배민"
+     }
+    ],
+    "menu_note": null,
+    "menu_price_range": {
+     "min": 300,
+     "max": 25000,
+     "menu_count": 35
+    },
+    "baemin_menu_count": 35,
+    "address": "경기 용인시 처인구 중부대로 1309 낙원빌딩 1층",
+    "distance_m": 305,
+    "phone": "031-335-8591",
+    "delivery": false,
+    "packaging": false,
+    "source_url": "https://m.place.naver.com/place/1897771267/home",
+    "is_mine": false
+   },
+   {
+    "rank": 3,
+    "store_name": "토마스떡볶이 용인역북점",
+    "platform": "배민",
+    "platform_note": "배민 메뉴가 네이버 플레이스에 연동돼 있음(배민 입점 확인)",
+    "sub_category": "종합분식",
+    "rating": null,
+    "review_count": 570,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [
+     "맛 471",
+     "만족도 291",
+     "서비스 204",
+     "음식량 55"
+    ],
+    "popular_menus": [
+     {
+      "name": "프리미엄 /로제 감바스 떡볶이",
+      "price": 16000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "토마스 떡볶이",
+      "price": 5000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "치즈 떡볶이",
+      "price": 7000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "프리미엄 /크림 감바스 떡볶이",
+      "price": 16000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "대표메뉴",
+      "price": null,
+      "representative": false,
+      "price_source": "배민"
+     }
+    ],
+    "menu_note": null,
+    "menu_price_range": {
+     "min": 500,
+     "max": 22000,
+     "menu_count": 76
+    },
+    "baemin_menu_count": 76,
+    "address": "경기 용인시 처인구 명지로60번길 8-14 1층 109호 토마스떡볶이 용인역북점",
+    "distance_m": 601,
+    "phone": "031-338-8151",
+    "delivery": true,
+    "packaging": true,
+    "source_url": "https://m.place.naver.com/place/1841988406/home",
+    "is_mine": false
+   },
+   {
+    "rank": 4,
+    "store_name": "또오래분식",
+    "platform": "배민",
+    "platform_note": "배민 메뉴가 네이버 플레이스에 연동돼 있음(배민 입점 확인)",
+    "sub_category": "종합분식(김밥·떡볶이·튀김)",
+    "rating": null,
+    "review_count": 441,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [
+     "맛 127",
+     "만족도 53",
+     "서비스 38",
+     "음식량 9"
+    ],
+    "popular_menus": [
+     {
+      "name": "또오래 김밥",
+      "price": 4200,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "떡볶이",
+      "price": 6500,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "수제튀김(수제튀김(6개))",
+      "price": 6000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "순대(순대만)",
+      "price": 7000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "순대(순대+내장)",
+      "price": 7000,
+      "representative": true,
+      "price_source": "배민"
+     }
+    ],
+    "menu_note": null,
+    "menu_price_range": {
+     "min": 1000,
+     "max": 24300,
+     "menu_count": 98
+    },
+    "baemin_menu_count": 98,
+    "address": "경기 용인시 처인구 명지로16번길 9-11",
+    "distance_m": 500,
+    "phone": "031-335-3020",
+    "delivery": false,
+    "packaging": false,
+    "source_url": "https://m.place.naver.com/place/1509583130/home",
+    "is_mine": false
+   },
+   {
+    "rank": 5,
+    "store_name": "떡볶이창고 역북점",
+    "platform": "배민",
+    "platform_note": "배민 메뉴가 네이버 플레이스에 연동돼 있음(배민 입점 확인)",
+    "sub_category": "분식(떡볶이·튀김)",
+    "rating": 4.54,
+    "review_count": 420,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [
+     "맛 93",
+     "만족도 44",
+     "서비스 10",
+     "음식량 7"
+    ],
+    "popular_menus": [
+     {
+      "name": "떡볶이",
+      "price": 6000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "치즈떡볶이",
+      "price": 7500,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "수제튀김 (오징어,새우,고구마,야채,만두,김말이)택5",
+      "price": 6500,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "순대(내장O)",
+      "price": 6500,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "엄마김밥",
+      "price": 5000,
+      "representative": true,
+      "price_source": "배민"
+     }
+    ],
+    "menu_note": null,
+    "menu_price_range": {
+     "min": 500,
+     "max": 25500,
+     "menu_count": 31
+    },
+    "baemin_menu_count": 31,
+    "address": "경기 용인시 처인구 명지로16번길 25 우미린센트럴파크 상가2동106호 떡볶이창고",
+    "distance_m": 535,
+    "phone": "0507-1349-4811",
+    "delivery": false,
+    "packaging": true,
+    "source_url": "https://m.place.naver.com/place/1725648950/home",
+    "is_mine": false
+   },
+   {
+    "rank": 6,
+    "store_name": "죠스떡볶이 용인역북점",
+    "platform": "배민",
+    "platform_note": "배민 메뉴가 네이버 플레이스에 연동돼 있음(배민 입점 확인)",
+    "sub_category": "떡볶이 프랜차이즈",
+    "rating": 4.52,
+    "review_count": 417,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [
+     "맛 68",
+     "만족도 47",
+     "서비스 16",
+     "음식량 6"
+    ],
+    "popular_menus": [
+     {
+      "name": "트윈세트",
+      "price": 25400,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "패밀리세트",
+      "price": 34500,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "치즈세트",
+      "price": 27000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "국물떡볶이세트(순한맛)밀떡",
+      "price": 26000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "대표메뉴",
+      "price": null,
+      "representative": false,
+      "price_source": "배민"
+     }
+    ],
+    "menu_note": null,
+    "menu_price_range": {
+     "min": 1200,
+     "max": 43700,
+     "menu_count": 57
+    },
+    "baemin_menu_count": 57,
+    "address": "경기 용인시 처인구 명지로60번길 8-14 104호",
+    "distance_m": 590,
+    "phone": "031-328-5121",
+    "delivery": false,
+    "packaging": false,
+    "source_url": "https://m.place.naver.com/place/1031846671/home",
+    "is_mine": false
+   },
+   {
+    "rank": 7,
+    "store_name": "김부자가좋아하는김밥",
+    "platform": "배민",
+    "platform_note": "배민 메뉴가 네이버 플레이스에 연동돼 있음(배민 입점 확인)",
+    "sub_category": "김밥 전문",
+    "rating": null,
+    "review_count": 343,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [
+     "맛 265",
+     "만족도 165",
+     "서비스 51",
+     "음식량 16"
+    ],
+    "popular_menus": [
+     {
+      "name": "참치가득김밥",
+      "price": 5800,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "불진미김밥",
+      "price": 6800,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "기본키토김밥",
+      "price": 7000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "꼬마김밥(5P)",
+      "price": 6000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "떡볶이",
+      "price": 6000,
+      "representative": true,
+      "price_source": "배민"
+     }
+    ],
+    "menu_note": null,
+    "menu_price_range": {
+     "min": 600,
+     "max": 8300,
+     "menu_count": 47
+    },
+    "baemin_menu_count": 47,
+    "address": "경기 용인시 처인구 명지로40번길 10 SK프라자 110호",
+    "distance_m": 526,
+    "phone": null,
+    "delivery": true,
+    "packaging": true,
+    "source_url": "https://m.place.naver.com/place/1830765545/home",
+    "is_mine": false
+   },
+   {
+    "rank": 8,
+    "store_name": "김가네 용인역북점",
+    "platform": "배민",
+    "platform_note": "배민 메뉴가 네이버 플레이스에 연동돼 있음(배민 입점 확인)",
+    "sub_category": "분식 프랜차이즈",
+    "rating": null,
+    "review_count": 321,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [
+     "맛 81",
+     "만족도 34",
+     "서비스 12",
+     "음식량 4"
+    ],
+    "popular_menus": [
+     {
+      "name": "치킨마요덮밥",
+      "price": 8500,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "철판치즈불닭쫄면",
+      "price": 11000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "스팸김치볶음밥",
+      "price": 9500,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "쫄면",
+      "price": 9000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "김가네김밥",
+      "price": 4500,
+      "representative": true,
+      "price_source": "배민"
+     }
+    ],
+    "menu_note": null,
+    "menu_price_range": {
+     "min": 500,
+     "max": 12000,
+     "menu_count": 77
+    },
+    "baemin_menu_count": 77,
+    "address": "경기 용인시 처인구 명지로 41 B109호 (H탑 용인빌딩 V)",
+    "distance_m": 595,
+    "phone": "031-336-7287",
+    "delivery": true,
+    "packaging": true,
+    "source_url": "https://m.place.naver.com/place/1688855084/home",
+    "is_mine": false
+   }
+  ],
+  "치킨": [
+   {
+    "rank": 1,
+    "store_name": "BHC치킨 역북점",
+    "platform": "네이버 플레이스",
+    "platform_note": "배민 메뉴 미연동 — 배민 입점 여부는 앱에서만 확인 가능",
+    "sub_category": "치킨 프랜차이즈",
+    "rating": null,
+    "review_count": 849,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [
+     "맛 148",
+     "만족도 81",
+     "서비스 16",
+     "배달 9"
+    ],
+    "popular_menus": [
+     {
+      "name": "알싹킹",
+      "price": 22900,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "알싹킹 콤보/윙/스틱",
+      "price": 25900,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "NEW양념킹",
+      "price": 21900,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "NEW양념킹 콤보/윙/스틱/순살",
+      "price": 24900,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "콰삭킹/콰삭양념킹 반반치킨",
+      "price": 23500,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     }
+    ],
+    "menu_note": null,
+    "menu_price_range": {
+     "min": 5500,
+     "max": 25900,
+     "menu_count": 20
+    },
+    "baemin_menu_count": 0,
+    "address": "경기 용인시 처인구 중부대로1281번길 10-29 101호, 102호",
+    "distance_m": 141,
+    "phone": "031-339-8892",
+    "delivery": true,
+    "packaging": true,
+    "source_url": "https://m.place.naver.com/place/37427258/home",
+    "is_mine": false
+   },
+   {
+    "rank": 2,
+    "store_name": "후라이드참잘하는집 용인역북점",
+    "platform": "배민",
+    "platform_note": "배민 메뉴가 네이버 플레이스에 연동돼 있음(배민 입점 확인)",
+    "sub_category": "치킨 프랜차이즈",
+    "rating": null,
+    "review_count": 776,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [
+     "맛 165",
+     "만족도 103",
+     "가격 29",
+     "서비스 17"
+    ],
+    "popular_menus": [
+     {
+      "name": "[NEW]허갈피치킨",
+      "price": 21000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "후라이드치킨",
+      "price": 18000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "양념치킨",
+      "price": 19000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "반반반.치킨(뼈)",
+      "price": 27500,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "뼈 두마리",
+      "price": 32000,
+      "representative": true,
+      "price_source": "배민"
+     }
+    ],
+    "menu_note": null,
+    "menu_price_range": {
+     "min": 500,
+     "max": 32000,
+     "menu_count": 63
+    },
+    "baemin_menu_count": 63,
+    "address": "경기 용인시 처인구 명지로16번길 26",
+    "distance_m": 289,
+    "phone": "031-333-2020",
+    "delivery": true,
+    "packaging": true,
+    "source_url": "https://m.place.naver.com/place/1288966064/home",
+    "is_mine": false
+   },
+   {
+    "rank": 3,
+    "store_name": "명지치킨",
+    "platform": "네이버 플레이스",
+    "platform_note": "배민 메뉴 미연동 — 배민 입점 여부는 앱에서만 확인 가능",
+    "sub_category": "동네 치킨집",
+    "rating": null,
+    "review_count": 576,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [
+     "맛 225",
+     "만족도 104",
+     "서비스 29",
+     "음식량 13"
+    ],
+    "popular_menus": [
+     {
+      "name": "후라이드치킨",
+      "price": 19000,
+      "representative": false,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "양념치킨",
+      "price": 20000,
+      "representative": false,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "간장치킨",
+      "price": 20000,
+      "representative": false,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "반반치킨",
+      "price": 20000,
+      "representative": false,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "마늘치킨",
+      "price": 21000,
+      "representative": false,
+      "price_source": "네이버 플레이스"
+     }
+    ],
+    "menu_note": null,
+    "menu_price_range": {
+     "min": 19000,
+     "max": 21000,
+     "menu_count": 5
+    },
+    "baemin_menu_count": 0,
+    "address": "경기 용인시 처인구 명지로 5 역북마을신성아파트 상가동",
+    "distance_m": 257,
+    "phone": "031-336-9333",
+    "delivery": false,
+    "packaging": false,
+    "source_url": "https://m.place.naver.com/place/1423845686/home",
+    "is_mine": false
+   },
+   {
+    "rank": 4,
+    "store_name": "60계 치킨 용인역북점",
+    "platform": "배민",
+    "platform_note": "배민 메뉴가 네이버 플레이스에 연동돼 있음(배민 입점 확인)",
+    "sub_category": "치킨 프랜차이즈",
+    "rating": null,
+    "review_count": 544,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [
+     "맛 123",
+     "만족도 53",
+     "서비스 19",
+     "가격 7"
+    ],
+    "popular_menus": [
+     {
+      "name": "호랑이치킨(뼈)",
+      "price": 24900,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "고추치킨",
+      "price": 24900,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "간지치킨",
+      "price": 24900,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "후라이드치킨",
+      "price": 22900,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "양념치킨",
+      "price": 23900,
+      "representative": true,
+      "price_source": "배민"
+     }
+    ],
+    "menu_note": null,
+    "menu_price_range": {
+     "min": 100,
+     "max": 30900,
+     "menu_count": 112
+    },
+    "baemin_menu_count": 112,
+    "address": "경기 용인시 처인구 명지로40번길 13 102호",
+    "distance_m": 581,
+    "phone": "031-322-1160",
+    "delivery": true,
+    "packaging": true,
+    "source_url": "https://m.place.naver.com/place/1680940936/home",
+    "is_mine": false
+   },
+   {
+    "rank": 5,
+    "store_name": "노랑통닭 역북점",
+    "platform": "네이버 플레이스",
+    "platform_note": "배민 메뉴 미연동 — 배민 입점 여부는 앱에서만 확인 가능",
+    "sub_category": "치킨 프랜차이즈",
+    "rating": null,
+    "review_count": 506,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [
+     "맛 208",
+     "만족도 80",
+     "서비스 35",
+     "음식량 13"
+    ],
+    "popular_menus": [
+     {
+      "name": "대파 간장 치킨(뼈/순살)",
+      "price": 24000,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "대파 간장 치킨 반반(뼈/순살)",
+      "price": 24000,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "우도 땅콩 치킨(뼈/순살)",
+      "price": 24000,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "우도 땅콩 반반 치킨(뼈/순살)",
+      "price": 24000,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "갈릭 인 더 딥(뼈/순살)",
+      "price": 25000,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     }
+    ],
+    "menu_note": null,
+    "menu_price_range": {
+     "min": 2500,
+     "max": 28000,
+     "menu_count": 74
+    },
+    "baemin_menu_count": 0,
+    "address": "경기 용인시 처인구 명지로40번길 16 1층 102호",
+    "distance_m": 525,
+    "phone": "031-322-0040",
+    "delivery": false,
+    "packaging": true,
+    "source_url": "https://m.place.naver.com/place/1741180424/home",
+    "is_mine": false
+   },
+   {
+    "rank": 6,
+    "store_name": "BBQ용인역북점",
+    "platform": "네이버 플레이스",
+    "platform_note": "배민 메뉴 미연동 — 배민 입점 여부는 앱에서만 확인 가능",
+    "sub_category": "치킨 프랜차이즈",
+    "rating": null,
+    "review_count": 323,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [
+     "맛 87",
+     "만족도 72",
+     "배달 25",
+     "서비스 9"
+    ],
+    "popular_menus": [
+     {
+      "name": "[NEW]쏘이뿜",
+      "price": 21900,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "필크런치",
+      "price": 27000,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "뿜치킹",
+      "price": 25000,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "황금올리브치킨™",
+      "price": 23000,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "황올 반+BBQ양념 반",
+      "price": 24000,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     }
+    ],
+    "menu_note": null,
+    "menu_price_range": {
+     "min": 500,
+     "max": 52000,
+     "menu_count": 73
+    },
+    "baemin_menu_count": 0,
+    "address": "경기 용인시 처인구 중부대로1299번길 14",
+    "distance_m": 179,
+    "phone": "031-321-6121",
+    "delivery": true,
+    "packaging": true,
+    "source_url": "https://m.place.naver.com/place/11799346/home",
+    "is_mine": false
+   },
+   {
+    "rank": 7,
+    "store_name": "가마치통닭 역북점",
+    "platform": "배민",
+    "platform_note": "배민 메뉴가 네이버 플레이스에 연동돼 있음(배민 입점 확인)",
+    "sub_category": "통닭 전문",
+    "rating": null,
+    "review_count": 322,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [
+     "맛 79",
+     "만족도 36",
+     "서비스 16",
+     "가격 5"
+    ],
+    "popular_menus": [
+     {
+      "name": "한마리통닭",
+      "price": 11000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "두마리통닭",
+      "price": 22000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "똥집튀김",
+      "price": 11000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "빠사삭깐풍치킨",
+      "price": 21000,
+      "representative": true,
+      "price_source": "배민"
+     },
+     {
+      "name": "대표메뉴",
+      "price": null,
+      "representative": false,
+      "price_source": "배민"
+     }
+    ],
+    "menu_note": null,
+    "menu_price_range": {
+     "min": 500,
+     "max": 32000,
+     "menu_count": 91
+    },
+    "baemin_menu_count": 91,
+    "address": "경기 용인시 처인구 낙은로 38 SK빌딩 1층",
+    "distance_m": 1008,
+    "phone": "031-332-9911",
+    "delivery": true,
+    "packaging": true,
+    "source_url": "https://m.place.naver.com/place/1859320994/home",
+    "is_mine": false
+   },
+   {
+    "rank": 8,
+    "store_name": "이통닭 장작구이",
+    "platform": "네이버 플레이스",
+    "platform_note": "배민 메뉴 미연동 — 배민 입점 여부는 앱에서만 확인 가능",
+    "sub_category": "장작구이 통닭",
+    "rating": null,
+    "review_count": 249,
+    "review_count_source": "네이버 플레이스 방문자 리뷰",
+    "review_keywords": [
+     "맛 79",
+     "만족도 43",
+     "서비스 17",
+     "음식량 7"
+    ],
+    "popular_menus": [
+     {
+      "name": "누룽지 통닭 장작구이",
+      "price": 23000,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "누룽지통닭 콘치즈 장작구이",
+      "price": 26000,
+      "representative": true,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "누룽지 양념통닭 장작구이",
+      "price": 24000,
+      "representative": false,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "누룽지 파닭 장작구이",
+      "price": 24000,
+      "representative": false,
+      "price_source": "네이버 플레이스"
+     },
+     {
+      "name": "누룽지 치즈 데리야끼 통닭",
+      "price": 27000,
+      "representative": false,
+      "price_source": "네이버 플레이스"
+     }
+    ],
+    "menu_note": null,
+    "menu_price_range": {
+     "min": 23000,
+     "max": 27000,
+     "menu_count": 6
+    },
+    "baemin_menu_count": 0,
+    "address": "경기 용인시 처인구 명지로40번길 10 1층 107호",
+    "distance_m": 525,
+    "phone": "0507-1485-9235",
+    "delivery": true,
+    "packaging": true,
+    "source_url": "https://m.place.naver.com/place/1619714045/home",
+    "is_mine": false
+   }
+  ]
+ },
+ "price_benchmark": {
+  "김치찜": {
+   "caveat": "메뉴명에 업종 키워드가 들어간 대표 메뉴만 가격 비교용으로 뽑았습니다. 용량·구성(1인/2인, 세트 여부)이 달라 단순 비교는 주의하세요.",
+   "items": [
+    {
+     "store": "돈다랑",
+     "menu": "김치찜(조리)",
+     "price": 12000,
+     "price_source": "배민"
+    },
+    {
+     "store": "팔팔김치찜 용인명지대점",
+     "menu": "1.5인분 팔팔 김치찜 단품",
+     "price": 12900,
+     "price_source": "배민"
+    },
+    {
+     "store": "야야할매 김치찜 용인역북점",
+     "menu": "야야할매 김치찜 [1인 세트]",
+     "price": 13900,
+     "price_source": "네이버 플레이스"
+    },
+    {
+     "store": "야야할매 김치찜 용인역북점",
+     "menu": "저당 다이어트 김치찜 [1인 세트]",
+     "price": 13900,
+     "price_source": "네이버 플레이스"
+    },
+    {
+     "store": "야야할매 김치찜 용인역북점",
+     "menu": "스팸 김치찜 [1인 세트]",
+     "price": 13900,
+     "price_source": "네이버 플레이스"
+    },
+    {
+     "store": "찐대박김치찜",
+     "menu": "1인삼겹김치찜[백반세트](밥1+후라이1+햄1)",
+     "price": 16000,
+     "price_source": "배민"
+    },
+    {
+     "store": "야야할매 김치찜 용인역북점",
+     "menu": "저당 다이어트 김치찜 [단품]",
+     "price": 22900,
+     "price_source": "네이버 플레이스"
+    },
+    {
+     "store": "야야할매 김치찜 용인역북점",
+     "menu": "스팸 김치찜 [단품]",
+     "price": 22900,
+     "price_source": "네이버 플레이스"
+    },
+    {
+     "store": "팔팔김치찜 용인명지대점",
+     "menu": "팔팔 돼지김치찜 [生 돼지 듬뿍](김치찜 단품)",
+     "price": 25900,
+     "price_source": "배민"
+    },
+    {
+     "store": "팔팔김치찜 용인명지대점",
+     "menu": "팔팔 우삼겹 김치찜 [우삼겹 듬뿍](김치찜 단품)",
+     "price": 25900,
+     "price_source": "배민"
+    },
+    {
+     "store": "찐대박김치찜",
+     "menu": "찐~삼겹김치찜(2인분)",
+     "price": 27000,
+     "price_source": "배민"
+    },
+    {
+     "store": "팔팔김치찜 용인명지대점",
+     "menu": "팔팔 돼지김치찜 [生 돼지 듬뿍](김치찜 세트(밥2+후라이2+김1))",
+     "price": 29900,
+     "price_source": "배민"
+    }
+   ]
+  },
+  "찜닭": {
+   "caveat": "메뉴명에 업종 키워드가 들어간 대표 메뉴만 가격 비교용으로 뽑았습니다. 용량·구성(1인/2인, 세트 여부)이 달라 단순 비교는 주의하세요.",
+   "items": [
+    {
+     "store": "동궁찜닭 용인명지대점",
+     "menu": "황금찜닭 반마리",
+     "price": 23000,
+     "price_source": "네이버 플레이스"
+    },
+    {
+     "store": "동궁찜닭 용인명지대점",
+     "menu": "안동찜닭 반마리",
+     "price": 23000,
+     "price_source": "네이버 플레이스"
+    },
+    {
+     "store": "동궁찜닭 용인명지대점",
+     "menu": "고추장찜닭 반마리",
+     "price": 23000,
+     "price_source": "네이버 플레이스"
+    },
+    {
+     "store": "일미리금계찜닭 용인 유림점",
+     "menu": "순살 금계찜닭(순살(소))",
+     "price": 25000,
+     "price_source": "배민"
+    },
+    {
+     "store": "두찜 용인명지대점",
+     "menu": "불닭로제찜닭",
+     "price": 26800,
+     "price_source": "배민"
+    },
+    {
+     "store": "두찜 용인명지대점",
+     "menu": "마라로제찜닭",
+     "price": 26800,
+     "price_source": "배민"
+    },
+    {
+     "store": "동궁찜닭 용인명지대점",
+     "menu": "묵은지찜닭 반마리",
+     "price": 27000,
+     "price_source": "네이버 플레이스"
+    },
+    {
+     "store": "두찜 용인명지대점",
+     "menu": "두찜 까만찜닭",
+     "price": 27800,
+     "price_source": "배민"
+    },
+    {
+     "store": "일미리금계찜닭 용인 유림점",
+     "menu": "(NEW/순살) 마라찜닭(순살(소))",
+     "price": 28000,
+     "price_source": "배민"
+    },
+    {
+     "store": "일미리금계찜닭 용인 유림점",
+     "menu": "구름치즈찜닭(순살)(순살(소))",
+     "price": 28000,
+     "price_source": "배민"
+    },
+    {
+     "store": "행복한찜닭 용인처인구점",
+     "menu": "[판매1위]행복간장찜닭(소(600g))",
+     "price": 28900,
+     "price_source": "배민"
+    },
+    {
+     "store": "두찜 용인명지대점",
+     "menu": "[원조K로제] 두찜 로제찜닭",
+     "price": 30800,
+     "price_source": "배민"
+    }
+   ]
+  },
+  "분식": {
+   "caveat": "메뉴명에 업종 키워드가 들어간 대표 메뉴만 가격 비교용으로 뽑았습니다. 용량·구성(1인/2인, 세트 여부)이 달라 단순 비교는 주의하세요.",
+   "items": [
+    {
+     "store": "또오래분식",
+     "menu": "또오래 김밥",
+     "price": 4200,
+     "price_source": "배민"
+    },
+    {
+     "store": "김가네 용인역북점",
+     "menu": "김가네김밥",
+     "price": 4500,
+     "price_source": "배민"
+    },
+    {
+     "store": "토마스떡볶이 용인역북점",
+     "menu": "토마스 떡볶이",
+     "price": 5000,
+     "price_source": "배민"
+    },
+    {
+     "store": "떡볶이창고 역북점",
+     "menu": "엄마김밥",
+     "price": 5000,
+     "price_source": "배민"
+    },
+    {
+     "store": "김부자가좋아하는김밥",
+     "menu": "참치가득김밥",
+     "price": 5800,
+     "price_source": "배민"
+    },
+    {
+     "store": "떡볶이창고 역북점",
+     "menu": "떡볶이",
+     "price": 6000,
+     "price_source": "배민"
+    },
+    {
+     "store": "김부자가좋아하는김밥",
+     "menu": "꼬마김밥(5P)",
+     "price": 6000,
+     "price_source": "배민"
+    },
+    {
+     "store": "김부자가좋아하는김밥",
+     "menu": "떡볶이",
+     "price": 6000,
+     "price_source": "배민"
+    },
+    {
+     "store": "또오래분식",
+     "menu": "떡볶이",
+     "price": 6500,
+     "price_source": "배민"
+    },
+    {
+     "store": "김부자가좋아하는김밥",
+     "menu": "불진미김밥",
+     "price": 6800,
+     "price_source": "배민"
+    },
+    {
+     "store": "토마스떡볶이 용인역북점",
+     "menu": "치즈 떡볶이",
+     "price": 7000,
+     "price_source": "배민"
+    },
+    {
+     "store": "김부자가좋아하는김밥",
+     "menu": "기본키토김밥",
+     "price": 7000,
+     "price_source": "배민"
+    }
+   ]
+  },
+  "치킨": {
+   "caveat": "메뉴명에 업종 키워드가 들어간 대표 메뉴만 가격 비교용으로 뽑았습니다. 용량·구성(1인/2인, 세트 여부)이 달라 단순 비교는 주의하세요.",
+   "items": [
+    {
+     "store": "가마치통닭 역북점",
+     "menu": "한마리통닭",
+     "price": 11000,
+     "price_source": "배민"
+    },
+    {
+     "store": "후라이드참잘하는집 용인역북점",
+     "menu": "후라이드치킨",
+     "price": 18000,
+     "price_source": "배민"
+    },
+    {
+     "store": "후라이드참잘하는집 용인역북점",
+     "menu": "양념치킨",
+     "price": 19000,
+     "price_source": "배민"
+    },
+    {
+     "store": "명지치킨",
+     "menu": "후라이드치킨",
+     "price": 19000,
+     "price_source": "네이버 플레이스"
+    },
+    {
+     "store": "명지치킨",
+     "menu": "양념치킨",
+     "price": 20000,
+     "price_source": "네이버 플레이스"
+    },
+    {
+     "store": "명지치킨",
+     "menu": "간장치킨",
+     "price": 20000,
+     "price_source": "네이버 플레이스"
+    },
+    {
+     "store": "명지치킨",
+     "menu": "반반치킨",
+     "price": 20000,
+     "price_source": "네이버 플레이스"
+    },
+    {
+     "store": "후라이드참잘하는집 용인역북점",
+     "menu": "[NEW]허갈피치킨",
+     "price": 21000,
+     "price_source": "배민"
+    },
+    {
+     "store": "명지치킨",
+     "menu": "마늘치킨",
+     "price": 21000,
+     "price_source": "네이버 플레이스"
+    },
+    {
+     "store": "가마치통닭 역북점",
+     "menu": "빠사삭깐풍치킨",
+     "price": 21000,
+     "price_source": "배민"
+    },
+    {
+     "store": "가마치통닭 역북점",
+     "menu": "두마리통닭",
+     "price": 22000,
+     "price_source": "배민"
+    },
+    {
+     "store": "60계 치킨 용인역북점",
+     "menu": "후라이드치킨",
+     "price": 22900,
+     "price_source": "배민"
+    }
+   ]
+  }
+ },
+ "my_stores": [
+  {
+   "store_name": "김경영 김치찜연구소",
+   "platform": "배민·쿠팡이츠",
+   "naver_place": "없음(네이버 플레이스 미등록 — 이름 검색 결과 없음)",
+   "note": "배달 전문 매장. 네이버 플레이스에 자체 페이지가 없어 공개 리뷰·메뉴 비교 불가."
+  },
+  {
+   "store_name": "김경영 찜닭연구소",
+   "platform": "배민·쿠팡이츠",
+   "naver_place": "없음(네이버 플레이스 미등록)",
+   "note": "배달 전문 매장. 네이버 이름 검색에서 우리 브랜드 다른 지점(포곡둔전점)만 확인됨."
+  },
+  {
+   "store_name": "김경영요리연구소 역북점",
+   "platform": "배민·쿠팡이츠·땡겨요",
+   "naver_place": "https://m.place.naver.com/place/3033944940/home",
+   "rating": null,
+   "review_count": 0,
+   "note": "네이버 방문자 리뷰 0건, 별점 미표시. 네이버에 등록된 메뉴는 단체 주문 메뉴 5개뿐(삼겹 김치찜 13,000원 등)이라 소비자 검색에서 경쟁점 대비 메뉴·가격 노출이 사실상 없음."
+  },
+  {
+   "store_name": "야르분식 역북점",
+   "platform": "배민·쿠팡이츠",
+   "naver_place": "없음(네이버 플레이스 미등록)",
+   "note": "배달 전문 매장. 네이버 이름 검색 결과 0건."
+  }
+ ],
+ "insights": [
+  "김치찜 1위 노출은 역북동 성산로 '돈다랑'(150m, 네이버 리뷰 56·별점 4.44). 배민 메뉴는 김치찌개(조리) 11,000원·김치찜(조리) 12,000원·제육볶음 14,000원·계란말이 7,500원.",
+  "김치찜 배달 경쟁은 '팔팔김치찜 용인명지대점'(1.5인분 단품 12,900원, 생돼지 단품 25,900원/세트 29,900원)과 '찐대박김치찜'(1인 백반세트 16,000원, 2인 27,000원)이 가격대를 형성. 우리 네이버 노출 메뉴는 단체(20개 이상) 삼겹김치찜 13,000원 하나뿐이라 1인·소형 주문 가격 비교가 안 됨.",
+  "찜닭은 '두찜 용인명지대점'이 네이버 리뷰 312로 압도적(로제찜닭 30,800원·까만찜닭 27,800원·불닭로제 26,800원). '행복한찜닭 처인구점'은 배민 판매1위 표기 메뉴가 간장찜닭 소 28,900원/중 34,900원/대 40,900원, 묵은지찜닭 소 31,900원.",
+  "분식은 프랜차이즈가 리뷰를 독식 — 청년다방 역북점 923, 동대문엽기떡볶이 749, 토마스떡볶이 570, 또오래분식 441. 엽기떡볶이는 마라떡볶이 16,000원·엽기메뉴 14,000원, 또오래분식은 김밥 4,200원·떡볶이 6,500원으로 저가 축, 죠스떡볶이는 세트 25,400~34,500원으로 고가 축.",
+  "치킨은 BHC 역북점(849)·후라이드참잘하는집(776)·명지치킨(576)·60계(544)·노랑통닭(506) 순. 배민 메뉴 기준 후라이드는 18,000~23,000원(후참 18,000·BBQ 황금올리브 23,000·60계 22,900), 가마치통닭은 한마리 11,000원으로 최저가 축.",
+  "네이버 플레이스에 배민 메뉴가 연동된 경쟁 매장은 31곳 중 17곳뿐이다. 배달앱 메뉴·가격을 네이버에 연동하면 상권 검색 유입에서 차별화할 수 있는 여지가 있다.",
+  "우리 4개 브랜드 중 네이버 플레이스에 있는 곳은 '김경영요리연구소 역북점' 하나뿐이고 방문자 리뷰 0건·등록 메뉴도 단체 메뉴 5개뿐이다. 김치찜·찜닭·분식 브랜드는 네이버 지도에 매장 자체가 없어 상권 검색 노출이 0인 상태다."
+ ]
+}

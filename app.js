@@ -314,7 +314,8 @@
     theme: 'bossTalk.theme',
     adminGrants: 'bossTalk.adminGrants.v1',
     autoLogin: 'bossTalk.autoLogin',
-    tabLabels: 'bossTalk.tabLabels.v1'
+    tabLabels: 'bossTalk.tabLabels.v1',
+    memos: 'bossTalk.memos.v1'
   };
 
   /* ===================== DOM 헬퍼 ===================== */
@@ -484,6 +485,8 @@
     renderFeed({ animate: false });
     renderComposeCategories();
     renderResourceCategories();
+    if (!state.session && $('memoOverlay') && !$('memoOverlay').hidden) closeOverlay($('memoOverlay'));
+    maybeAutoShowCompetitorPopup();
   }
 
   function maxFileMB() {
@@ -933,6 +936,38 @@
     }
   };
 
+  /* 미리보기 모드 메모장 (localStorage) — 서버 public.memos 와 같은 모델/권한
+     · 자기 메모만 보이고, 최고 관리자(dldydtjq159)는 모든 회원 메모 열람·수정·삭제 */
+  const previewMemos = {
+    read() {
+      try {
+        const raw = localStorage.getItem(LS.memos);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (e) { return []; }
+    },
+    write(list) {
+      try {
+        localStorage.setItem(LS.memos, JSON.stringify(list));
+      } catch (e) {
+        const err = new Error('저장 공간이 부족해요.');
+        err.code = 'QUOTA';
+        throw err;
+      }
+    }
+  };
+
+  function previewMemoUuid() {
+    try {
+      if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
+    } catch (e) { /* 폴백 */ }
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+      const r = Math.floor(Math.random() * 16);
+      const v = c === 'x' ? r : ((r & 0x3) | 0x8);
+      return v.toString(16);
+    });
+  }
+
   function previewFileToClient(f) {
     if (!f) return null;
     return {
@@ -1377,7 +1412,73 @@
       }
       const grants = readAdminGrants();
       if (grants.includes(id)) writeAdminGrants(grants.filter((x) => x !== id));
+      try {
+        previewMemos.write(previewMemos.read().filter((m) => normalizeUserId(m.owner_id) !== id));
+      } catch (e) { /* 무시 */ }
       return { ok: true, user_id: id };
+    },
+
+    /* ----- 메모장 (미리보기 모드: localStorage · 서버와 동일한 권한 모델) ----- */
+    async listMemos(session) {
+      if (!session || !session.userId) return { ok: false, reason: 'invalid_token' };
+      const me = normalizeUserId(session.userId);
+      const owner = isOwnerId(me);
+      const memos = previewMemos.read()
+        .filter((m) => owner || normalizeUserId(m.owner_id) === me)
+        .slice()
+        .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')))
+        .map((m) => Object.assign({}, m, { is_mine: normalizeUserId(m.owner_id) === me }));
+      return { ok: true, scope: owner ? 'all' : 'mine', is_owner: owner, memos };
+    },
+
+    async createMemo(session, title, body) {
+      if (!session || !session.userId) return { ok: false, reason: 'invalid_token' };
+      const t = String(title || '').trim();
+      const b = String(body || '');
+      if (t && charLength(t) > 80) return { ok: false, reason: 'invalid_title' };
+      if (!b.trim() || charLength(b) > 5000) return { ok: false, reason: 'invalid_body' };
+      const list = previewMemos.read();
+      const now = new Date().toISOString();
+      const memo = {
+        id: previewMemoUuid(),
+        owner_id: normalizeUserId(session.userId),
+        owner_nickname: session.nickname || session.userId,
+        title: t || null,
+        body: b,
+        created_at: now,
+        updated_at: now
+      };
+      list.push(memo);
+      previewMemos.write(list);
+      return { ok: true, memo: Object.assign({}, memo, { is_mine: true }) };
+    },
+
+    async updateMemo(session, id, title, body) {
+      if (!session || !session.userId) return { ok: false, reason: 'invalid_token' };
+      const t = String(title || '').trim();
+      const b = String(body || '');
+      if (t && charLength(t) > 80) return { ok: false, reason: 'invalid_title' };
+      if (!b.trim() || charLength(b) > 5000) return { ok: false, reason: 'invalid_body' };
+      const list = previewMemos.read();
+      const idx = list.findIndex((m) => m.id === id);
+      if (idx < 0) return { ok: false, reason: 'not_found' };
+      const me = normalizeUserId(session.userId);
+      if (!isOwnerId(me) && normalizeUserId(list[idx].owner_id) !== me) return { ok: false, reason: 'forbidden' };
+      list[idx] = Object.assign({}, list[idx], { title: t || null, body: b, updated_at: new Date().toISOString() });
+      previewMemos.write(list);
+      return { ok: true, memo: Object.assign({}, list[idx], { is_mine: normalizeUserId(list[idx].owner_id) === me }) };
+    },
+
+    async deleteMemo(session, id) {
+      if (!session || !session.userId) return { ok: false, reason: 'invalid_token' };
+      const list = previewMemos.read();
+      const idx = list.findIndex((m) => m.id === id);
+      if (idx < 0) return { ok: false, reason: 'not_found' };
+      const me = normalizeUserId(session.userId);
+      if (!isOwnerId(me) && normalizeUserId(list[idx].owner_id) !== me) return { ok: false, reason: 'forbidden' };
+      list.splice(idx, 1);
+      previewMemos.write(list);
+      return { ok: true, id };
     },
 
     /* ----- 관리자 대시보드(미리보기 모드에서는 서버 DB 없음) ----- */
@@ -1868,6 +1969,71 @@
         body: { p_token: token, p_target_key: targetKey, p_new_label: newLabel }
       });
       return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
+    },
+
+    /* ----- 메모장 (SECURITY DEFINER RPC · 서버 토큰 검증) ----- */
+    async listMemos(session) {
+      const token = session && session.token;
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/list_memos_as', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: { p_token: token }
+        });
+        return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
+      } catch (err) {
+        if (isSchemaMissingError(err)) return { ok: false, reason: 'db_setup' };
+        throw err;
+      }
+    },
+
+    async createMemo(session, title, body) {
+      const token = session && session.token;
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/create_memo_as', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: { p_token: token, p_title: title == null ? '' : String(title), p_body: body == null ? '' : String(body) }
+        });
+        return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
+      } catch (err) {
+        if (isSchemaMissingError(err)) return { ok: false, reason: 'db_setup' };
+        throw err;
+      }
+    },
+
+    async updateMemo(session, id, title, body) {
+      const token = session && session.token;
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/update_memo_as', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: { p_token: token, p_memo_id: id, p_title: title == null ? '' : String(title), p_body: body == null ? '' : String(body) }
+        });
+        return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
+      } catch (err) {
+        if (isSchemaMissingError(err)) return { ok: false, reason: 'db_setup' };
+        throw err;
+      }
+    },
+
+    async deleteMemo(session, id) {
+      const token = session && session.token;
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/delete_memo_as', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: { p_token: token, p_memo_id: id }
+        });
+        return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
+      } catch (err) {
+        if (isSchemaMissingError(err)) return { ok: false, reason: 'db_setup' };
+        throw err;
+      }
     }
   };
 
@@ -1920,7 +2086,15 @@
     recipeEditingId: null,
     recipeEditingPost: null,
     recipeScale: 1,
-    composingRecipe: false
+    composingRecipe: false,
+    memoFilter: 'all',
+    memos: [],
+    memoEditingId: null,
+    memoBusy: false,
+    compData: null,
+    compLoading: null,
+    compCategory: '김치찜',
+    compAutoHandled: false
   };
 
   /* ===================== 세션 =====================
@@ -3702,7 +3876,7 @@
       if ($('composeOverlay').hidden && $('resourceOverlay').hidden && $('authOverlay').hidden &&
           $('accountOverlay').hidden && $('confirmOverlay').hidden && $('roleOverlay').hidden &&
           $('boardOverlay').hidden && $('submenuOverlay').hidden && $('installOverlay').hidden &&
-          $('recipeOverlay').hidden) {
+          $('recipeOverlay').hidden && $('memoOverlay').hidden && $('compOverlay').hidden) {
         document.body.classList.remove('modal-open');
       }
     }, 260);
@@ -5385,7 +5559,7 @@
     if (!$('submenuOverlay').hidden) closeSubmenuSheet();
     if (!$('confirmOverlay').hidden) closeConfirm();
     if (!$('authOverlay').hidden) closeAuth();
-    ['accountOverlay', 'roleOverlay', 'boardOverlay', 'installOverlay'].forEach((id) => {
+    ['accountOverlay', 'roleOverlay', 'boardOverlay', 'installOverlay', 'memoOverlay', 'compOverlay'].forEach((id) => {
       const el = $(id);
       if (el && !el.hidden) closeOverlay(el);
     });
@@ -5842,6 +6016,495 @@
         refreshPosts({ silent: true });
       }
     });
+  }
+
+  /* ===================== 메모장 (헤더 왼쪽 주황 말풍선 아이콘) =====================
+     · 로그인 계정별로 분리 저장 (Supabase public.memos · SECURITY DEFINER RPC 4개,
+       미리보기 모드는 localStorage 'bossTalk.memos.v1' 에 같은 모델로 저장)
+     · 최고 관리자 dldydtjq159 : 모든 회원 메모 열람 + 작성자 배지 + 전체 | 내 메모 필터
+     · 작성자 본인 · 최고 관리자만 수정·삭제 가능 (서버 RPC도 동일하게 검증) */
+  const MEMO_TITLE_MAX = 80;
+  const MEMO_BODY_MAX = 5000;
+
+  function memoRoleIsOwner() {
+    return Boolean(state.session && isOwnerId(state.session.userId));
+  }
+
+  function memoSetStatus(text) {
+    const el = $('memoStatus');
+    if (!el) return;
+    if (text) {
+      el.textContent = text;
+      el.hidden = false;
+    } else {
+      el.textContent = '';
+      el.hidden = true;
+    }
+  }
+
+  function memoResetForm() {
+    state.memoEditingId = null;
+    const form = $('memoForm');
+    if (form) form.hidden = true;
+    const ti = $('memoTitleInput');
+    const bi = $('memoBodyInput');
+    if (ti) { ti.value = ''; ti.classList.remove('invalid'); }
+    if (bi) { bi.value = ''; bi.classList.remove('invalid'); }
+    const err = $('memoError');
+    if (err) err.textContent = '';
+    const save = $('memoSaveBtn');
+    if (save) save.disabled = false;
+    const ft = $('memoFormTitle');
+    if (ft) ft.textContent = '새 메모';
+  }
+
+  function renderMemoModalChrome() {
+    const owner = memoRoleIsOwner();
+    const filter = $('memoFilter');
+    if (filter) filter.hidden = !owner;
+    const sub = $('memoSub');
+    if (sub) {
+      sub.textContent = owner
+        ? '최고 관리자 화면 — 모든 회원의 메모를 볼 수 있고, 메모마다 작성자 배지와 전체 | 내 메모 필터가 있어요.'
+        : '로그인한 계정에만 저장되는 메모예요. 언제든 수정·삭제할 수 있어요.';
+    }
+    updateMemoFilterUI();
+  }
+
+  function updateMemoFilterUI() {
+    const owner = memoRoleIsOwner();
+    const f = owner && state.memoFilter === 'mine' ? 'mine' : 'all';
+    [
+      ['memoFilterAll', f === 'all'],
+      ['memoFilterMine', f === 'mine']
+    ].forEach(([id, on]) => {
+      const btn = $(id);
+      if (!btn) return;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+  }
+
+  function formatMemoDate(value) {
+    const d = value ? new Date(value) : null;
+    if (!d || isNaN(d.getTime())) return '';
+    const pad = (n) => String(n).padStart(2, '0');
+    const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    const now = new Date();
+    if (d.toDateString() === now.toDateString()) return `오늘 ${hm}`;
+    return `${d.getFullYear()}.${pad(d.getMonth() + 1)}.${pad(d.getDate())} ${hm}`;
+  }
+
+  function renderMemoList() {
+    const listEl = $('memoList');
+    const emptyEl = $('memoEmpty');
+    const countEl = $('memoCount');
+    if (!listEl) return;
+    listEl.textContent = '';
+    const owner = memoRoleIsOwner();
+    const me = state.session ? normalizeUserId(state.session.userId) : '';
+    const filter = owner && state.memoFilter === 'mine' ? 'mine' : 'all';
+    const all = Array.isArray(state.memos) ? state.memos : [];
+    const list = filter === 'mine' ? all.filter((m) => normalizeUserId(m.owner_id) === me) : all;
+    if (countEl) countEl.textContent = list.length ? `${list.length}개` : '';
+    updateMemoFilterUI();
+
+    if (!list.length) {
+      if (emptyEl) {
+        emptyEl.hidden = false;
+        emptyEl.textContent = filter === 'mine'
+          ? '내가 쓴 메모가 없어요. + 새 메모를 눌러 적어보세요.'
+          : '아직 메모가 없어요. + 새 메모를 눌러 첫 메모를 적어보세요.';
+      }
+      return;
+    }
+    if (emptyEl) emptyEl.hidden = true;
+
+    list.forEach((memo) => {
+      const li = document.createElement('li');
+      li.className = 'memo-item';
+      li.dataset.memoId = String(memo.id || '');
+
+      const top = div('memo-item-top');
+      const titleWrap = div('memo-item-title-wrap');
+      const title = div('memo-item-title', memo.title ? String(memo.title) : '제목 없음');
+      if (!memo.title) title.classList.add('is-untitled');
+      titleWrap.append(title);
+      if (owner) {
+        const isMine = normalizeUserId(memo.owner_id) === me;
+        const nick = String(memo.owner_nickname || '').trim();
+        const label = isMine ? '내 메모' : `@${memo.owner_id}${nick && nick !== memo.owner_id ? ' ' + nick : ''}`;
+        titleWrap.append(span('memo-author-badge' + (isMine ? ' is-mine' : ''), label));
+      }
+      top.append(titleWrap);
+      top.append(span('memo-item-date', formatMemoDate(memo.updated_at || memo.created_at)));
+
+      const body = div('memo-item-body', String(memo.body || ''));
+
+      const actions = div('memo-item-actions');
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'memo-item-btn memo-item-btn--edit';
+      editBtn.dataset.memoAction = 'edit';
+      editBtn.dataset.memoId = String(memo.id || '');
+      editBtn.textContent = '수정';
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'memo-item-btn memo-item-btn--delete';
+      delBtn.dataset.memoAction = 'delete';
+      delBtn.dataset.memoId = String(memo.id || '');
+      delBtn.textContent = '삭제';
+      actions.append(editBtn, delBtn);
+
+      li.append(top, body, actions);
+      listEl.append(li);
+    });
+  }
+
+  function openMemoModal() {
+    if (!ensureActiveSession()) return;
+    if (!state.session) {
+      openAuth('login');
+      toast('로그인 후 메모장을 이용할 수 있어요');
+      return;
+    }
+    state.memoFilter = 'all';
+    state.memos = [];
+    memoResetForm();
+    memoSetStatus('');
+    renderMemoModalChrome();
+    renderMemoList();
+    openOverlay($('memoOverlay'));
+    loadMemos();
+  }
+
+  async function loadMemos() {
+    if (!state.session) return;
+    memoSetStatus('메모를 불러오는 중…');
+    try {
+      const res = await api.listMemos(state.session);
+      if (!res || !res.ok) {
+        state.memos = [];
+        const reason = res && res.reason;
+        if (reason === 'db_setup') memoSetStatus('메모장 DB가 아직 준비되지 않았어요. (public.memos 마이그레이션 필요)');
+        else if (reason === 'invalid_token') memoSetStatus('로그인 정보가 만료됐어요. 다시 로그인해 주세요.');
+        else memoSetStatus('메모를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.');
+        renderMemoList();
+        return;
+      }
+      state.memos = Array.isArray(res.memos) ? res.memos : [];
+      memoSetStatus('');
+      renderMemoList();
+    } catch (err) {
+      console.warn('[사장님 톡] 메모를 불러오지 못했어요', err);
+      state.memos = [];
+      memoSetStatus('메모를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.');
+      renderMemoList();
+    }
+  }
+
+  function startMemoForm(memo) {
+    if (!state.session) return;
+    state.memoEditingId = memo ? String(memo.id) : null;
+    const ft = $('memoFormTitle');
+    if (ft) ft.textContent = memo ? '메모 수정' : '새 메모';
+    const ti = $('memoTitleInput');
+    const bi = $('memoBodyInput');
+    if (ti) { ti.value = memo && memo.title ? String(memo.title) : ''; ti.classList.remove('invalid'); }
+    if (bi) { bi.value = memo ? String(memo.body || '') : ''; bi.classList.remove('invalid'); }
+    const err = $('memoError');
+    if (err) err.textContent = '';
+    const form = $('memoForm');
+    if (form) {
+      form.hidden = false;
+      if (form.scrollIntoView) form.scrollIntoView({ block: 'nearest' });
+    }
+    const save = $('memoSaveBtn');
+    if (save) save.disabled = false;
+    setTimeout(() => {
+      const target = memo ? bi : (ti || bi);
+      if (target && !$('memoOverlay').hidden) target.focus({ preventScroll: true });
+    }, 60);
+  }
+
+  function findMemoById(id) {
+    return (state.memos || []).find((m) => String(m.id) === String(id)) || null;
+  }
+
+  async function handleMemoSubmit(event) {
+    event.preventDefault();
+    if (!state.session || state.memoBusy) return;
+    const title = $('memoTitleInput').value.trim();
+    const body = $('memoBodyInput').value;
+    const errEl = $('memoError');
+    errEl.textContent = '';
+    if (charLength(title) > MEMO_TITLE_MAX) {
+      errEl.textContent = `제목은 ${MEMO_TITLE_MAX}자까지 쓸 수 있어요.`;
+      $('memoTitleInput').classList.add('invalid');
+      $('memoTitleInput').focus();
+      return;
+    }
+    if (!body.trim()) {
+      errEl.textContent = '메모 내용을 입력해 주세요.';
+      $('memoBodyInput').classList.add('invalid');
+      $('memoBodyInput').focus();
+      return;
+    }
+    if (charLength(body) > MEMO_BODY_MAX) {
+      errEl.textContent = `본문은 ${MEMO_BODY_MAX}자까지 쓸 수 있어요.`;
+      return;
+    }
+    state.memoBusy = true;
+    const btn = $('memoSaveBtn');
+    if (btn) btn.disabled = true;
+    try {
+      const editingId = state.memoEditingId;
+      const res = editingId
+        ? await api.updateMemo(state.session, editingId, title, body)
+        : await api.createMemo(state.session, title, body);
+      if (!res || !res.ok) {
+        const reason = res && res.reason;
+        if (reason === 'invalid_title') errEl.textContent = `제목은 ${MEMO_TITLE_MAX}자까지 쓸 수 있어요.`;
+        else if (reason === 'invalid_body') errEl.textContent = '메모 내용을 1~5000자로 입력해 주세요.';
+        else if (reason === 'forbidden') errEl.textContent = '작성자 본인 또는 최고 관리자만 수정할 수 있어요.';
+        else if (reason === 'not_found') errEl.textContent = '이미 삭제된 메모예요.';
+        else if (reason === 'invalid_token') errEl.textContent = '로그인 정보가 만료됐어요. 다시 로그인해 주세요.';
+        else if (reason === 'db_setup') errEl.textContent = '메모장 DB가 아직 준비되지 않았어요.';
+        else errEl.textContent = '메모를 저장하지 못했어요. 잠시 후 다시 시도해 주세요.';
+        return;
+      }
+      memoResetForm();
+      toast(editingId ? '메모를 수정했어요' : '메모를 저장했어요');
+      await loadMemos();
+    } catch (err) {
+      console.warn('[사장님 톡] 메모 저장 실패', err);
+      errEl.textContent = '메모를 저장하지 못했어요. 잠시 후 다시 시도해 주세요.';
+    } finally {
+      state.memoBusy = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function requestDeleteMemo(memo) {
+    if (!state.session || !memo) return;
+    const isOwn = normalizeUserId(memo.owner_id) === normalizeUserId(state.session.userId);
+    const owner = memoRoleIsOwner();
+    const memoId = String(memo.id);
+    openConfirm({
+      title: '메모를 삭제할까요?',
+      desc: owner && !isOwn
+        ? `@${memo.owner_id} ${memo.owner_nickname || ''}님이 쓴 메모예요. 삭제하면 되돌릴 수 없어요.`
+        : '삭제한 메모는 되돌릴 수 없어요.',
+      okText: '메모 삭제',
+      onOk: async () => {
+        const res = await api.deleteMemo(state.session, memoId);
+        if (!res || !res.ok) {
+          if (res && res.reason === 'forbidden') toast('작성자 본인 또는 최고 관리자만 삭제할 수 있어요.', 'error');
+          else if (res && res.reason === 'not_found') toast('이미 삭제된 메모예요.', 'error');
+          else toast('메모를 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+          return;
+        }
+        if (state.memoEditingId === memoId) memoResetForm();
+        toast('메모를 삭제했어요');
+        await loadMemos();
+      }
+    });
+  }
+
+  /* ===================== 역북동 경쟁 매장 순위 팝업 (관리자 전용) =====================
+     · competitor-ranking.json : 네이버 플레이스 공개 방문자 리뷰수 + 배민 연동 메뉴·가격
+       (배민·쿠팡 실제 24시간 주문 건수는 비공개라 추정하지 않았습니다)
+     · 관리자 로그인 시 자동으로 한 번 뜨고, '24시간 동안 보지 않기'를 누르면
+       localStorage 'boss_talk_comp_hide_until' 에 시각을 저장해 그동안 자동으로 띄우지 않습니다.
+     · '경쟁 매장 순위 다시 보기' 버튼은 숨김 상태에서도 바로 엽니다. */
+  const COMP_HIDE_KEY = 'boss_talk_comp_hide_until';
+  const COMP_CATEGORIES = ['김치찜', '찜닭', '분식', '치킨'];
+  const COMP_HIDE_MS = 24 * 60 * 60 * 1000;
+  let compAutoTimer = null;
+
+  function compHiddenUntil() {
+    try { return Number(localStorage.getItem(COMP_HIDE_KEY)) || 0; } catch (e) { return 0; }
+  }
+
+  function compIsHiddenNow() {
+    return Date.now() < compHiddenUntil();
+  }
+
+  function loadCompetitorData() {
+    if (state.compData) return Promise.resolve(state.compData);
+    if (state.compLoading) return state.compLoading;
+    state.compLoading = fetch('competitor-ranking.json', { cache: 'no-cache' })
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
+      .then((data) => {
+        state.compData = data || null;
+        state.compLoading = null;
+        return state.compData;
+      })
+      .catch((err) => {
+        state.compLoading = null;
+        throw err;
+      });
+    return state.compLoading;
+  }
+
+  function compDistanceText(m) {
+    const n = Number(m) || 0;
+    if (n <= 0) return '';
+    return n < 1000 ? `${n}m` : `${(n / 1000).toFixed(1)}km`;
+  }
+
+  function renderCompetitorBody() {
+    const bodyEl = $('compBody');
+    if (!bodyEl) return;
+    bodyEl.textContent = '';
+    const data = state.compData;
+    const cats = (data && data.categories) || {};
+    const cat = COMP_CATEGORIES.includes(state.compCategory) ? state.compCategory : '김치찜';
+    const rows = Array.isArray(cats[cat]) ? cats[cat] : [];
+
+    const tabs = $('compTabs');
+    if (tabs) {
+      Array.from(tabs.querySelectorAll('.comp-tab')).forEach((btn) => {
+        const on = btn.dataset.compCat === cat;
+        btn.classList.toggle('is-active', on);
+        btn.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+    }
+    const meta = $('compMeta');
+    if (meta) {
+      meta.textContent = data && data.updated_at
+        ? `공개 데이터 기준 ${data.updated_at} · ${data.area || '용인시 처인구 역북동'}`
+        : '';
+    }
+
+    if (!rows.length) {
+      bodyEl.append(div('comp-empty', '이 업종의 경쟁 매장 정보가 없어요.'));
+      return;
+    }
+
+    const ul = document.createElement('ul');
+    ul.className = 'comp-list';
+    rows.forEach((store, idx) => {
+      const li = document.createElement('li');
+      li.className = 'comp-row' + (store.is_mine ? ' is-mine' : '');
+
+      const rankNum = Number(store.rank) || (idx + 1);
+      const rank = span('comp-rank' + (rankNum <= 3 ? ' comp-rank--top' : ''), String(rankNum));
+      const main = div('comp-main');
+
+      const nameRow = div('comp-name-row');
+      nameRow.append(div('comp-name', String(store.store_name || '')));
+      if (store.is_mine) nameRow.append(span('comp-my-badge', '내 매장'));
+      if (store.platform) nameRow.append(span('comp-platform-badge', String(store.platform)));
+      main.append(nameRow);
+
+      const metaParts = [];
+      const dist = compDistanceText(store.distance_m);
+      if (dist) metaParts.push(dist);
+      if (store.review_count != null) metaParts.push(`리뷰 ${Number(store.review_count).toLocaleString('ko-KR')}`);
+      if (store.rating != null) metaParts.push(`★ ${Number(store.rating).toFixed(2)}`);
+      main.append(div('comp-meta-row', metaParts.join(' · ')));
+
+      const menus = Array.isArray(store.popular_menus) ? store.popular_menus.filter((m) => m && m.name) : [];
+      const menuRow = div('comp-menus');
+      if (menus.length) {
+        const reps = menus.filter((m) => m.representative);
+        const pick = (reps.length ? reps : menus).slice(0, 3);
+        pick.forEach((m) => {
+          const item = span('comp-menu-item');
+          item.append(span('comp-menu-name', String(m.name)));
+          if (m.price != null) item.append(span('comp-menu-price', ` ${Number(m.price).toLocaleString('ko-KR')}원`));
+          menuRow.append(item);
+        });
+      } else if (store.menu_note) {
+        menuRow.textContent = String(store.menu_note);
+      } else {
+        menuRow.textContent = '메뉴 미공개';
+        menuRow.classList.add('is-muted');
+      }
+      main.append(menuRow);
+
+      li.append(rank, main);
+      ul.append(li);
+    });
+    bodyEl.append(ul);
+  }
+
+  async function openCompetitorPopup(opts) {
+    const o = opts || {};
+    if (currentRole() !== 'admin') {
+      if (o.manual) toast('경쟁 매장 순위는 관리자만 볼 수 있어요.', 'error');
+      return;
+    }
+    if (!o.manual && compIsHiddenNow()) return;
+    state.compCategory = COMP_CATEGORIES.includes(state.compCategory) ? state.compCategory : '김치찜';
+    openOverlay($('compOverlay'));
+    const bodyEl = $('compBody');
+    if (!state.compData && bodyEl) {
+      bodyEl.textContent = '';
+      bodyEl.append(div('comp-empty', '경쟁 매장 순위를 불러오는 중…'));
+      const meta = $('compMeta');
+      if (meta) meta.textContent = '';
+    } else {
+      renderCompetitorBody();
+    }
+    try {
+      await loadCompetitorData();
+    } catch (err) {
+      console.warn('[사장님 톡] 경쟁 매장 순위를 불러오지 못했어요', err);
+      if (bodyEl) {
+        bodyEl.textContent = '';
+        bodyEl.append(div('comp-empty', '경쟁 매장 순위를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.'));
+      }
+      return;
+    }
+    if (!$('compOverlay').hidden) renderCompetitorBody();
+  }
+
+  function closeCompetitorPopup() {
+    closeOverlay($('compOverlay'));
+  }
+
+  function maybeAutoShowCompetitorPopup() {
+    if (state.compAutoHandled) return;
+    if (PREVIEW_MODE) return; // 미리보기 모드는 공개 데이터 fetch 없이 조용히 넘어감 (버튼으로는 열림)
+    if (currentRole() !== 'admin') return;
+    if (state.detail || !$('detailView').hidden) return;
+    if (compIsHiddenNow()) { state.compAutoHandled = true; return; }
+    state.compAutoHandled = true;
+    clearTimeout(compAutoTimer);
+    compAutoTimer = setTimeout(() => {
+      if (currentRole() !== 'admin') return;
+      if (!$('memoOverlay').hidden || !$('authOverlay').hidden || !$('compOverlay').hidden) return;
+      openCompetitorPopup();
+    }, 700);
+  }
+
+  /* ===================== 모바일 화면으로 보기 ↔ PC 화면으로 보기 =====================
+     · PC에서 누르면 사이트 전체 컨테이너를 가운데 430px 모바일 프레임 + 그림자로 전환
+     · localStorage 'boss_talk_mobile_view' 에 저장해 새로고침해도 유지 */
+  const LS_MOBILE_VIEW = 'boss_talk_mobile_view';
+
+  function readMobileView() {
+    try { return localStorage.getItem(LS_MOBILE_VIEW) === '1'; } catch (e) { return false; }
+  }
+
+  function applyMobileView(on) {
+    const active = Boolean(on);
+    document.body.classList.toggle('mobile-view', active);
+    const btn = $('mobileViewToggle');
+    const label = $('mobileViewToggleLabel');
+    if (btn) btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    if (label) label.textContent = active ? 'PC 화면으로 보기' : '모바일 화면으로 보기';
+  }
+
+  function toggleMobileView() {
+    const next = !document.body.classList.contains('mobile-view');
+    applyMobileView(next);
+    try { localStorage.setItem(LS_MOBILE_VIEW, next ? '1' : '0'); } catch (e) { /* 무시 */ }
   }
 
   /* ===================== 파일 선택 UI ===================== */
@@ -7078,6 +7741,8 @@
       ['boardOverlay', () => closeOverlay($('boardOverlay'))],
       ['submenuOverlay', closeSubmenuSheet],
       ['installOverlay', () => closeOverlay($('installOverlay'))],
+      ['memoOverlay', () => closeOverlay($('memoOverlay'))],
+      ['compOverlay', closeCompetitorPopup],
       ['confirmOverlay', closeConfirm]
     ].forEach(([id, fn]) => {
       $(id).addEventListener('click', (event) => {
@@ -7085,11 +7750,88 @@
       });
     });
 
-    /* 브랜드 홈(김경영 요리연구소) · 대문 제목 → 현재 등급의 메인 화면으로 */
+    /* 브랜드 홈(김경영 요리연구소) · 대문 제목 → 현재 등급의 메인 화면으로
+       · 단, 왼쪽 주황 말풍선 아이콘(.brand-mark)은 메모장 모달 오픈 */
     $('brandHome').addEventListener('click', (event) => {
+      if (event.target && event.target.closest && event.target.closest('#brandMemoBtn')) {
+        event.preventDefault();
+        openMemoModal();
+        return;
+      }
       event.preventDefault();
       goHomeMain();
     });
+    const brandMemoBtn = $('brandMemoBtn');
+    if (brandMemoBtn) {
+      brandMemoBtn.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          event.stopPropagation();
+          openMemoModal();
+        }
+      });
+    }
+
+    /* 메모장 모달 */
+    const memoOverlayEl = $('memoOverlay');
+    if (memoOverlayEl) {
+      $('memoClose').addEventListener('click', () => closeOverlay(memoOverlayEl));
+      $('memoCancelBtn').addEventListener('click', memoResetForm);
+      $('memoNewBtn').addEventListener('click', () => startMemoForm(null));
+      $('memoForm').addEventListener('submit', handleMemoSubmit);
+      $('memoTitleInput').addEventListener('input', () => {
+        $('memoTitleInput').classList.remove('invalid');
+        $('memoError').textContent = '';
+      });
+      $('memoBodyInput').addEventListener('input', () => {
+        $('memoBodyInput').classList.remove('invalid');
+        $('memoError').textContent = '';
+      });
+      $('memoFilter').addEventListener('click', (event) => {
+        const chip = event.target && event.target.closest ? event.target.closest('[data-memo-filter]') : null;
+        if (!chip || !memoRoleIsOwner()) return;
+        state.memoFilter = chip.dataset.memoFilter === 'mine' ? 'mine' : 'all';
+        renderMemoList();
+      });
+      $('memoList').addEventListener('click', (event) => {
+        const btn = event.target && event.target.closest ? event.target.closest('[data-memo-action]') : null;
+        if (!btn) return;
+        const memo = findMemoById(btn.dataset.memoId);
+        if (!memo) return;
+        if (btn.dataset.memoAction === 'edit') startMemoForm(memo);
+        else if (btn.dataset.memoAction === 'delete') requestDeleteMemo(memo);
+      });
+    }
+
+    /* 경쟁 매장 순위 팝업 */
+    const compOverlayEl = $('compOverlay');
+    if (compOverlayEl) {
+      $('compCloseX').addEventListener('click', closeCompetitorPopup);
+      $('compCloseBtn').addEventListener('click', closeCompetitorPopup);
+      $('compHideBtn').addEventListener('click', () => {
+        try { localStorage.setItem(COMP_HIDE_KEY, String(Date.now() + COMP_HIDE_MS)); } catch (e) { /* 무시 */ }
+        state.compAutoHandled = true;
+        closeCompetitorPopup();
+        toast('24시간 동안 이 팝업을 다시 띄우지 않아요');
+      });
+      $('compTabs').addEventListener('click', (event) => {
+        const tab = event.target && event.target.closest ? event.target.closest('[data-comp-cat]') : null;
+        if (!tab) return;
+        const cat = tab.dataset.compCat;
+        if (!COMP_CATEGORIES.includes(cat) || cat === state.compCategory) return;
+        state.compCategory = cat;
+        renderCompetitorBody();
+      });
+    }
+    const compRankBtn = $('compRankBtn');
+    if (compRankBtn) {
+      compRankBtn.addEventListener('click', () => openCompetitorPopup({ manual: true }));
+    }
+
+    /* 하단 푸터: 모바일 화면으로 보기 ↔ PC 화면으로 보기 */
+    const mobileViewToggle = $('mobileViewToggle');
+    if (mobileViewToggle) mobileViewToggle.addEventListener('click', toggleMobileView);
+
     const heroHomeTitle = $('heroHomeTitle');
     if (heroHomeTitle) {
       heroHomeTitle.addEventListener('click', () => goHomeMain());
@@ -7140,6 +7882,8 @@
       } else if (!$('submenuOverlay').hidden) closeSubmenuSheet();
       else if (!$('installOverlay').hidden) closeOverlay($('installOverlay'));
       else if (!$('confirmOverlay').hidden) closeConfirm();
+      else if (!$('memoOverlay').hidden) closeOverlay($('memoOverlay'));
+      else if (!$('compOverlay').hidden) closeCompetitorPopup();
       else if (!$('boardOverlay').hidden) closeOverlay($('boardOverlay'));
       else if (!$('roleOverlay').hidden) closeOverlay($('roleOverlay'));
       else if (!$('accountOverlay').hidden) closeOverlay($('accountOverlay'));
@@ -7181,6 +7925,7 @@
       });
     }
     applyStoredTheme();
+    applyMobileView(readMobileView());
     updateAuthUI();
     setupModeUI();
     applyRoleView({ resetCategory: true });
@@ -7228,6 +7973,9 @@
 
     const initialId = parsePostHash();
     if (initialId != null) openDetail(initialId);
+
+    // 관리자 로그인 상태이면 경쟁 매장 순위 팝업을 자동으로 한 번 띄웁니다 (24시간 숨김 저장 시 생략)
+    maybeAutoShowCompetitorPopup();
   }
 
   // 디버그/테스트용 핸들 (앱 동작에는 영향 없음, 민감 정보 없음)
@@ -7254,7 +8002,14 @@
     parseRecipe,
     serializeRecipeBody,
     recipeScale: () => state.recipeScale,
-    version: '2.9.1'
+    openMemo: () => openMemoModal(),
+    memos: () => (state.memos || []).map((m) => Object.assign({}, m)),
+    openCompetitor: () => openCompetitorPopup({ manual: true }),
+    compHiddenUntil: () => compHiddenUntil(),
+    compCategory: () => state.compCategory,
+    mobileView: () => document.body.classList.contains('mobile-view'),
+    toggleMobileView,
+    version: '2.10.0'
   };
 
   init().catch((err) => {
