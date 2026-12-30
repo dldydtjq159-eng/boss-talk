@@ -5106,7 +5106,7 @@ body.mobile-view .main-sales-comp { flex: 1 1 auto; justify-content: center; }
 .review-account-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .review-account-no { font-size: 11.5px; font-weight: 800; color: var(--ink-2); letter-spacing: -0.01em; }
 .review-account-del { flex: 0 0 auto; height: 30px; padding: 0 10px; font-size: 11px; border-radius: 9px; }
-.review-account-grid { display: grid; grid-template-columns: 104px minmax(0, 1.15fr) minmax(0, 1fr); gap: 8px; align-items: end; }
+.review-account-grid { display: grid; grid-template-columns: 88px minmax(0, 0.95fr) minmax(0, 1.05fr) minmax(0, 1.25fr); gap: 8px; align-items: end; }
 .review-account-grid .review-field { gap: 4px; }
 .review-account-grid .label { font-size: 11px; }
 .review-account-grid .input { height: 42px; font-size: 14px; border-radius: 11px; padding: 0 10px; min-width: 0; }
@@ -5115,14 +5115,54 @@ body.mobile-view .main-sales-comp { flex: 1 1 auto; justify-content: center; }
 .review-account-sis-check .review-check-text { font-size: 12px; }
 .review-account-sis-box { margin-top: -2px; }
 
-@media (max-width: 560px) {
+@media (max-width: 760px) {
   .review-account-grid { grid-template-columns: 92px minmax(0, 1fr); }
-  .review-account-storef { grid-column: 1 / -1; }
+  .review-account-pwf, .review-account-storef { grid-column: 1 / -1; }
   .review-account-grid .input { font-size: 16px; }
 }
 @media (max-width: 340px) {
   .review-account-grid { grid-template-columns: 1fr; }
 }
+
+/* =========================================================
+   매장 자동 불러오기 · 비밀번호 입력 (v2.13.0)
+   ========================================================= */
+.review-account-grid .pw-field > .input { padding-right: 48px; }
+.review-account-pw-hint {
+  margin: 0; display: flex; align-items: flex-start; gap: 5px;
+  font-size: 10.5px; line-height: 1.5; color: var(--muted); word-break: keep-all;
+}
+.review-account-pw-lock { flex: 0 0 auto; font-size: 11px; line-height: 1.4; }
+.review-account-fetch { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.review-fetch-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  height: 38px; padding: 0 13px; border-radius: 11px;
+  font-size: 12px; font-weight: 800; white-space: nowrap;
+  border: 1px solid color-mix(in srgb, var(--gold) 40%, var(--line-strong));
+  background: var(--surface); color: var(--ink);
+}
+.review-fetch-btn:hover:not(:disabled) { border-color: var(--gold); background: var(--surface-3); }
+.review-fetch-btn:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.review-fetch-btn:disabled { opacity: 0.72; cursor: progress; }
+.review-fetch-spinner {
+  display: none; width: 13px; height: 13px; flex: 0 0 auto;
+  border-radius: 50%; border: 2px solid currentColor; border-top-color: transparent;
+  animation: review-fetch-spin 0.7s linear infinite;
+}
+.review-account.is-fetching .review-fetch-spinner { display: inline-block; }
+@keyframes review-fetch-spin { to { transform: rotate(360deg); } }
+.review-fetch-status {
+  display: inline-flex; align-items: center; min-width: 0; max-width: 100%;
+  padding: 5px 10px; border-radius: 999px;
+  font-size: 11px; font-weight: 800; line-height: 1.4;
+  border: 1px solid var(--line-strong); background: var(--surface-3); color: var(--ink-2);
+  word-break: keep-all;
+}
+.review-fetch-status[hidden] { display: none !important; }
+.review-fetch-status.is-success { background: var(--ok-soft); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 38%, transparent); }
+.review-fetch-status.is-error { background: var(--danger-soft); color: var(--danger); border-color: color-mix(in srgb, var(--danger) 38%, transparent); }
+.review-fetch-status.is-warn { background: var(--amber-soft); color: var(--amber-ink); border-color: color-mix(in srgb, var(--amber) 38%, transparent); }
+.review-fetch-status.is-info { border-radius: 12px; border-style: dashed; background: var(--surface-2); color: var(--ink-2); font-weight: 700; text-align: left; }
 
 /* 동의 체크 + 전문 보기 */
 .review-consent { display: flex; flex-direction: column; gap: 7px; min-width: 0; }

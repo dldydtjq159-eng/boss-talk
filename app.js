@@ -3676,6 +3676,27 @@
     idInput.value = e.account_id || '';
     idf.append(idLabel, idInput);
 
+    // 비밀번호 — 화면 메모리에서만 잠깐 쓰고 DB·브라우저 저장소·콘솔 어디에도 남기지 않습니다.
+    // '매장 자동 불러오기'를 누를 때만 연동 서버(WORKER_API_URL)로 HTTPS 전송됩니다.
+    const pwf = document.createElement('div');
+    pwf.className = 'review-field review-account-pwf';
+    const pwLabel = document.createElement('span');
+    pwLabel.className = 'label';
+    pwLabel.innerHTML = '비밀번호 <em class="label-opt">저장 안 됨</em>';
+    const pwInput = document.createElement('input');
+    pwInput.className = 'input';
+    pwInput.type = 'password';
+    pwInput.maxLength = 200;
+    pwInput.dataset.reviewAccountPw = '';
+    pwInput.placeholder = '매장 조회 시에만 사용';
+    pwInput.autocomplete = 'off';
+    pwInput.setAttribute('autocapitalize', 'none');
+    pwInput.setAttribute('autocorrect', 'off');
+    pwInput.spellcheck = false;
+    pwf.append(pwLabel, pwInput);
+    // input[type=password] 를 .pw-field + 눈 아이콘 토글로 감쌉니다.
+    enhancePasswordInputs(pwf);
+
     const sf = document.createElement('div');
     sf.className = 'review-field review-account-storef';
     const sLabel = document.createElement('span');
@@ -3691,7 +3712,7 @@
     storeInput.value = e.store_name || '';
     sf.append(sLabel, storeInput);
 
-    grid.append(pf, idf, sf);
+    grid.append(pf, idf, pwf, sf);
 
     const sisCheck = document.createElement('label');
     sisCheck.className = 'review-check review-account-sis-check';
@@ -3729,7 +3750,28 @@
     sisHint.textContent = '같은 아이디로 운영 중인 매장 이름과 개수를 적어 주세요. 확인 후 매장별로 답글을 나눠 달아요.';
     sisBox.append(sisBadge, sisLabel, sisArea, sisHint);
 
-    row.append(head, grid, sisCheck, sisBox);
+    // 매장 자동 불러오기 버튼 + 상태 배지 + 정직 안내문
+    const fetchBar = document.createElement('div');
+    fetchBar.className = 'review-account-fetch';
+    const fetchBtn = document.createElement('button');
+    fetchBtn.type = 'button';
+    fetchBtn.className = 'btn btn-quiet review-fetch-btn';
+    fetchBtn.dataset.reviewAccountFetch = '';
+    fetchBtn.innerHTML = '<span class="review-fetch-spinner" aria-hidden="true"></span><span class="review-fetch-label">매장 자동 불러오기</span>';
+    fetchBtn.setAttribute('aria-label', `계정 ${index + 1} 매장 자동 불러오기`);
+    const fetchStatus = document.createElement('span');
+    fetchStatus.className = 'review-fetch-status';
+    fetchStatus.dataset.reviewAccountFetchStatus = '';
+    fetchStatus.setAttribute('role', 'status');
+    fetchStatus.setAttribute('aria-live', 'polite');
+    fetchStatus.hidden = true;
+    fetchBar.append(fetchBtn, fetchStatus);
+
+    const pwHint = document.createElement('p');
+    pwHint.className = 'review-account-pw-hint';
+    pwHint.innerHTML = '<span class="review-account-pw-lock" aria-hidden="true">🔒</span> 비밀번호는 DB·브라우저에 저장되지 않고 매장 조회 시 연동 서버로만 전송됩니다.';
+
+    row.append(head, grid, sisCheck, sisBox, fetchBar, pwHint);
     return row;
   }
 
@@ -3768,6 +3810,10 @@
       }
       const storeInput = row.querySelector('[data-review-account-store]');
       if (storeInput) storeInput.setAttribute('aria-label', `계정 ${i + 1} 매장명 (선택)`);
+      const pwInput = row.querySelector('[data-review-account-pw]');
+      if (pwInput) pwInput.setAttribute('aria-label', `계정 ${i + 1} 비밀번호 (저장 안 됨)`);
+      const fetchBtn = row.querySelector('[data-review-account-fetch]');
+      if (fetchBtn) fetchBtn.setAttribute('aria-label', `계정 ${i + 1} 매장 자동 불러오기`);
       const sis = row.querySelector('[data-review-account-sis]');
       const box = row.querySelector('.review-account-sis-box');
       if (box && sis) box.hidden = !sis.checked;
@@ -3818,6 +3864,9 @@
   function collectReviewAccountRows() {
     const list = $('reviewAccountList');
     if (!list) return [];
+    // ※ 비밀번호([data-review-account-pw])는 여기서 읽지 않습니다.
+    //   Supabase RPC · 미리보기 localStorage 저장 페이로드에 비밀번호가 절대 들어가지 않도록
+    //   아래 반환 객체는 저장 필드만 골라서 만듭니다.
     return Array.from(list.querySelectorAll('[data-review-account]')).map((row) => {
       const sel = row.querySelector('[data-review-account-platform]');
       const idInput = row.querySelector('[data-review-account-id]');
@@ -3832,6 +3881,165 @@
         shop_in_shop_stores: sisArea ? String(sisArea.value || '').trim() : ''
       };
     });
+  }
+
+  /* ----- 매장 자동 불러오기 (연동 서버 WORKER_API_URL · 비밀번호는 요청 때만 메모리에서 사용) ----- */
+  const REVIEW_WORKER_MESSAGES = {
+    unauthorized: '로그인이 필요해요. 다시 로그인해 주세요.',
+    invalid_token: '로그인이 만료됐어요. 다시 로그인해 주세요.',
+    subscription_required: '구독권이 필요해요. 오픈카톡으로 문의해 주세요.',
+    captcha_required: '보안문자(캡차) 또는 2단계 인증이 떠 자동 로그인을 할 수 없어요. 잠시 후 다시 시도하거나 매장명을 직접 입력해 주세요.',
+    invalid_credentials: '아이디 또는 비밀번호가 맞지 않아요. 다시 확인해 주세요.',
+    validation_error: '아이디와 비밀번호를 다시 확인해 주세요.',
+    consent_required: '계정 연동 동의가 필요해요.',
+    parse_failed: '로그인은 됐지만 매장 목록을 찾지 못했어요. 매장명을 직접 입력해 주세요.',
+    timeout: '매장 정보를 불러오는 시간이 너무 오래 걸려요. 잠시 후 다시 시도해 주세요.',
+    blocked: '플랫폼에서 자동 접속을 막았어요. 잠시 후 다시 시도해 주세요.',
+    network: '연동 서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.'
+  };
+
+  function workerApiUrl() {
+    const raw = String(CFG.WORKER_API_URL || '').trim();
+    return raw.replace(/\/+$/, '');
+  }
+
+  // 행의 비밀번호 입력칸을 즉시 비우고 다시 가림 상태로 되돌립니다.
+  function clearReviewRowPassword(row) {
+    if (!row) return;
+    const pwInput = row.querySelector('[data-review-account-pw]');
+    if (!pwInput) return;
+    pwInput.value = '';
+    const wrap = pwInput.closest('.pw-field');
+    if (wrap) {
+      const toggle = wrap.querySelector('.pw-toggle');
+      if (pwInput.type !== 'password') pwInput.type = 'password';
+      applyPasswordToggleState(toggle, false);
+    }
+  }
+
+  function setReviewFetchStatus(row, kind, text) {
+    const el = row ? row.querySelector('[data-review-account-fetch-status]') : null;
+    if (!el) return;
+    if (!text) {
+      el.hidden = true;
+      el.textContent = '';
+      el.className = 'review-fetch-status';
+      return;
+    }
+    el.hidden = false;
+    el.textContent = text;
+    el.className = `review-fetch-status is-${kind}`;
+  }
+
+  function setReviewFetchLoading(row, loading) {
+    const btn = row ? row.querySelector('[data-review-account-fetch]') : null;
+    if (!btn) return;
+    row.classList.toggle('is-fetching', Boolean(loading));
+    btn.disabled = Boolean(loading);
+    btn.setAttribute('aria-busy', loading ? 'true' : 'false');
+    const label = btn.querySelector('.review-fetch-label');
+    if (label) label.textContent = loading ? '매장 확인 중…' : '매장 자동 불러오기';
+  }
+
+  async function fetchStoresFromWorker(row) {
+    if (!row) return;
+    const s = state.session;
+    if (!s) {
+      toast('로그인 후 이용할 수 있어요');
+      return;
+    }
+    const sel = row.querySelector('[data-review-account-platform]');
+    const idInput = row.querySelector('[data-review-account-id]');
+    const pwInput = row.querySelector('[data-review-account-pw]');
+    const storeInput = row.querySelector('[data-review-account-store]');
+    const sis = row.querySelector('[data-review-account-sis]');
+    const sisBox = row.querySelector('.review-account-sis-box');
+    const sisArea = row.querySelector('[data-review-account-sis-stores]');
+    if (!sel || !idInput || !pwInput) return;
+
+    const platform = sel.value === 'coupang' ? 'coupang' : 'baemin';
+    const loginId = String(idInput.value || '').trim();
+    const password = String(pwInput.value || '');
+    row.classList.remove('is-invalid');
+
+    if (!loginId) {
+      setReviewFetchStatus(row, 'error', '아이디를 먼저 입력해 주세요.');
+      try { idInput.focus(); } catch (e) { /* noop */ }
+      return;
+    }
+    if (!password) {
+      setReviewFetchStatus(row, 'error', '비밀번호를 입력해 주세요.');
+      try { pwInput.focus(); } catch (e) { /* noop */ }
+      return;
+    }
+
+    const base = workerApiUrl();
+    if (!base) {
+      // 연동 서버 주소가 없으면 성공으로 꾸미지 않고 정직하게 안내만 합니다.
+      setReviewFetchStatus(row, 'info', '연동 서버 주소가 아직 연결되지 않았어요. 배포된 서버 주소를 config.js의 WORKER_API_URL에 입력하면 자동으로 매장을 불러옵니다.');
+      toast('연동 서버 주소(WORKER_API_URL)가 아직 설정되지 않았어요.');
+      return;
+    }
+    if (row.classList.contains('is-fetching')) return;
+
+    setReviewFetchLoading(row, true);
+    setReviewFetchStatus(row, '', '');
+
+    const token = s.token || '';
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) { /* noop */ } }, 60000) : null;
+    let res = null;
+    let data = null;
+    let networkError = false;
+    try {
+      res = await fetch(`${base}/api/stores/discover`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({ platform, login_id: loginId, password }),
+        signal: ctrl ? ctrl.signal : undefined
+      });
+      try { data = await res.json(); } catch (e) { data = null; }
+    } catch (err) {
+      // 비밀번호나 토큰은 오류 로그에도 남기지 않습니다.
+      networkError = true;
+    } finally {
+      if (timer) clearTimeout(timer);
+      setReviewFetchLoading(row, false);
+    }
+
+    if (networkError) {
+      setReviewFetchStatus(row, 'error', REVIEW_WORKER_MESSAGES.network);
+      return;
+    }
+    if (!res || !res.ok || !data || data.ok !== true) {
+      const code = (data && data.error) ? String(data.error) : (res && res.status === 401 ? 'unauthorized' : 'network');
+      const msg = REVIEW_WORKER_MESSAGES[code] || (data && data.message) || '매장 정보를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.';
+      setReviewFetchStatus(row, 'error', msg);
+      if (code === 'invalid_token' || code === 'unauthorized') toast(msg, 'error');
+      return;
+    }
+
+    const stores = Array.isArray(data.stores) ? data.stores.filter((x) => x && x.name) : [];
+    const names = stores.map((x) => String(x.name).trim()).filter(Boolean);
+    if (!names.length) {
+      setReviewFetchStatus(row, 'warn', '매장을 찾지 못했어요. 매장명을 직접 입력해 주세요.');
+      return;
+    }
+    const multi = names.length > 1;
+    if (storeInput) {
+      storeInput.value = (multi ? names.join(', ') : names[0]).slice(0, 80);
+    }
+    if (sis) sis.checked = multi;
+    if (sisBox) sisBox.hidden = !multi;
+    if (sisArea) sisArea.value = multi ? `${names.join(', ')} — ${names.length}곳`.slice(0, 200) : '';
+
+    // 성공: 비밀번호 입력칸을 즉시 비우고 다시 가림 상태로 되돌립니다.
+    clearReviewRowPassword(row);
+    setReviewFetchStatus(row, 'success', `매장 ${names.length}곳 자동 조회 완료`);
+    toast(`매장 ${names.length}곳을 불러왔어요`);
   }
 
   /* ----- 동의 배지 · 오류 · 전문 모달 ----- */
@@ -3912,7 +4120,12 @@
     if (!panel) return;
     const onTab = state.category === REVIEW_AUTO_TAB && Boolean(state.session);
     panel.hidden = !onTab;
-    if (!onTab) return;
+    if (!onTab) {
+      // 탭을 벗어나면 화면에 남아 있던 비밀번호도 즉시 비웁니다.
+      const accList = $('reviewAccountList');
+      if (accList) accList.querySelectorAll('[data-review-account]').forEach(clearReviewRowPassword);
+      return;
+    }
     const loading = $('reviewAutoLoading');
     const lockedEl = $('reviewAutoLocked');
     const activeEl = $('reviewAutoActive');
@@ -8805,7 +9018,12 @@
     if (reviewAccountListEl) {
       reviewAccountListEl.addEventListener('click', (event) => {
         const del = event.target && event.target.closest ? event.target.closest('[data-review-account-del]') : null;
-        if (del) removeReviewAccountRow(del);
+        if (del) { removeReviewAccountRow(del); return; }
+        const fetchBtn = event.target && event.target.closest ? event.target.closest('[data-review-account-fetch]') : null;
+        if (fetchBtn) {
+          fetchStoresFromWorker(fetchBtn.closest('[data-review-account]'));
+          return;
+        }
       });
       reviewAccountListEl.addEventListener('change', (event) => {
         const t = event.target;
@@ -9308,7 +9526,7 @@
     reviewAccounts: () => collectReviewAccountRows().filter((r) => r.account_id),
     consentAgreed: () => Boolean($('reviewConsentAgree') && $('reviewConsentAgree').checked),
     openConsentModal: () => openConsentModal(),
-    version: '2.12.0'
+    version: '2.13.0'
   };
 
   init().catch((err) => {

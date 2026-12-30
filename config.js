@@ -22,6 +22,12 @@ window.BOSS_TALK_CONFIG = {
   SUPABASE_ANON_KEY: 'sb_publishable_2TaR6L-MER7uM8PUV6A31g_WnwSMSmK',
   DEMO_MODE_WHEN_EMPTY: true,
 
+  // 매장 자동 불러오기 연동 서버 주소 (boss-talk-worker, 예: 'https://worker.example.com')
+  // · 비워 두면 리뷰 자동 답글 탭에서 '연동 서버 주소가 아직 연결되지 않았어요' 안내만 표시합니다.
+  // · 설정하면 계정 행의 '매장 자동 불러오기' 버튼이 이 주소의 /api/stores/discover 로만
+  //   아이디·비밀번호를 HTTPS 전송합니다(비밀번호는 DB·브라우저 저장소에 저장되지 않음).
+  WORKER_API_URL: '',
+
   // 관리자 계정 (아이디는 공개 가능, 비밀번호는 랜덤 솔트 + SHA-256 해시만 저장)
   adminAccount: {
     id: 'dldydtjq159',
