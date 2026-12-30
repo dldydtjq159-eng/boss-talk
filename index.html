@@ -26,9 +26,9 @@
 <meta name="description" content="김경영 요리연구소 사장님 톡 — 배달·자영업 사장님 소통방 &amp; 자료실. 매출·정산, 배민, 쿠팡, 식자재, 리뷰 대응·리뷰 자동 답글, 자료 공유까지">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-<link rel="stylesheet" href="style.css?v=2.14.2">
-<link rel="stylesheet" href="store-control.css?v=2.14.2">
-<link rel="stylesheet" href="layout-v2140.css?v=2.14.2">
+<link rel="stylesheet" href="style.css?v=2.14.3">
+<link rel="stylesheet" href="store-control.css?v=2.14.3">
+<link rel="stylesheet" href="layout-v2140.css?v=2.14.3">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2316181D'/%3E%3Crect x='0' y='0' width='8' height='64' fill='%23E23744'/%3E%3Cpath d='M18 20h34a5 5 0 0 1 5 5v17a5 5 0 0 1-5 5H37l-9 8v-8H18a5 5 0 0 1-5-5V25a5 5 0 0 1 5-5z' fill='%23F5C76A'/%3E%3Cpath d='M24 29h22M24 36h14' stroke='%2316181D' stroke-width='3.5' stroke-linecap='round'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -77,7 +77,7 @@
       </button>
     </div>
     <button class="auth-btn sb-login" id="sbLoginBtn" type="button">로그인</button>
-    <span class="sb-ver" id="sbVer">김경영 요리연구소 · 사장님 톡 v2.14.2</span>
+    <span class="sb-ver" id="sbVer">김경영 요리연구소 · 사장님 톡 v2.14.3</span>
   </div>
 </aside>
 
@@ -147,6 +147,11 @@
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="2"/><rect x="14" y="4" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><path d="M17.5 14.5v6M14.5 17.5h6"/></svg>
           <span>게시판 관리</span>
           <span class="admin-bar-sub" aria-hidden="true">추가·삭제</span>
+        </button>
+        <button class="admin-bar-btn admin-bar-trash-btn" id="adminBarTrashBtn" type="button" hidden aria-label="휴지통 열기">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M9.5 7V4.5h5V7"/><path d="M6.5 7l1 12.5a1.5 1.5 0 0 0 1.5 1.5h6a1.5 1.5 0 0 0 1.5-1.5l1-12.5"/><path d="M10 11v6M14 11v6"/></svg>
+          <span>휴지통</span>
+          <span class="admin-bar-count" data-trash-count="1" hidden>0</span>
         </button>
       </div>
     </div>
@@ -260,7 +265,7 @@
           </span>
           <div class="recipe-bar-text">
             <strong>레시피</strong>
-            <span>재료·소스 그램수를 넣고 배수(×0.5~×5)로 한 번에 환산해요</span>
+            <span>재료·소스 양(g·kg·ml·L)을 넣고 배수(×0.5~×5)로 한 번에 환산해요</span>
           </div>
           <button class="btn btn-primary recipe-write-btn" id="recipeWriteBtn" type="button">+ 레시피 쓰기</button>
         </div>
@@ -562,6 +567,23 @@
       <div class="review-error" id="reviewAutoError" hidden></div>
     </section>
 
+    <!-- ================= v2.14.3 휴지통 (최고 관리자 전용 · 7일 보관 · 복원 · 영구삭제) ================= -->
+    <section class="trash-panel" id="trashPanel" hidden aria-label="휴지통">
+      <div class="trash-head">
+        <div class="trash-head-main">
+          <p class="trash-eyebrow">관리자 도구 · 최고 관리자 전용</p>
+          <h2 class="trash-title">🗑️ 휴지통</h2>
+          <p class="trash-desc">삭제된 글은 7일 동안 보관된 뒤 자동으로 영구 삭제됩니다. (최고 관리자 전용)</p>
+        </div>
+        <div class="trash-head-actions">
+          <span class="trash-count" id="trashCount">보관 중 0개</span>
+          <button class="btn btn-danger-outline btn-sm" id="trashEmptyBtn" type="button">휴지통 비우기</button>
+        </div>
+      </div>
+      <div class="trash-list" id="trashList"></div>
+      <div class="trash-empty" id="trashEmpty" hidden></div>
+    </section>
+
     <!-- ================= 배민 게시판 배너 (배민 탭에서만 표시) ================= -->
     <div class="platform-banner platform-banner--baemin" id="baeminBanner" hidden role="note" aria-label="배민 게시판 안내">
       <span class="platform-badge" aria-hidden="true">배민</span>
@@ -650,7 +672,7 @@
     </div>
 
     <footer class="app-footer">
-      <p class="footer-brand">김경영 요리연구소 · 사장님 톡 <span class="footer-version" id="footerVersion">v2.14.2</span></p>
+      <p class="footer-brand">김경영 요리연구소 · 사장님 톡 <span class="footer-version" id="footerVersion">v2.14.3</span></p>
       <p class="footer-preview" id="previewNote" hidden>
         지금은 미리보기 모드예요. 작성한 글·댓글·계정·파일은 이 브라우저에만 저장돼요.
         실제 DB 연결 방법은 <code>README.md</code>를 참고하세요.
@@ -831,7 +853,7 @@
 <!-- ================= 내 계정 시트 ================= -->
 <div class="overlay overlay-center" id="accountOverlay" hidden>
   <div class="dialog account-dialog" role="dialog" aria-modal="true" aria-labelledby="accountNickname">
-    <div class="account-head">
+    <div class="account-head acct-compact">
       <span class="account-avatar" id="accountAvatar" aria-hidden="true">?</span>
       <div class="account-info">
         <div class="account-title-row">
@@ -841,12 +863,28 @@
         <p class="account-userid" id="accountUserId">@아이디</p>
       </div>
     </div>
-    <p class="dialog-desc account-note">로그인한 계정으로 글·댓글·자료실 업로드가 가능해요. 비밀번호는 해시로만 보관됩니다.</p>
-    <button class="btn btn-role" id="accountRoleBtn" type="button" hidden>
+    <p class="dialog-desc account-note acct-compact">로그인한 계정으로 글·댓글·자료실 업로드가 가능해요. 비밀번호는 해시로만 보관됩니다.</p>
+    <button class="btn btn-role acct-compact" id="accountRoleBtn" type="button" hidden>
       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.4-2.9 8.2-7 9.6-4.1-1.4-7-5.2-7-9.6V6z"/><path d="M9 12l2 2 4-4"/></svg>
       <span>회원 · 권한 관리</span>
     </button>
 
+    <!-- v2.14.3 컴팩트 프로필: 2차 비밀번호 상태 + 비밀번호 설정 버튼 -->
+    <div class="profile-status-row acct-compact" id="profileSecurityRow">
+      <span class="profile-status-label">2차 비밀번호</span>
+      <span class="acct-status-badge" id="profileSecondPwStatus" aria-live="polite">확인 중…</span>
+    </div>
+    <button class="btn btn-quiet btn-block profile-security-btn acct-compact" id="openSecurityBtn" type="button">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="10.5" width="16" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.5" r="1.3"/></svg>
+      <span>비밀번호 설정</span>
+    </button>
+
+    <!-- v2.14.3 비밀번호 설정 뷰: '비밀번호 설정' 버튼을 누르면 열립니다 (기존 v2.14.2 보안 설정 그대로) -->
+    <div class="account-security-view" id="accountSecurityView" hidden>
+    <button class="profile-back-btn" id="securityBackBtn" type="button">
+      <span aria-hidden="true">←</span>
+      <span>프로필로 돌아가기</span>
+    </button>
     <!-- v2.14.2 보안 설정: 비밀번호 변경 · 선택형 2차 비밀번호 -->
     <section class="acct-sec" id="pwChangeSection" aria-labelledby="pwChangeTitle">
       <h3 class="acct-sec-title" id="pwChangeTitle">비밀번호 변경</h3>
@@ -920,6 +958,7 @@
         </div>
       </form>
     </section>
+    </div>
 
     <div class="dialog-actions account-actions">
       <button class="btn btn-quiet" id="accountLogout" type="button">로그아웃</button>
@@ -1028,7 +1067,7 @@
           <input id="composeRecipeBase" class="input" type="text" maxlength="20" placeholder="1회 기준" autocomplete="off">
         </div>
         <div class="field field-plain">
-          <span class="label">재료 · 소스 <em class="label-opt">이름 · 양 · 단위 (g / ml / 큰술 …)</em></span>
+          <span class="label">재료 · 소스 <em class="label-opt">이름 · 양 · 단위 (g / kg / ml / L …)</em></span>
           <div class="recipe-rows" id="composeRecipeRows"></div>
           <button type="button" class="btn btn-quiet btn-sm recipe-add" id="composeRecipeAddRow">+ 재료/소스 추가</button>
           <p class="field-error" id="composeRecipeItemsError" role="alert"></p>
@@ -1087,7 +1126,7 @@
         <input id="recipeBase" class="input" type="text" maxlength="20" placeholder="1회 기준" autocomplete="off">
       </div>
       <div class="field field-plain">
-        <span class="label">재료 · 소스 <em class="label-opt">이름 · 양 · 단위 (g / ml / 큰술 …)</em></span>
+        <span class="label">재료 · 소스 <em class="label-opt">이름 · 양 · 단위 (g / kg / ml / L …)</em></span>
         <div class="recipe-rows" id="recipeRows"></div>
         <button type="button" class="btn btn-quiet btn-sm recipe-add" id="recipeAddRow">+ 재료/소스 추가</button>
         <p class="field-error" id="recipeItemsError" role="alert"></p>
@@ -1408,10 +1447,10 @@
   </div>
 </div>
 
-<script src="config.js?v=2.14.2"></script>
-<script src="dashboard.js?v=2.14.2"></script>
-<script src="menu-catalog.js?v=2.14.2"></script>
-<script src="store-control.js?v=2.14.2"></script>
-<script src="app.js?v=2.14.2"></script>
+<script src="config.js?v=2.14.3"></script>
+<script src="dashboard.js?v=2.14.3"></script>
+<script src="menu-catalog.js?v=2.14.3"></script>
+<script src="store-control.js?v=2.14.3"></script>
+<script src="app.js?v=2.14.3"></script>
 </body>
 </html>

@@ -44,8 +44,20 @@ create table if not exists public.posts (
   body text not null check (char_length(btrim(body)) between 1 and 5000),
   nickname text not null check (char_length(btrim(nickname)) between 1 and 12),
   author_id text not null check (char_length(btrim(author_id)) between 1 and 20),
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  -- v2.14.3 휴지통(소프트 삭제): deleted_at 에 값이 있으면 휴지통에 보관 중 (7일 뒤 자동 영구 삭제)
+  deleted_at timestamptz default null,
+  deleted_by_user_id text default null,
+  deleted_by_nickname text default null
 );
+
+-- v2.14.3 기존 DB에 휴지통(소프트 삭제) 컬럼이 없으면 추가합니다.
+alter table public.posts add column if not exists deleted_at timestamptz default null;
+alter table public.posts add column if not exists deleted_by_user_id text default null;
+alter table public.posts add column if not exists deleted_by_nickname text default null;
+comment on column public.posts.deleted_at is '소프트 삭제 시각 (NULL = 정상 글 · 값이 있으면 휴지통에 보관 중 · 7일 뒤 자동 영구 삭제)';
+comment on column public.posts.deleted_by_user_id is '글을 삭제한 계정 아이디 (휴지통)';
+comment on column public.posts.deleted_by_nickname is '글을 삭제한 계정 닉네임 (휴지통)';
 
 -- 기존 DB의 카테고리 체크 제약을 '1~12자 이름이면 모두 허용'으로 완화합니다.
 -- · 이전 통합 카테고리('배민·쿠팡') 글이 있으면 지우지 않고 '배민'으로 옮겨 보존합니다.
@@ -321,6 +333,7 @@ alter table public.review_auto_settings enable row level security;
 create index if not exists posts_created_at_idx on public.posts (created_at desc);
 create index if not exists posts_category_created_at_idx on public.posts (category, created_at desc);
 create index if not exists posts_author_id_idx on public.posts (author_id);
+create index if not exists posts_deleted_at_idx on public.posts (deleted_at);
 create index if not exists comments_post_id_created_at_idx on public.comments (post_id, created_at asc);
 create index if not exists post_likes_post_id_idx on public.post_likes (post_id);
 create index if not exists files_post_id_idx on public.files (post_id);
@@ -403,11 +416,28 @@ alter table public.login_challenges enable row level security;
 alter table public.memos enable row level security;
 alter table public.review_auto_settings enable row level security;
 
+-- v2.14.3 휴지통: 삭제되지 않은 글인지 확인하는 내부 helper (RLS 정책 전용 · SECURITY DEFINER)
+create or replace function public.post_is_live(p_post_id bigint)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.posts p
+    where p.id = p_post_id and p.deleted_at is null
+  );
+$$;
+revoke all on function public.post_is_live(bigint) from public;
+grant execute on function public.post_is_live(bigint) to anon, authenticated;
+
+-- v2.14.3 휴지통: 삭제된 글(deleted_at is not null)은 anon/authenticated 에게 절대 노출되지 않습니다.
 drop policy if exists "posts_select_anon" on public.posts;
 create policy "posts_select_anon"
   on public.posts for select
   to anon, authenticated
-  using (true);
+  using (deleted_at is null);
 
 drop policy if exists "posts_insert_anon" on public.posts;
 create policy "posts_insert_anon"
@@ -419,25 +449,32 @@ drop policy if exists "comments_select_anon" on public.comments;
 create policy "comments_select_anon"
   on public.comments for select
   to anon, authenticated
-  using (true);
+  using (public.post_is_live(post_id));
 
 drop policy if exists "comments_insert_anon" on public.comments;
 create policy "comments_insert_anon"
   on public.comments for insert
   to anon, authenticated
-  with check (char_length(btrim(author_id)) between 1 and 20);
+  with check (
+    char_length(btrim(author_id)) between 1 and 20
+    and public.post_is_live(post_id)
+  );
 
 drop policy if exists "post_likes_select_anon" on public.post_likes;
 create policy "post_likes_select_anon"
   on public.post_likes for select
   to anon, authenticated
-  using (true);
+  using (public.post_is_live(post_id));
 
 drop policy if exists "post_likes_insert_anon" on public.post_likes;
 create policy "post_likes_insert_anon"
   on public.post_likes for insert
   to anon, authenticated
-  with check (client_id is not null and char_length(client_id) between 4 and 64);
+  with check (
+    client_id is not null
+    and char_length(client_id) between 4 and 64
+    and public.post_is_live(post_id)
+  );
 
 drop policy if exists "post_likes_delete_anon" on public.post_likes;
 create policy "post_likes_delete_anon"
@@ -449,7 +486,7 @@ drop policy if exists "files_select_anon" on public.files;
 create policy "files_select_anon"
   on public.files for select
   to anon, authenticated
-  using (true);
+  using (public.post_is_live(post_id));
 
 drop policy if exists "files_insert_anon" on public.files;
 create policy "files_insert_anon"
@@ -459,6 +496,7 @@ create policy "files_insert_anon"
     char_length(file_name) between 1 and 200
     and size_bytes > 0
     and char_length(storage_path) between 1 and 300
+    and public.post_is_live(post_id)
   );
 
 -- ---------------------------------------------------------
@@ -964,7 +1002,31 @@ begin
 end;
 $$;
 
--- 5-4) 글 삭제: 세션 토큰이 작성자 본인 또는 관리자일 때만
+-- 5-3-6) v2.14.3 만료된 휴지통 글 자동 영구 삭제 helper
+--    · deleted_at < now() - interval '7 days' 인 글을 posts 에서 DELETE
+--    · 댓글·좋아요·첨부 메타데이터는 on delete cascade 로 함께 정리
+--    · 내부 전용: anon/authenticated 는 직접 실행할 수 없습니다.
+create or replace function public.purge_expired_trash()
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_count int := 0;
+begin
+  delete from public.posts
+  where deleted_at is not null
+    and deleted_at < now() - interval '7 days';
+  get diagnostics v_count = row_count;
+  return v_count;
+end;
+$$;
+revoke all on function public.purge_expired_trash() from public, anon, authenticated;
+
+-- 5-4) 글 삭제(휴지통 이동 · Soft Delete): 세션 토큰이 작성자 본인 또는 관리자일 때만
+--    · 실제 DELETE 대신 deleted_at / deleted_by_user_id / deleted_by_nickname 을 기록합니다.
+--    · 만료된 휴지통 글을 먼저 정리해 항상 7일 지난 글이 남지 않게 합니다.
 create or replace function public.delete_post_as(p_post_id bigint, p_token text)
 returns boolean
 language plpgsql
@@ -980,14 +1042,220 @@ begin
     return false;
   end if;
 
+  perform public.purge_expired_trash();
+
   if v_acc.role = 'admin' then
-    delete from public.posts where id = p_post_id;
+    update public.posts
+    set deleted_at = now(),
+        deleted_by_user_id = v_acc.user_id,
+        deleted_by_nickname = v_acc.nickname
+    where id = p_post_id
+      and deleted_at is null;
   else
-    delete from public.posts where id = p_post_id and author_id = v_acc.user_id;
+    update public.posts
+    set deleted_at = now(),
+        deleted_by_user_id = v_acc.user_id,
+        deleted_by_nickname = v_acc.nickname
+    where id = p_post_id
+      and author_id = v_acc.user_id
+      and deleted_at is null;
   end if;
 
   get diagnostics v_deleted = row_count;
   return v_deleted > 0;
+end;
+$$;
+
+-- 5-4a-1) v2.14.3 휴지통 목록 — 최고 관리자(dldydtjq159) 전용
+--    · 호출 시 만료된 휴지통 글을 먼저 자동 영구 삭제
+--    · 삭제자 아이디·닉네임, 삭제 시각, 만료 시각, 남은 보관일(D-7~D-1), 첨부 정보 포함
+create or replace function public.list_trash_posts_as(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_purged int := 0;
+  v_posts jsonb;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if v_acc.user_id <> 'dldydtjq159' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  v_purged := public.purge_expired_trash();
+
+  select coalesce(jsonb_agg(
+    jsonb_build_object(
+      'id', p.id,
+      'category', p.category,
+      'title', p.title,
+      'body', p.body,
+      'nickname', p.nickname,
+      'author_id', p.author_id,
+      'created_at', p.created_at,
+      'deleted_at', p.deleted_at,
+      'deleted_by_user_id', p.deleted_by_user_id,
+      'deleted_by_nickname', p.deleted_by_nickname,
+      'expires_at', p.deleted_at + interval '7 days',
+      'days_left', greatest(1, least(7, ceil(extract(epoch from ((p.deleted_at + interval '7 days') - now())) / 86400.0)::int)),
+      'file', (
+        select jsonb_build_object(
+          'id', f.id,
+          'file_name', f.file_name,
+          'mime_type', f.mime_type,
+          'size_bytes', f.size_bytes,
+          'storage_path', f.storage_path,
+          'created_at', f.created_at
+        )
+        from public.files f
+        where f.post_id = p.id
+        limit 1
+      )
+    ) order by p.deleted_at desc, p.id desc
+  ), '[]'::jsonb) into v_posts
+  from public.posts p
+  where p.deleted_at is not null;
+
+  return jsonb_build_object(
+    'ok', true,
+    'posts', v_posts,
+    'count', jsonb_array_length(v_posts),
+    'purged', v_purged
+  );
+end;
+$$;
+
+-- 5-4a-2) v2.14.3 휴지통 글 복원 — 최고 관리자(dldydtjq159) 전용
+--    · 원래 게시판·내용·첨부·레시피·작성 시각 그대로 복원
+create or replace function public.restore_post_as(p_token text, p_post_id text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_id bigint;
+  v_row public.posts%rowtype;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if v_acc.user_id <> 'dldydtjq159' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  begin
+    v_id := btrim(coalesce(p_post_id, ''))::bigint;
+  exception when others then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_id');
+  end;
+  if v_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_id');
+  end if;
+
+  perform public.purge_expired_trash();
+
+  update public.posts
+  set deleted_at = null,
+      deleted_by_user_id = null,
+      deleted_by_nickname = null
+  where id = v_id
+    and deleted_at is not null
+  returning * into v_row;
+
+  if v_row.id is null then
+    if exists (select 1 from public.posts where id = v_id) then
+      return jsonb_build_object('ok', false, 'reason', 'not_in_trash');
+    end if;
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  return jsonb_build_object(
+    'ok', true,
+    'id', v_row.id,
+    'category', v_row.category,
+    'title', v_row.title
+  );
+end;
+$$;
+
+-- 5-4a-3) v2.14.3 휴지통 글 영구 삭제 — 최고 관리자(dldydtjq159) 전용
+create or replace function public.permanently_delete_post_as(p_token text, p_post_id text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_id bigint;
+  v_deleted_id bigint;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if v_acc.user_id <> 'dldydtjq159' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  begin
+    v_id := btrim(coalesce(p_post_id, ''))::bigint;
+  exception when others then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_id');
+  end;
+  if v_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_id');
+  end if;
+
+  perform public.purge_expired_trash();
+
+  delete from public.posts
+  where id = v_id
+    and deleted_at is not null
+  returning id into v_deleted_id;
+
+  if v_deleted_id is null then
+    if exists (select 1 from public.posts where id = v_id) then
+      return jsonb_build_object('ok', false, 'reason', 'not_in_trash');
+    end if;
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  return jsonb_build_object('ok', true, 'id', v_deleted_id);
+end;
+$$;
+
+-- 5-4a-4) v2.14.3 휴지통 비우기 — 최고 관리자(dldydtjq159) 전용
+create or replace function public.empty_trash_as(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_count int := 0;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if v_acc.user_id <> 'dldydtjq159' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  delete from public.posts where deleted_at is not null;
+  get diagnostics v_count = row_count;
+  return jsonb_build_object('ok', true, 'deleted', v_count);
 end;
 $$;
 
@@ -1023,15 +1291,17 @@ begin
   end if;
 
   if v_acc.role = 'admin' then
-    update public.posts set title = v_title, body = p_body where id = p_post_id returning * into v_row;
+    update public.posts set title = v_title, body = p_body
+    where id = p_post_id and deleted_at is null
+    returning * into v_row;
   else
     update public.posts set title = v_title, body = p_body
-    where id = p_post_id and author_id = v_acc.user_id
+    where id = p_post_id and author_id = v_acc.user_id and deleted_at is null
     returning * into v_row;
   end if;
 
   if v_row.id is null then
-    if exists (select 1 from public.posts where id = p_post_id) then
+    if exists (select 1 from public.posts where id = p_post_id and deleted_at is null) then
       return jsonb_build_object('ok', false, 'reason', 'forbidden');
     end if;
     return jsonb_build_object('ok', false, 'reason', 'not_found');
@@ -2396,6 +2666,10 @@ revoke all on function public.get_my_security_status_as(text) from public;
 revoke all on function public.resolve_account_by_token(text) from public, anon, authenticated;
 revoke all on function public.delete_post_as(bigint, text) from public;
 revoke all on function public.update_post_as(bigint, text, text, text) from public;
+revoke all on function public.list_trash_posts_as(text) from public;
+revoke all on function public.restore_post_as(text, text) from public;
+revoke all on function public.permanently_delete_post_as(text, text) from public;
+revoke all on function public.empty_trash_as(text) from public;
 revoke all on function public.delete_comment_as(bigint, text) from public;
 revoke all on function public.get_dashboard_snapshot(text) from public;
 revoke all on function public.account_subscription_info(text, timestamptz) from public, anon, authenticated;
@@ -2429,6 +2703,10 @@ grant execute on function public.set_my_second_password_as(text, text, text) to 
 grant execute on function public.get_my_security_status_as(text) to anon, authenticated;
 grant execute on function public.delete_post_as(bigint, text) to anon, authenticated;
 grant execute on function public.update_post_as(bigint, text, text, text) to anon, authenticated;
+grant execute on function public.list_trash_posts_as(text) to anon, authenticated;
+grant execute on function public.restore_post_as(text, text) to anon, authenticated;
+grant execute on function public.permanently_delete_post_as(text, text) to anon, authenticated;
+grant execute on function public.empty_trash_as(text) to anon, authenticated;
 grant execute on function public.delete_comment_as(bigint, text) to anon, authenticated;
 grant execute on function public.get_dashboard_snapshot(text) to anon, authenticated;
 grant execute on function public.set_account_subscription_as_admin(text, text, timestamptz, text) to anon, authenticated;

@@ -61,7 +61,8 @@
     '매장 ON·OFF': '매장 영업 ON/OFF · 24시간 임시중지 (관리자)',
     '배민': '배민 정산·매출·리뷰 전용 탭',
     '쿠팡': '쿠팡이츠 정산·매출·리뷰 전용 탭',
-    '자료실': '파일 자료 모음'
+    '자료실': '파일 자료 모음',
+    '휴지통': '삭제된 글 7일 보관 · 복원 · 영구삭제 (최고 관리자 전용)'
   };
   // boards 에 넣을 수 없는 이름 (고정 탭 + 예전 통합 카테고리)
   const LOCKED_BOARD_NAMES = FIXED_TABS.concat(['배민·쿠팡']);
@@ -79,8 +80,12 @@
     active: '연동 완료'
   };
   LOCKED_BOARD_NAMES.push(REVIEW_AUTO_TAB);
-  // 배민·쿠팡 등 전용 탭, 매장 ON·OFF·리뷰 자동 답글은 관리/기능 화면이라 글쓰기를 막습니다
-  const FIXED_READONLY_TABS = ['배민', '쿠팡', '매장 ON·OFF', REVIEW_AUTO_TAB];
+  // v2.14.3 휴지통 — 삭제한 글을 7일 보관·복원·영구삭제하는 최고 관리자(dldydtjq159) 전용 화면
+  const TRASH_TAB = '휴지통';
+  const TRASH_RETENTION_DAYS = 7;
+  LOCKED_BOARD_NAMES.push(TRASH_TAB);
+  // 배민·쿠팡 등 전용 탭, 매장 ON·OFF·리뷰 자동 답글·휴지통은 관리/기능 화면이라 글쓰기를 막습니다
+  const FIXED_READONLY_TABS = ['배민', '쿠팡', '매장 ON·OFF', REVIEW_AUTO_TAB, TRASH_TAB];
   // 일반 게시판이지만 관리자에게는 배민+쿠팡 통합 매출·정산 대시보드 탭으로 보이는 게시판(내부 키 고정)
   const COMBINED_TAB = '매출·정산';
   const DEFAULT_BOARDS = [
@@ -113,7 +118,15 @@
      · 마커가 없거나 깨진 글은 지금처럼 일반 글로 보여 줍니다. */
   const RECIPE_CATEGORY = '레시피';
   const RECIPE_MARKER = '<!--RECIPE_V1:';
-  const RECIPE_UNITS = ['g', 'ml', '큰술', '작은술', '개', '팩', '봉', '적당량'];
+  // v2.14.3 단위 선택 드롭다운 — g · kg · ml · L · 개 · 통 · 큰술 · 작은술 · 컵 · 봉 · 포 · 장 · 적당량 + 직접 입력
+  const RECIPE_UNIT_OPTIONS = ['g', 'kg', 'ml', 'L', '개', '통', '큰술', '작은술', '컵', '봉', '포', '장', '적당량'];
+  const RECIPE_CUSTOM_UNIT = '직접 입력';
+  const RECIPE_UNIT_MAX = 10;
+  function cleanRecipeUnit(raw, fallback) {
+    const u = String(raw == null ? '' : raw).trim().slice(0, RECIPE_UNIT_MAX);
+    if (!u || u === RECIPE_CUSTOM_UNIT) return fallback || 'g';
+    return u;
+  }
   const RECIPE_SCALES = [0.5, 1, 2, 3, 5];
   const RECIPE_DEFAULT_BASE = '1회 기준';
   const RECIPE_BODY_MAX = 5000;
@@ -298,6 +311,7 @@
 
   function isWriteBlocked(category) {
     if (!category || category === '전체' || category === '자료실') return false;
+    if (category === TRASH_TAB) return true;
     if (category === '원가율 계산') return false;
     if (FIXED_READONLY_TABS.includes(category)) return true;
     const board = boardByName(category);
@@ -465,6 +479,8 @@
     const role = roleInput || currentRole();
     const cat = String(category || '');
     if (!cat || role === 'guest') return false;
+    // v2.14.3 휴지통은 최고 관리자(dldydtjq159)만 접근할 수 있습니다
+    if (cat === TRASH_TAB) return role === 'admin' && Boolean(state.session && isOwnerId(state.session.userId));
     // '리뷰 자동 답글' 은 로그인한 모든 등급(admin·vip·member)에게 맨 끝 탭으로 보입니다
     if (cat === REVIEW_AUTO_TAB) return true;
     if (role === 'admin') return true;
@@ -550,6 +566,18 @@
       loadReviewAutoTab({ showPopup: false });
     } else if ($('reviewAutoPanel')) {
       $('reviewAutoPanel').hidden = true;
+    }
+    // v2.14.3 휴지통 — 최고 관리자만 목록·배지 갱신, 그 외에는 비움
+    if (isOwnerUser()) {
+      loadTrash({ silent: true });
+    } else {
+      state.trash = [];
+      state.trashCount = 0;
+      state.trashLoading = false;
+      state.trashError = '';
+      state.trashBusy = false;
+      updateTrashBadges();
+      if ($('trashPanel')) $('trashPanel').hidden = true;
     }
     maybeAutoShowCompetitorPopup();
   }
@@ -1108,6 +1136,20 @@
     };
   }
 
+  // v2.14.3 미리보기 모드: 7일 지난 휴지통 글을 영구 삭제(댓글·좋아요·첨부 cascade)하고 삭제한 개수 반환
+  function previewPurgeExpiredTrash(db) {
+    const cutoff = Date.now() - TRASH_RETENTION_DAYS * 86400000;
+    const expired = new Set((db.posts || [])
+      .filter((p) => p.deleted_at && new Date(p.deleted_at).getTime() < cutoff)
+      .map((p) => p.id));
+    if (!expired.size) return 0;
+    db.posts = db.posts.filter((p) => !expired.has(p.id));
+    db.comments = db.comments.filter((c) => !expired.has(c.post_id));
+    db.likes = db.likes.filter((l) => !expired.has(l.post_id));
+    db.files = db.files.filter((f) => !expired.has(f.post_id));
+    return expired.size;
+  }
+
   /* ===================== 저장소 어댑터: 미리보기 ===================== */
   const previewApi = {
     async listPosts(clientId) {
@@ -1120,6 +1162,7 @@
       const filesByPost = new Map();
       db.files.forEach((f) => filesByPost.set(f.post_id, f));
       return db.posts
+        .filter((p) => !p.deleted_at)
         .map((p) => ({
           id: p.id,
           category: normalizeCategory(p.category),
@@ -1139,7 +1182,7 @@
     async getPost(id, clientId) {
       const db = previewDb.read();
       const p = db.posts.find((x) => x.id === id);
-      if (!p) return null;
+      if (!p || p.deleted_at) return null;
       const comments = db.comments
         .filter((c) => c.post_id === id)
         .sort((a, b) => (new Date(a.created_at) - new Date(b.created_at)) || (a.id - b.id))
@@ -1218,7 +1261,7 @@
       if (!session) return { ok: false, reason: 'forbidden' };
       const db = previewDb.read();
       const post = db.posts.find((p) => p.id === id);
-      if (!post) return { ok: false, reason: 'not_found' };
+      if (!post || post.deleted_at) return { ok: false, reason: 'not_found' };
       const allowed = session.role === 'admin' || session.userId === post.author_id;
       if (!allowed) return { ok: false, reason: 'forbidden' };
       post.title = input.title;
@@ -1234,18 +1277,98 @@
       };
     },
 
+    // v2.14.3 글 삭제 = 소프트 삭제(휴지통 이동) — 서버 delete_post_as 와 같은 모델
     async deletePost(id, session) {
       const db = previewDb.read();
       const post = db.posts.find((p) => p.id === id);
-      if (!post) return { ok: false, reason: 'not_found' };
+      if (!post || post.deleted_at) return { ok: false, reason: 'not_found' };
       const allowed = session && (session.role === 'admin' || session.userId === post.author_id);
       if (!allowed) return { ok: false, reason: 'forbidden' };
-      db.posts = db.posts.filter((p) => p.id !== id);
-      db.comments = db.comments.filter((c) => c.post_id !== id);
-      db.likes = db.likes.filter((l) => l.post_id !== id);
-      db.files = db.files.filter((f) => f.post_id !== id);
+      previewPurgeExpiredTrash(db);
+      post.deleted_at = new Date().toISOString();
+      post.deleted_by_user_id = session.userId;
+      post.deleted_by_nickname = session.nickname || session.userId;
       previewDb.write(db);
       return { ok: true };
+    },
+
+    /* ----- 휴지통 (미리보기 모드 · 최고 관리자 전용 · 서버 RPC 와 같은 모델) ----- */
+    async listTrashPosts(session) {
+      if (!session || !session.userId) return { ok: false, reason: 'invalid_token' };
+      if (!isOwnerId(session.userId)) return { ok: false, reason: 'forbidden' };
+      const db = previewDb.read();
+      const purged = previewPurgeExpiredTrash(db);
+      if (purged) previewDb.write(db);
+      const now = Date.now();
+      const posts = db.posts
+        .filter((p) => p.deleted_at)
+        .map((p) => {
+          const exp = new Date(p.deleted_at).getTime() + TRASH_RETENTION_DAYS * 86400000;
+          const daysLeft = Math.max(1, Math.min(TRASH_RETENTION_DAYS, Math.ceil((exp - now) / 86400000) || 1));
+          const f = db.files.find((x) => x.post_id === p.id);
+          return {
+            id: p.id,
+            category: p.category,
+            title: p.title,
+            body: p.body,
+            nickname: p.nickname,
+            author_id: p.author_id || '',
+            created_at: p.created_at,
+            deleted_at: p.deleted_at,
+            deleted_by_user_id: p.deleted_by_user_id || '',
+            deleted_by_nickname: p.deleted_by_nickname || '',
+            expires_at: new Date(exp).toISOString(),
+            days_left: daysLeft,
+            file: previewFileToClient(f)
+          };
+        })
+        .sort((a, b) => (new Date(b.deleted_at) - new Date(a.deleted_at)) || (b.id - a.id));
+      return { ok: true, posts, count: posts.length, purged };
+    },
+
+    async restoreTrashPost(session, id) {
+      if (!session || !session.userId) return { ok: false, reason: 'invalid_token' };
+      if (!isOwnerId(session.userId)) return { ok: false, reason: 'forbidden' };
+      const db = previewDb.read();
+      previewPurgeExpiredTrash(db);
+      const post = db.posts.find((p) => p.id === Number(id));
+      if (!post) { previewDb.write(db); return { ok: false, reason: 'not_found' }; }
+      if (!post.deleted_at) { previewDb.write(db); return { ok: false, reason: 'not_in_trash' }; }
+      post.deleted_at = null;
+      post.deleted_by_user_id = null;
+      post.deleted_by_nickname = null;
+      previewDb.write(db);
+      return { ok: true, id: post.id, category: post.category, title: post.title };
+    },
+
+    async permanentlyDeleteTrashPost(session, id) {
+      if (!session || !session.userId) return { ok: false, reason: 'invalid_token' };
+      if (!isOwnerId(session.userId)) return { ok: false, reason: 'forbidden' };
+      const db = previewDb.read();
+      previewPurgeExpiredTrash(db);
+      const post = db.posts.find((p) => p.id === Number(id));
+      if (!post) { previewDb.write(db); return { ok: false, reason: 'not_found' }; }
+      if (!post.deleted_at) { previewDb.write(db); return { ok: false, reason: 'not_in_trash' }; }
+      db.posts = db.posts.filter((p) => p.id !== post.id);
+      db.comments = db.comments.filter((c) => c.post_id !== post.id);
+      db.likes = db.likes.filter((l) => l.post_id !== post.id);
+      db.files = db.files.filter((f) => f.post_id !== post.id);
+      previewDb.write(db);
+      return { ok: true, id: post.id };
+    },
+
+    async emptyTrash(session) {
+      if (!session || !session.userId) return { ok: false, reason: 'invalid_token' };
+      if (!isOwnerId(session.userId)) return { ok: false, reason: 'forbidden' };
+      const db = previewDb.read();
+      previewPurgeExpiredTrash(db);
+      const ids = new Set(db.posts.filter((p) => p.deleted_at).map((p) => p.id));
+      db.posts = db.posts.filter((p) => !p.deleted_at);
+      db.comments = db.comments.filter((c) => !ids.has(c.post_id));
+      db.likes = db.likes.filter((l) => !ids.has(l.post_id));
+      db.files = db.files.filter((f) => !ids.has(f.post_id));
+      previewDb.write(db);
+      return { ok: true, deleted: ids.size };
     },
 
     async createComment(input) {
@@ -2086,6 +2209,7 @@
       };
     },
 
+    // v2.14.3 글 삭제 = 소프트 삭제(휴지통 이동) — 서버 delete_post_as 가 휴지통으로 옮깁니다
     async deletePost(id, session) {
       if (!session || !session.token) return { ok: false, reason: 'forbidden' };
       const ok = await sbRequest('/rest/v1/rpc/delete_post_as', {
@@ -2096,6 +2220,67 @@
       if (ok === true) return { ok: true };
       const exists = await sbRequest(`/rest/v1/posts?id=eq.${id}&select=id&limit=1`);
       return { ok: false, reason: (Array.isArray(exists) && exists.length) ? 'forbidden' : 'not_found' };
+    },
+
+    /* ----- v2.14.3 휴지통 (최고 관리자 전용 RPC) ----- */
+    async listTrashPosts(session) {
+      if (!session || !session.token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/list_trash_posts_as', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: { p_token: session.token }
+        });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        if (isSchemaMissingError(err)) return { ok: false, reason: 'db_setup' };
+        throw err;
+      }
+    },
+
+    async restoreTrashPost(session, id) {
+      if (!session || !session.token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/restore_post_as', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: { p_token: session.token, p_post_id: String(id) }
+        });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        if (isSchemaMissingError(err)) return { ok: false, reason: 'db_setup' };
+        throw err;
+      }
+    },
+
+    async permanentlyDeleteTrashPost(session, id) {
+      if (!session || !session.token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/permanently_delete_post_as', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: { p_token: session.token, p_post_id: String(id) }
+        });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        if (isSchemaMissingError(err)) return { ok: false, reason: 'db_setup' };
+        throw err;
+      }
+    },
+
+    async emptyTrash(session) {
+      if (!session || !session.token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/empty_trash_as', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: { p_token: session.token }
+        });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        if (isSchemaMissingError(err)) return { ok: false, reason: 'db_setup' };
+        throw err;
+      }
     },
 
     async updatePost(id, input, session) {
@@ -2602,7 +2787,12 @@
     compData: null,
     compLoading: null,
     compCategory: '김치찜',
-    compAutoHandled: false
+    compAutoHandled: false,
+    trash: [],
+    trashCount: 0,
+    trashLoading: false,
+    trashError: '',
+    trashBusy: false
   };
 
   /* ===================== 세션 =====================
@@ -2760,6 +2950,11 @@
     return item.author_id === state.session.userId;
   }
 
+  // 최고 관리자(dldydtjq159) 여부 — 휴지통은 이 계정에만 열립니다
+  function isOwnerUser() {
+    return Boolean(state.session && isOwnerId(state.session.userId));
+  }
+
   function updateAuthUI() {
     const loggedIn = Boolean(state.session);
     const admin = isAdminUser();
@@ -2773,6 +2968,8 @@
     if (adminBarBtn) adminBarBtn.hidden = !admin;
     const adminBarBoardBtn = $('adminBarBoardBtn');
     if (adminBarBoardBtn) adminBarBoardBtn.hidden = !admin;
+    const adminBarTrashBtn = $('adminBarTrashBtn');
+    if (adminBarTrashBtn) adminBarTrashBtn.hidden = !isOwnerUser();
     const accountRoleBtn = $('accountRoleBtn');
     if (accountRoleBtn) accountRoleBtn.hidden = !admin;
     if (loggedIn) {
@@ -2789,6 +2986,7 @@
     }
     if (!admin && $('roleOverlay') && !$('roleOverlay').hidden) closeOverlay($('roleOverlay'));
     if (!admin && $('boardOverlay') && !$('boardOverlay').hidden) closeOverlay($('boardOverlay'));
+    updateTrashBadges();
     updateSidebarUser();
     if (window.BOSS_STORE_CONTROL) window.BOSS_STORE_CONTROL.refreshAuth();
     updateDashAccess();
@@ -3252,9 +3450,34 @@
     $('accountUserId').textContent = `@${s.userId}`;
     const accountRoleBtn = $('accountRoleBtn');
     if (accountRoleBtn) accountRoleBtn.hidden = !admin;
+    // v2.14.3 컴팩트 프로필: 열 때는 항상 기본(프로필) 뷰부터 보여 줍니다
+    setAccountSecurityView(false);
     resetAccountSecurityForms();
     openOverlay($('accountOverlay'));
     loadAccountSecurityStatus();
+  }
+
+  // v2.14.3 프로필 모달 — 기본은 컴팩트 뷰, '비밀번호 설정'을 누르면 같은 모달 안에서 보안 설정 뷰로 전환
+  function setAccountSecurityView(show) {
+    const dlg = document.querySelector('#accountOverlay .account-dialog');
+    const on = Boolean(show);
+    if (dlg) {
+      dlg.classList.toggle('is-security-view', on);
+      dlg.scrollTop = 0;
+    }
+    const view = $('accountSecurityView');
+    if (view) view.hidden = !on;
+    if (!on) hideAllPasswords($('accountOverlay'));
+  }
+
+  function setSecondPwBadges(text, cls) {
+    ['secondPwStatus', 'profileSecondPwStatus'].forEach((id) => {
+      const badge = $(id);
+      if (badge) {
+        badge.textContent = text;
+        badge.className = 'acct-status-badge' + (cls ? ' ' + cls : '');
+      }
+    });
   }
 
   /* ===================== 프로필 보안 설정 (v2.14.2) =====================
@@ -3269,8 +3492,7 @@
     if (err1) err1.textContent = '';
     const err2 = $('secondPwFormError');
     if (err2) err2.textContent = '';
-    const badge = $('secondPwStatus');
-    if (badge) { badge.textContent = '확인 중…'; badge.className = 'acct-status-badge'; }
+    setSecondPwBadges('확인 중…', '');
     const save = $('secondPwSave');
     if (save) { save.disabled = true; save.textContent = '설정'; }
     const clear = $('secondPwClear');
@@ -3280,11 +3502,7 @@
 
   function applySecondPwBadge(has) {
     const on = Boolean(has);
-    const badge = $('secondPwStatus');
-    if (badge) {
-      badge.textContent = on ? '설정됨' : '미설정';
-      badge.className = 'acct-status-badge ' + (on ? 'is-on' : 'is-off');
-    }
+    setSecondPwBadges(on ? '설정됨' : '미설정', on ? 'is-on' : 'is-off');
     const save = $('secondPwSave');
     if (save) { save.disabled = false; save.textContent = on ? '변경' : '설정'; }
     const clear = $('secondPwClear');
@@ -3301,16 +3519,14 @@
       if (!state.session || state.session.userId !== s.userId) return;
       if (!res || !res.ok) {
         if (res && res.reason === 'invalid_token') return;
-        const badge = $('secondPwStatus');
-        if (badge) { badge.textContent = '확인 실패'; badge.className = 'acct-status-badge'; }
+        setSecondPwBadges('확인 실패', '');
         const save = $('secondPwSave');
         if (save) save.disabled = false;
         return;
       }
       applySecondPwBadge(Boolean(res.has_second_password));
     } catch (e) {
-      const badge = $('secondPwStatus');
-      if (badge) { badge.textContent = '확인 실패'; badge.className = 'acct-status-badge'; }
+      setSecondPwBadges('확인 실패', '');
       const save = $('secondPwSave');
       if (save) save.disabled = false;
     }
@@ -6076,8 +6292,7 @@
     if (!raw || typeof raw !== 'object') return null;
     const name = String(raw.name || '').trim().slice(0, RECIPE_NAME_MAX);
     if (!name) return null;
-    let unit = String(raw.unit || 'g').trim();
-    if (!RECIPE_UNITS.includes(unit)) unit = 'g';
+    let unit = cleanRecipeUnit(raw.unit, 'g');
     let amount = null;
     if (unit !== '적당량') {
       const n = Number(raw.amount);
@@ -6133,7 +6348,7 @@
     const items = (recipe.items || []).map((it) => ({
       name: String(it.name || '').trim().slice(0, RECIPE_NAME_MAX),
       amount: it.unit === '적당량' ? null : Number(it.amount),
-      unit: RECIPE_UNITS.includes(it.unit) ? it.unit : 'g'
+      unit: it.unit === '적당량' ? '적당량' : cleanRecipeUnit(it.unit, 'g')
     })).filter((it) => it.name);
     const base = String(recipe.base || '').trim().slice(0, 20) || RECIPE_DEFAULT_BASE;
     const memo = String(recipe.memo || '').replace(/\r\n/g, '\n').trim();
@@ -6356,15 +6571,40 @@
     const unitEl = document.createElement('select');
     unitEl.className = 'input recipe-item-unit';
     unitEl.setAttribute('aria-label', '단위');
-    RECIPE_UNITS.forEach((u) => {
+    RECIPE_UNIT_OPTIONS.forEach((u) => {
       const opt = document.createElement('option');
       opt.value = u;
       opt.textContent = u;
       unitEl.append(opt);
     });
-    unitEl.value = RECIPE_UNITS.includes(data.unit) ? data.unit : 'g';
+    const customOpt = document.createElement('option');
+    customOpt.value = RECIPE_CUSTOM_UNIT;
+    customOpt.textContent = RECIPE_CUSTOM_UNIT;
+    unitEl.append(customOpt);
 
+    // v2.14.3 직접 입력 단위 — 단위 드롭다운에서 '직접 입력'을 고르면 옆에 텍스트 입력칸이 열립니다
+    const customUnitEl = document.createElement('input');
+    customUnitEl.type = 'text';
+    customUnitEl.className = 'input recipe-item-unit-custom';
+    customUnitEl.maxLength = RECIPE_UNIT_MAX;
+    customUnitEl.placeholder = '단위 입력';
+    customUnitEl.autocomplete = 'off';
+    customUnitEl.setAttribute('aria-label', '직접 입력 단위');
+    customUnitEl.hidden = true;
+
+    const savedUnit = cleanRecipeUnit(data.unit, 'g');
+    if (RECIPE_UNIT_OPTIONS.includes(savedUnit)) {
+      unitEl.value = savedUnit;
+    } else {
+      unitEl.value = RECIPE_CUSTOM_UNIT;
+      customUnitEl.value = savedUnit;
+    }
+
+    const effectiveUnit = () => (unitEl.value === RECIPE_CUSTOM_UNIT ? customUnitEl.value.trim() : unitEl.value);
     const syncAmountState = () => {
+      const isCustom = unitEl.value === RECIPE_CUSTOM_UNIT;
+      row.classList.toggle('has-custom', isCustom);
+      customUnitEl.hidden = !isCustom;
       if (unitEl.value === '적당량') {
         amountEl.value = '';
         amountEl.disabled = true;
@@ -6374,11 +6614,16 @@
         amountEl.placeholder = '양 (예: 100)';
       }
     };
-    if (unitEl.value !== '적당량' && data.amount != null && Number.isFinite(Number(data.amount))) {
+    if (data.amount != null && Number.isFinite(Number(data.amount))) {
       amountEl.value = String(data.amount);
     }
-    unitEl.addEventListener('change', syncAmountState);
+    unitEl.addEventListener('change', () => {
+      syncAmountState();
+      if (unitEl.value === RECIPE_CUSTOM_UNIT) customUnitEl.focus({ preventScroll: true });
+    });
+    customUnitEl.addEventListener('input', () => customUnitEl.classList.remove('invalid'));
     syncAmountState();
+    void effectiveUnit;
 
     const del = document.createElement('button');
     del.type = 'button';
@@ -6391,6 +6636,7 @@
         nameEl.value = '';
         amountEl.value = '';
         unitEl.value = 'g';
+        customUnitEl.value = '';
         syncAmountState();
         if ($(itemsErrorId)) $(itemsErrorId).textContent = '';
         nameEl.focus();
@@ -6399,7 +6645,7 @@
       row.remove();
     });
 
-    row.append(nameEl, amountEl, unitEl, del);
+    row.append(nameEl, amountEl, unitEl, customUnitEl, del);
     return row;
   }
 
@@ -6446,8 +6692,10 @@
       const nameEl = row.querySelector('.recipe-item-name');
       const amountEl = row.querySelector('.recipe-item-amount');
       const unitEl = row.querySelector('.recipe-item-unit');
+      const customEl = row.querySelector('.recipe-item-unit-custom');
       const name = nameEl.value.trim();
-      const unit = unitEl.value;
+      const unitChoice = unitEl.value;
+      const unit = unitChoice === RECIPE_CUSTOM_UNIT ? String(customEl ? customEl.value : '').trim() : unitChoice;
       const amountRaw = amountEl.value.trim();
       if (!name && !amountRaw) return; // 빈 행은 건너뜀
       if (!name) {
@@ -6459,6 +6707,18 @@
         if (!error) error = `재료/소스 이름은 ${RECIPE_NAME_MAX}자까지 입력할 수 있어요.`;
         nameEl.classList.add('invalid');
         return;
+      }
+      if (unitChoice === RECIPE_CUSTOM_UNIT) {
+        if (!unit) {
+          if (!error) error = `‘${name}’의 단위를 입력해 주세요.`;
+          if (customEl) customEl.classList.add('invalid');
+          return;
+        }
+        if (charLength(unit) > RECIPE_UNIT_MAX) {
+          if (!error) error = `단위는 ${RECIPE_UNIT_MAX}자까지 입력할 수 있어요.`;
+          if (customEl) customEl.classList.add('invalid');
+          return;
+        }
       }
       let amount = null;
       if (unit !== '적당량') {
@@ -6683,9 +6943,236 @@
       meta.textContent = `‘${query}’ 검색 결과 ${count}개 · 제목 · 내용 · 재료/소스명에서 찾았어요`;
       meta.classList.add('is-search');
     } else {
-      meta.textContent = `레시피 ${count}개 · 배수(×0.5~×5)를 누르면 재료·소스 그램수가 자동으로 환산돼요`;
+      meta.textContent = `레시피 ${count}개 · 배수(×0.5~×5)를 누르면 재료·소스 용량이 자동으로 환산돼요`;
       meta.classList.remove('is-search');
     }
+  }
+
+  /* ===================== v2.14.3 휴지통 (최고 관리자 전용) =====================
+     · 글 삭제 = 소프트 삭제(휴지통 이동) · 7일 보관 후 서버에서 자동 영구 삭제
+     · 휴지통 목록·복원·영구삭제·비우기는 최고 관리자(dldydtjq159)만 */
+  function trashReasonMessage(reason) {
+    if (reason === 'forbidden') return '최고 관리자만 휴지통을 사용할 수 있어요.';
+    if (reason === 'invalid_token') return '로그인 정보가 만료됐어요. 다시 로그인해 주세요.';
+    if (reason === 'db_setup') return '서버 DB에 휴지통 기능이 아직 없어요. Supabase SQL Editor에서 boss-talk-trash-migration.sql을 실행해 주세요.';
+    if (reason === 'not_found') return '이미 사라진 글이에요.';
+    if (reason === 'not_in_trash') return '휴지통에 없는 글이에요.';
+    return '처리하지 못했어요. 잠시 후 다시 시도해 주세요.';
+  }
+
+  function trashDaysLeft(item) {
+    const n = Number(item && item.days_left);
+    if (Number.isFinite(n) && n >= 1) return Math.min(TRASH_RETENTION_DAYS, Math.round(n));
+    const exp = item && item.expires_at ? new Date(item.expires_at).getTime() : NaN;
+    if (!Number.isFinite(exp)) return TRASH_RETENTION_DAYS;
+    const days = Math.ceil((exp - Date.now()) / 86400000);
+    return Math.max(1, Math.min(TRASH_RETENTION_DAYS, days || 1));
+  }
+
+  function updateTrashBadges() {
+    const n = Number(state.trashCount) || 0;
+    document.querySelectorAll('[data-trash-count]').forEach((el) => {
+      el.textContent = String(n);
+      el.hidden = n <= 0;
+    });
+  }
+
+  async function loadTrash(options) {
+    const o = options || {};
+    if (!isOwnerUser()) return;
+    if (!o.silent) {
+      state.trashLoading = true;
+      state.trashError = '';
+      renderTrash();
+    }
+    try {
+      const res = await api.listTrashPosts(state.session);
+      if (!res || res.ok !== true) {
+        state.trashLoading = false;
+        state.trash = [];
+        state.trashError = trashReasonMessage(res && res.reason);
+        state.trashCount = 0;
+        updateTrashBadges();
+        renderTrash();
+        return;
+      }
+      state.trash = Array.isArray(res.posts) ? res.posts : [];
+      state.trashCount = state.trash.length;
+      state.trashLoading = false;
+      state.trashError = '';
+      updateTrashBadges();
+      renderTrash();
+    } catch (err) {
+      console.error('[사장님 톡] 휴지통을 불러오지 못했어요', err);
+      state.trashLoading = false;
+      state.trashError = '휴지통을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.';
+      renderTrash();
+    }
+  }
+
+  function renderTrash() {
+    const panel = $('trashPanel');
+    if (!panel) return;
+    if (state.category !== TRASH_TAB || !isOwnerUser()) return;
+    const listBox = $('trashList');
+    const emptyBox = $('trashEmpty');
+    const countEl = $('trashCount');
+    const emptyBtn = $('trashEmptyBtn');
+    if (!listBox || !emptyBox) return;
+    if (countEl) countEl.textContent = state.trashLoading ? '불러오는 중…' : `보관 중 ${state.trashCount}개`;
+    if (emptyBtn) emptyBtn.disabled = state.trashLoading || state.trashBusy || !state.trash.length;
+    listBox.textContent = '';
+    emptyBox.hidden = true;
+    emptyBox.textContent = '';
+    if (state.trashLoading) {
+      listBox.append(div('trash-state', '휴지통을 불러오는 중…'));
+      return;
+    }
+    if (state.trashError) {
+      const box = div('trash-state trash-state--error');
+      box.append(span('', state.trashError));
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'btn btn-quiet btn-sm';
+      retry.textContent = '다시 시도';
+      retry.addEventListener('click', () => loadTrash());
+      box.append(retry);
+      listBox.append(box);
+      return;
+    }
+    if (!state.trash.length) {
+      emptyBox.hidden = false;
+      emptyBox.append(span('trash-empty-ic', '🗑️'));
+      emptyBox.append(span('trash-empty-title', '휴지통이 비어 있어요'));
+      emptyBox.append(span('trash-empty-desc', '삭제된 글은 7일 동안 여기에 보관된 뒤 자동으로 영구 삭제됩니다.'));
+      return;
+    }
+    state.trash.forEach((item) => listBox.append(buildTrashItem(item)));
+  }
+
+  function buildTrashItem(item) {
+    const card = div('trash-item');
+    card.dataset.trashId = String(item.id);
+    const head = div('trash-item-head');
+    head.append(catBadge(normalizeCategory(item.category || '')));
+    const title = document.createElement('h3');
+    title.className = 'trash-item-title';
+    title.textContent = String(item.title || '(제목 없음)');
+    head.append(title);
+    card.append(head);
+
+    const meta = div('trash-item-meta');
+    meta.append(span('trash-meta-author', `작성자: ${item.nickname || '?'} (${item.author_id || '?'})`));
+    meta.append(span('trash-meta-deleted', `삭제: ${item.deleted_by_nickname || item.deleted_by_user_id || '알 수 없음'} (${item.deleted_by_user_id || '?'})`));
+    card.append(meta);
+
+    const chips = div('trash-item-chips');
+    if (item.deleted_at) chips.append(span('trash-chip', `삭제 시각 ${formatFullDate(item.deleted_at)}`));
+    const days = trashDaysLeft(item);
+    chips.append(span(`trash-chip trash-chip--d${days <= 1 ? '1' : days <= 3 ? '3' : 'normal'}`, `D-${days} · ${days}일 남음`));
+    if (item.expires_at) chips.append(span('trash-chip', `자동 삭제 ${formatFullDate(item.expires_at)}`));
+    const parsed = parseRecipe(item.body);
+    if (item.file && item.file.file_name) chips.append(span('trash-chip', `📎 ${item.file.file_name}`));
+    if (parsed) chips.append(span('trash-chip trash-chip--recipe', `레시피 재료 ${parsed.recipe.items.length}개 · 기준 ${parsed.recipe.base}`));
+    card.append(chips);
+
+    const previewText = parsed
+      ? recipeItemText(parsed.recipe.items[0], 1) + (parsed.recipe.items.length > 1 ? ` 외 ${parsed.recipe.items.length - 1}개` : '')
+      : String(item.body || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (previewText) card.append(div('trash-item-excerpt', previewText));
+
+    const actions = div('trash-item-actions');
+    const restoreBtn = document.createElement('button');
+    restoreBtn.type = 'button';
+    restoreBtn.className = 'btn btn-primary btn-sm trash-restore-btn';
+    restoreBtn.textContent = '복원';
+    restoreBtn.disabled = state.trashBusy;
+    restoreBtn.addEventListener('click', () => restoreTrashPost(item));
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn btn-danger-outline btn-sm trash-delete-btn';
+    delBtn.textContent = '영구삭제';
+    delBtn.disabled = state.trashBusy;
+    delBtn.addEventListener('click', () => requestPermanentDeleteTrashPost(item));
+    actions.append(restoreBtn, delBtn);
+    card.append(actions);
+    return card;
+  }
+
+  async function restoreTrashPost(item) {
+    if (!isOwnerUser() || state.trashBusy) return;
+    state.trashBusy = true;
+    renderTrash();
+    try {
+      const res = await api.restoreTrashPost(state.session, item.id);
+      if (!res || res.ok !== true) {
+        toast(trashReasonMessage(res && res.reason), 'error');
+        return;
+      }
+      toast(`‘${item.title || '글'}’을(를) 원래 게시판에 복원했어요`);
+      await loadTrash({ silent: true });
+      refreshPosts({ silent: true });
+    } catch (err) {
+      console.error('[사장님 톡] 글 복원 실패', err);
+      toast('글을 복원하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+    } finally {
+      state.trashBusy = false;
+      renderTrash();
+    }
+  }
+
+  function requestPermanentDeleteTrashPost(item) {
+    if (!isOwnerUser() || state.trashBusy) return;
+    openConfirm({
+      title: '이 글을 영구삭제할까요?',
+      desc: `‘${item.title || '글'}’을(를) 완전히 지웁니다. 댓글·첨부도 함께 사라지며 되돌릴 수 없어요.`,
+      okText: '영구삭제',
+      onOk: async () => {
+        state.trashBusy = true;
+        try {
+          const res = await api.permanentlyDeleteTrashPost(state.session, item.id);
+          if (!res || res.ok !== true) {
+            toast(trashReasonMessage(res && res.reason), 'error');
+            return;
+          }
+          toast('영구삭제했어요');
+          await loadTrash({ silent: true });
+        } catch (err) {
+          console.error('[사장님 톡] 영구삭제 실패', err);
+          toast('영구삭제하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+        } finally {
+          state.trashBusy = false;
+          renderTrash();
+        }
+      }
+    });
+  }
+
+  function requestEmptyTrash() {
+    if (!isOwnerUser() || state.trashBusy || !state.trash.length) return;
+    openConfirm({
+      title: '휴지통을 비울까요?',
+      desc: `보관 중인 글 ${state.trash.length}개를 모두 영구삭제합니다. 되돌릴 수 없어요.`,
+      okText: '휴지통 비우기',
+      onOk: async () => {
+        state.trashBusy = true;
+        try {
+          const res = await api.emptyTrash(state.session);
+          if (!res || res.ok !== true) {
+            toast(trashReasonMessage(res && res.reason), 'error');
+            return;
+          }
+          toast('휴지통을 비웠어요');
+          await loadTrash({ silent: true });
+        } catch (err) {
+          console.error('[사장님 톡] 휴지통 비우기 실패', err);
+          toast('휴지통을 비우지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+        } finally {
+          state.trashBusy = false;
+          renderTrash();
+        }
+      }
+    });
   }
 
   /* ===================== 피드 렌더링 ===================== */
@@ -6934,8 +7421,12 @@
     if (feedViewEl) feedViewEl.classList.toggle('guest-mode', guest);
     const guestGate = $('guestGate');
     if (guestGate) guestGate.hidden = !guest;
+    // v2.14.3 휴지통 패널 (최고 관리자 전용) — 휴지통 탭에서는 필터 칩을 숨깁니다
+    const trashOnly = !guest && state.category === TRASH_TAB && isOwnerUser();
     const chipsWrap = $('chipsWrap');
-    if (chipsWrap) chipsWrap.hidden = guest;
+    if (chipsWrap) chipsWrap.hidden = guest || trashOnly;
+    const trashPanel = $('trashPanel');
+    if (trashPanel) trashPanel.hidden = !trashOnly;
     const mainSales = $('mainSalesPanel');
     if (mainSales) mainSales.hidden = !(role === 'admin' && !PREVIEW_MODE && state.category === '전체' && !groupKey);
     renderStats();
@@ -6999,10 +7490,11 @@
       empty.hidden = true;
       return;
     }
-    if (feedToolbar) feedToolbar.hidden = platformOnly || storeOnly || reviewOnly;
-    listBox.hidden = platformOnly || storeOnly || reviewOnly;
-    if (storeOnly || reviewOnly) {
+    if (feedToolbar) feedToolbar.hidden = platformOnly || storeOnly || reviewOnly || trashOnly;
+    listBox.hidden = platformOnly || storeOnly || reviewOnly || trashOnly;
+    if (storeOnly || reviewOnly || trashOnly) {
       empty.hidden = true;
+      if (trashOnly) renderTrash();
       return;
     }
     if (platformOnly) {
@@ -7377,6 +7869,7 @@
         if (reviewUi.locked) openSubscriptionPopup();
         else loadReviewAutoTab({ showPopup: true });
       }
+      if (cat === TRASH_TAB) loadTrash();
       return;
     }
     state.category = cat;
@@ -7389,6 +7882,7 @@
     renderChips();
     renderFeed();
     if (cat === REVIEW_AUTO_TAB && state.session) loadReviewAutoTab({ showPopup: true });
+    if (cat === TRASH_TAB) loadTrash();
   }
 
   function buildDropdownItem(kid, depth) {
@@ -7514,10 +8008,12 @@
     folder: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/></svg>',
     shield: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.4-2.9 8.2-7 9.6-4.1-1.4-7-5.2-7-9.6V6z"/><path d="M9 12l2 2 4-4"/></svg>',
     grid: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="2"/><rect x="14" y="4" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><path d="M17.5 14.5v6M14.5 17.5h6"/></svg>',
-    note: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14v12l-4 4H5z"/><path d="M15 20v-4h4"/><path d="M8.5 9h7M8.5 12.5h4.5"/></svg>'
+    note: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14v12l-4 4H5z"/><path d="M15 20v-4h4"/><path d="M8.5 9h7M8.5 12.5h4.5"/></svg>',
+    trash: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M9.5 7V4.5h5V7"/><path d="M6.5 7l1 12.5a1.5 1.5 0 0 0 1.5 1.5h6a1.5 1.5 0 0 0 1.5-1.5l1-12.5"/><path d="M10 11v6M14 11v6"/></svg>'
   };
   const NAV_ICON_FOR = {
     '전체': 'home',
+    '휴지통': 'trash',
     '매장 ON·OFF': 'power',
     [REVIEW_AUTO_TAB]: 'chat',
     [COMBINED_TAB]: 'bars',
@@ -7789,17 +8285,26 @@
           { act: 'role', label: '회원 관리', iconKey: '회원 관리', title: '회원 관리 — 권한 주기·회수·추방' },
           { act: 'board', label: '게시판 관리', iconKey: '게시판 관리', title: '게시판 관리 — 추가·삭제·순서·이름' },
           { act: 'memo', label: '메모장', iconKey: '메모장', title: '메모장' }
-        ].forEach((t) => {
+        ].concat(isOwnerUser() ? [
+          { act: 'trash', label: '휴지통', iconKey: '휴지통', title: '휴지통 — 삭제된 글 7일 보관·복원·영구삭제' }
+        ] : []).forEach((t) => {
           const btn = document.createElement('button');
           btn.type = 'button';
-          btn.className = 'sb-item';
+          btn.className = 'sb-item' + (t.act === 'trash' && state.category === TRASH_TAB ? ' is-active' : '');
           btn.dataset.navAction = t.act;
           btn.title = t.title;
           btn.append(navIcon(t.iconKey));
           btn.append(span('sb-text', t.label));
+          if (t.act === 'trash') {
+            const badge = span('sb-right sb-trash-badge', String(state.trashCount || 0));
+            badge.dataset.trashCount = '1';
+            badge.hidden = !(Number(state.trashCount) > 0);
+            btn.append(badge);
+          }
           btn.addEventListener('click', () => {
             if (t.act === 'role') openRoleModal();
             else if (t.act === 'board') openBoardModal();
+            else if (t.act === 'trash') selectCategory(TRASH_TAB);
             else openMemoModal();
           });
           nav.append(btn);
@@ -7953,6 +8458,7 @@
 
   function sidebarGroupLabelOf(cat) {
     if (cat === '전체') return '';
+    if (cat === TRASH_TAB) return '관리자 도구';
     if (NAV_OPS_KEYS.includes(cat)) return '운영 관리';
     if (NAV_MONEY_KEYS.includes(cat)) return '매출·분석';
     return '게시판';
@@ -8856,9 +9362,9 @@
     }
     const postId = d.post.id;
     openConfirm({
-      title: '글을 삭제할까요?',
-      desc: '이 글에 달린 댓글과 첨부 파일도 함께 삭제되며 되돌릴 수 없어요.',
-      okText: '글 삭제',
+      title: '이 글을 삭제할까요?',
+      desc: '삭제한 글은 휴지통으로 이동하며 7일 후 자동 영구 삭제됩니다. 그동안 최고 관리자가 복원할 수 있어요.',
+      okText: '휴지통으로 이동',
       onOk: async () => {
         const res = await api.deletePost(postId, state.session);
         if (!res.ok) {
@@ -8871,9 +9377,10 @@
         state.detail = null;
         state.currentPostId = null;
         renderFeed();
-        toast('글을 삭제했어요');
+        toast('글을 휴지통으로 이동했어요');
         goBackToFeed();
         refreshPosts({ silent: true });
+        if (isOwnerUser()) loadTrash({ silent: true });
       }
     });
   }
@@ -9610,7 +10117,7 @@
       bodyPlaceholder: '조리 순서 · 불 조절 · 보관 팁을 적어주세요.',
       submitLabel: '레시피 등록',
       bannerTitle: '레시피 전용 입력',
-      bannerDesc: '기준량(인분·용량)과 재료·소스 그램수를 넣으면 배수(×0.5~×5)로 자동 환산돼요.',
+      bannerDesc: '기준량(인분·용량)과 재료·소스 양(g·kg·ml·L)을 넣으면 배수(×0.5~×5)로 자동 환산돼요.',
       heading: '레시피 쓰기'
     },
     '원가율 계산': {
@@ -10797,6 +11304,17 @@
     });
     $('accountClose').addEventListener('click', () => closeOverlay($('accountOverlay')));
     $('accountLogout').addEventListener('click', logout);
+    /* v2.14.3 컴팩트 프로필 — '비밀번호 설정' ↔ '프로필로 돌아가기' 뷰 전환 */
+    const openSecurityBtn = $('openSecurityBtn');
+    if (openSecurityBtn) {
+      openSecurityBtn.addEventListener('click', () => {
+        setAccountSecurityView(true);
+        loadAccountSecurityStatus();
+        setTimeout(() => { if (!$('accountOverlay').hidden && !$('accountSecurityView').hidden) $('pwCurrent').focus({ preventScroll: true }); }, 120);
+      });
+    }
+    const securityBackBtn = $('securityBackBtn');
+    if (securityBackBtn) securityBackBtn.addEventListener('click', () => setAccountSecurityView(false));
     /* v2.14.2 프로필 보안 설정 */
     $('pwChangeForm').addEventListener('submit', handlePwChangeSubmit);
     $('secondPwForm').addEventListener('submit', handleSecondPwSave);
@@ -10944,6 +11462,11 @@
     if (boardManageBtn) boardManageBtn.addEventListener('click', openBoardModal);
     const adminBarBoardBtn = $('adminBarBoardBtn');
     if (adminBarBoardBtn) adminBarBoardBtn.addEventListener('click', openBoardModal);
+    /* v2.14.3 휴지통 (최고 관리자 전용) */
+    const adminBarTrashBtn = $('adminBarTrashBtn');
+    if (adminBarTrashBtn) adminBarTrashBtn.addEventListener('click', () => selectCategory(TRASH_TAB));
+    const trashEmptyBtn = $('trashEmptyBtn');
+    if (trashEmptyBtn) trashEmptyBtn.addEventListener('click', requestEmptyTrash);
     $('boardClose').addEventListener('click', () => closeOverlay($('boardOverlay')));
     const submenuCloseBtn = $('submenuClose');
     if (submenuCloseBtn) submenuCloseBtn.addEventListener('click', closeSubmenuSheet);
@@ -11428,7 +11951,7 @@
     updateLayout: () => updateLayoutMode({ force: true }),
     mobileGroups: () => mobileNavGroups(currentRole()).map((g) => ({ key: g.key, label: g.label, items: countNavNodes(g.items) })),
     sidebarGroups: () => sidebarNavGroups(currentRole()).map((g) => ({ key: g.key, label: g.label, items: countNavNodes(g.items) })),
-    version: '2.14.2'
+    version: '2.14.3'
   };
 
   init().catch((err) => {
