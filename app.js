@@ -8009,7 +8009,7 @@
     compCategory: () => state.compCategory,
     mobileView: () => document.body.classList.contains('mobile-view'),
     toggleMobileView,
-    version: '2.10.0'
+    version: '2.10.1'
   };
 
   init().catch((err) => {

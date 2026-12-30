@@ -4751,3 +4751,108 @@ body.mobile-view .hero { padding: 18px 16px 16px 20px; flex-direction: row; alig
 body.mobile-view .hero-title { font-size: 29px; }
 body.mobile-view .hero-stats { align-self: center; flex: 0 0 auto; padding: 8px 12px; }
 body.mobile-view .search-box { height: 46px; }
+
+/* =========================================================
+   v2.10.1 — QR 메뉴판 바로가기 · 위치·배치·여백 다듬기
+   ========================================================= */
+
+/* ---------- 1) mode-bar: 왼쪽 배지 / 오른쪽 [QR 메뉴판] [폰으로 바로가기] ---------- */
+.mode-bar .wrap.mode-wrap { gap: 8px 12px; align-items: center; }
+.mode-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-left: auto;
+  min-width: 0;
+}
+.mode-actions .install-pill { margin-left: 0; }
+.admin-bar-group:not(:has(.admin-bar-btn:not([hidden]))) { display: none; }
+
+.qr-menu-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease, transform 0.1s ease;
+}
+.qr-menu-pill svg { flex: 0 0 auto; }
+.qr-menu-pill:hover { border-color: var(--brand); background: var(--surface-3); color: var(--brand-ink); }
+.qr-menu-pill:active { transform: scale(0.97); }
+.qr-menu-pill:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+@media (max-width: 420px) {
+  .qr-menu-pill { padding: 0 10px; gap: 5px; }
+}
+@media (max-width: 359px) {
+  .mode-actions { flex: 1 1 100%; }
+}
+
+/* ---------- 2) 대문 히어로: 영문 라벨 위 · 김경영 요리연구소 제목 아래(세로 스택) ---------- */
+.hero-main { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
+.hero-eyebrow { margin: 0 0 7px; }
+.hero-title--home { display: block; width: fit-content; }
+.hero-subtitle { margin: 10px 0 0; }
+.hero-desc { margin: 6px 0 0; }
+.hero-stats { flex: 0 0 auto; }
+@media (min-width: 760px) {
+  .hero { padding: 22px 24px 21px 29px; }
+  .hero-stats { align-self: center; }
+}
+@media (max-width: 400px) {
+  body.mobile-view .hero { flex-direction: column; align-items: flex-start; }
+  body.mobile-view .hero-stats { align-self: flex-start; }
+}
+@media (min-width: 621px) {
+  body:not(.mobile-view) .admin-bar-group { display: none; }
+}
+
+/* ---------- 3) 카테고리 탭: 데스크톱(1280px)에서 10개 한 줄 ---------- */
+@media (min-width: 768px) {
+  .chips { gap: 6px; row-gap: 6px; }
+  .chip { height: 35px; padding: 0 12px; font-size: 12.5px; letter-spacing: -0.015em; }
+}
+
+/* ---------- 4) 모바일(≤430px)·mobile-view 상단바 프로필 닉네임 ---------- */
+@media (max-width: 520px) {
+  .user-chip { max-width: 124px; padding-right: 9px; }
+}
+@media (max-width: 380px) {
+  .user-chip { max-width: 100px; padding: 0 8px 0 4px; gap: 5px; }
+  .user-chip-name { font-size: 12px; }
+}
+body.mobile-view .user-chip { max-width: 150px; padding-right: 10px; }
+
+/* ---------- 5) 배민·쿠팡 최근 7일 판매 헤더 버튼 정렬 ---------- */
+.main-sales-head { align-items: flex-end; gap: 10px; margin-bottom: 10px; }
+.main-sales-head-actions { flex-wrap: nowrap; flex: 0 0 auto; gap: 6px; }
+.main-sales-head-actions > button { height: 34px; }
+@media (max-width: 560px) {
+  .main-sales-head { flex-wrap: wrap; align-items: flex-start; row-gap: 10px; }
+  .main-sales-head-actions { width: 100%; flex: 1 1 100%; justify-content: space-between; gap: 8px; }
+  .main-sales-head-actions > button { height: 36px; }
+  .main-sales-comp { flex: 1 1 auto; justify-content: center; }
+  .main-sales-refresh { flex: 0 0 auto; justify-content: center; }
+}
+body.mobile-view .main-sales-head { flex-wrap: wrap; align-items: flex-start; row-gap: 10px; }
+body.mobile-view .main-sales-head-actions { width: 100%; flex: 1 1 100%; justify-content: space-between; gap: 8px; }
+body.mobile-view .main-sales-comp { flex: 1 1 auto; justify-content: center; }
+
+/* ---------- 6) 섹션 리듬: hero → 매출 카드 → 검색 → 탭 → 피드 ---------- */
+.main-sales { margin-top: 14px; }
+.search-box { margin-top: 14px; }
+.chips-wrap { margin-top: 14px; }
+.feed-toolbar { padding: 8px 2px 6px; }
+.feed-list { gap: 12px; }
