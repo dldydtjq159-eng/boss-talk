@@ -100,7 +100,8 @@
     '리뷰·CS': 'cat-review',
     '질문': 'cat-question',
     '원가율 계산': 'cat-cost',
-    '레시피': 'cat-recipe'
+    '레시피': 'cat-recipe',
+    '자료실': 'cat-resource'
   };
 
   /* ===================== 레시피 게시판 =====================
@@ -123,6 +124,24 @@
   const LEGACY_CATEGORY_MAP = { '배민·쿠팡': '배민' };
   function normalizeCategory(category) {
     return LEGACY_CATEGORY_MAP[category] || category;
+  }
+
+  /* ===================== 공지 상단 고정 (DB 스키마 변경 없이) =====================
+     · posts 테이블에 pin/notice 컬럼이 없으므로, 관리자가 글쓰기에서 ‘공지로 상단 고정’을 체크하면
+       제목 앞에 `[공지] ` 접두어를 붙여 저장합니다 (기존 posts 구조 그대로 · 최대 80자 안에서).
+     · 목록에서는 접두어를 떼고 보여 주고, `📌 상단 고정` 배지 + 맨 위 정렬로 표시합니다. */
+  const NOTICE_PREFIX_RE = /^\s*\[공지\]\s*/;
+
+  function parseNoticeTitle(title) {
+    const raw = String(title || '');
+    const m = raw.match(NOTICE_PREFIX_RE);
+    if (!m) return { pinned: false, title: raw };
+    const clean = raw.slice(m[0].length).trim();
+    return { pinned: true, title: clean || raw };
+  }
+
+  function isNoticePost(post) {
+    return Boolean(post && parseNoticeTitle(post.title).pinned);
   }
 
   function charLength(text) {
@@ -330,7 +349,8 @@
     autoLogin: 'bossTalk.autoLogin',
     tabLabels: 'bossTalk.tabLabels.v1',
     memos: 'bossTalk.memos.v1',
-    reviewAuto: 'bossTalk.reviewAuto.v1'
+    reviewAuto: 'bossTalk.reviewAuto.v1',
+    sidebarCollapsed: 'bossTalk.sbCollapsed.v1'
   };
 
   /* ===================== DOM 헬퍼 ===================== */
@@ -2503,6 +2523,7 @@
     }
     if (!admin && $('roleOverlay') && !$('roleOverlay').hidden) closeOverlay($('roleOverlay'));
     if (!admin && $('boardOverlay') && !$('boardOverlay').hidden) closeOverlay($('boardOverlay'));
+    updateSidebarUser();
     if (window.BOSS_STORE_CONTROL) window.BOSS_STORE_CONTROL.refreshAuth();
     updateDashAccess();
     loadDashboardData();
@@ -5314,7 +5335,8 @@
           $('accountOverlay').hidden && $('confirmOverlay').hidden && $('roleOverlay').hidden &&
           $('boardOverlay').hidden && $('submenuOverlay').hidden && $('installOverlay').hidden &&
           $('recipeOverlay').hidden && $('memoOverlay').hidden && $('compOverlay').hidden &&
-          $('subOverlay').hidden && $('consentOverlay').hidden) {
+          $('subOverlay').hidden && $('consentOverlay').hidden &&
+          (!$('btGroupOverlay') || $('btGroupOverlay').hidden)) {
         document.body.classList.remove('modal-open');
       }
     }, 260);
@@ -5334,12 +5356,12 @@
   }
 
   function updateThemeButton() {
-    const btn = $('themeToggle');
-    if (!btn) return;
     const dark = effectiveTheme() === 'dark';
-    btn.setAttribute('aria-label', dark ? '라이트 모드로 전환' : '다크 모드로 전환');
-    btn.title = dark ? '라이트 모드' : '다크 모드';
-    btn.innerHTML = dark ? ICONS.sun : ICONS.moon; // 정적 상수
+    document.querySelectorAll('.js-theme-toggle').forEach((btn) => {
+      btn.setAttribute('aria-label', dark ? '라이트 모드로 전환' : '다크 모드로 전환');
+      btn.title = dark ? '라이트 모드' : '다크 모드';
+      btn.innerHTML = dark ? ICONS.sun : ICONS.moon; // 정적 상수
+    });
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', dark ? '#0D0E11' : '#F5F4F0');
   }
@@ -5379,11 +5401,17 @@
       modeBar.hidden = false;
       badge.hidden = false;
       badge.classList.remove('ok');
+      const sbStatus = $('sbStatus');
+      const sbStatusText = $('sbStatusText');
       if (CFG.DEMO_MODE_WHEN_EMPTY === false) {
         badge.classList.add('error');
         $('modeBadgeText').textContent = 'DB 연결 필요 · config.js에 Supabase 키를 넣어주세요';
+        if (sbStatus) { sbStatus.classList.remove('is-preview'); sbStatus.classList.add('is-error'); }
+        if (sbStatusText) sbStatusText.textContent = 'DB 연결 필요';
       } else {
         $('modeBadgeText').textContent = '미리보기 모드 · DB 연결 전';
+        if (sbStatus) { sbStatus.classList.remove('is-error'); sbStatus.classList.add('is-preview'); }
+        if (sbStatusText) sbStatusText.textContent = '미리보기 모드 · DB 연결 전';
       }
       previewNote.hidden = false;
       resetBtn.hidden = false;
@@ -5393,6 +5421,10 @@
       badge.classList.remove('error');
       badge.classList.add('ok');
       $('modeBadgeText').textContent = 'Supabase 연결됨';
+      const sbStatus = $('sbStatus');
+      const sbStatusText = $('sbStatusText');
+      if (sbStatus) { sbStatus.classList.remove('is-error', 'is-preview'); }
+      if (sbStatusText) sbStatusText.textContent = 'Supabase 연결됨';
       previewNote.hidden = true;
       resetBtn.hidden = true;
     }
@@ -5485,11 +5517,12 @@
   /* ===================== 레시피 카드 / 상세 보기 (배수 환산) ===================== */
   function buildRecipeCard(post, parsed, index, animate) {
     const recipe = parsed.recipe;
+    const noticeInfo = parseNoticeTitle(post.title);
     const card = document.createElement('article');
-    card.className = 'post-card recipe-card';
+    card.className = 'post-card recipe-card' + (noticeInfo.pinned ? ' is-notice' : '');
     card.tabIndex = 0;
     card.setAttribute('role', 'button');
-    card.setAttribute('aria-label', `${post.category} 글: ${post.title}`);
+    card.setAttribute('aria-label', `${post.category} 글: ${noticeInfo.title}`);
     card.dataset.postId = String(post.id);
     if (animate) card.style.animationDelay = `${Math.min(index || 0, 8) * 28}ms`;
     else card.style.animation = 'none';
@@ -5504,11 +5537,14 @@
     });
 
     const top = div('card-top');
-    top.append(catBadge(post.category), timeEl(post.created_at));
+    const topLeft = div('card-top-left');
+    topLeft.append(catBadge(post.category));
+    if (noticeInfo.pinned) topLeft.append(span('pin-line', '📌 상단 고정'));
+    top.append(topLeft, timeEl(post.created_at));
 
     const title = document.createElement('h2');
     title.className = 'card-title recipe-card-title';
-    title.textContent = post.title;
+    title.textContent = noticeInfo.title;
 
     const metaRow = div('recipe-card-meta');
     metaRow.append(span('recipe-pill recipe-pill--count', `재료 ${recipe.items.length}개`));
@@ -6006,10 +6042,16 @@
 
   /* ===================== 피드 렌더링 ===================== */
   function renderStats() {
-    $('statPosts').textContent = String(state.posts.length);
-    $('statComments').textContent = String(
+    const posts = String(state.posts.length);
+    const comments = String(
       state.posts.reduce((sum, p) => sum + (p.commentCount || 0), 0)
     );
+    $('statPosts').textContent = posts;
+    $('statComments').textContent = comments;
+    const bp = $('btStatPosts');
+    const bc = $('btStatComments');
+    if (bp) bp.textContent = posts;
+    if (bc) bc.textContent = comments;
   }
 
   function filteredPosts() {
@@ -6017,7 +6059,7 @@
     if (role === 'guest') return [];
     if (!canAccessCategory(state.category, role)) return [];
     const q = state.query.trim().toLowerCase();
-    return state.posts.filter((p) => {
+    const list = state.posts.filter((p) => {
       if (!canViewPost(p, role)) return false;
       if (state.category === '자료실') {
         if (!p.file) return false;
@@ -6028,6 +6070,8 @@
       return [p.title, p.body, p.nickname, p.file ? p.file.file_name : '', recipeSearchText(p)]
         .some((t) => String(t || '').toLowerCase().includes(q));
     });
+    // 공지 고정 글은 목록 맨 위로 (그 외 순서는 그대로 유지 — 안정 정렬)
+    return list.sort((a, b) => Number(isNoticePost(b)) - Number(isNoticePost(a)));
   }
 
   function renderSkeletonCards(container, count) {
@@ -6090,11 +6134,12 @@
   }
 
   function buildPostCard(post, index, animate) {
+    const noticeInfo = parseNoticeTitle(post.title);
     const card = document.createElement('article');
-    card.className = 'post-card';
+    card.className = 'post-card' + (noticeInfo.pinned ? ' is-notice' : '');
     card.tabIndex = 0;
     card.setAttribute('role', 'button');
-    card.setAttribute('aria-label', `${post.category} 글: ${post.title}`);
+    card.setAttribute('aria-label', `${post.category} 글: ${noticeInfo.title}`);
     card.dataset.postId = String(post.id);
     if (animate) card.style.animationDelay = `${Math.min(index || 0, 8) * 28}ms`;
     else card.style.animation = 'none';
@@ -6108,11 +6153,14 @@
     });
 
     const top = div('card-top');
-    top.append(catBadge(post.category), timeEl(post.created_at));
+    const topLeft = div('card-top-left');
+    topLeft.append(catBadge(post.category));
+    if (noticeInfo.pinned) topLeft.append(span('pin-line', '📌 상단 고정'));
+    top.append(topLeft, timeEl(post.created_at));
 
     const title = document.createElement('h2');
     title.className = 'card-title';
-    title.textContent = post.title;
+    title.textContent = noticeInfo.title;
 
     const body = document.createElement('p');
     body.className = 'card-body';
@@ -6158,11 +6206,19 @@
     const writeLabel = isResource ? '자료 올리기' : isRecipe ? '레시피 쓰기' : '글쓰기';
     $('headerWriteLabel').textContent = writeLabel;
     $('fabWriteLabel').textContent = writeLabel;
+    const sbWriteLabel = $('sbWriteLabel');
+    if (sbWriteLabel) sbWriteLabel.textContent = writeLabel;
+    const mtWriteLabel = $('mtWriteLabel');
+    if (mtWriteLabel) mtWriteLabel.textContent = writeLabel;
     const writeAria = isResource ? '자료실에 자료 올리기' : isRecipe ? '레시피 쓰기' : '새 글 쓰기';
     $('headerWriteBtn').setAttribute('aria-label', writeAria);
     $('fabWrite').setAttribute('aria-label', writeAria);
     $('headerWriteBtn').hidden = blocked;
     $('fabWrite').hidden = blocked;
+    const sbWrite = $('sbWriteBtn');
+    if (sbWrite) { sbWrite.hidden = blocked; sbWrite.setAttribute('aria-label', writeAria); }
+    const mtWrite = $('mtWriteBtn');
+    if (mtWrite) { mtWrite.hidden = blocked; mtWrite.setAttribute('aria-label', writeAria); }
     $('resourceBanner').hidden = !isResource;
   }
 
@@ -6171,6 +6227,7 @@
     const animate = opts.animate !== false;
     const role = currentRole();
     const guest = role === 'guest';
+    const mobileLayout = isMobileLayout();
     const feedViewEl = $('feedView');
     if (feedViewEl) feedViewEl.classList.toggle('guest-mode', guest);
     const guestGate = $('guestGate');
@@ -6180,6 +6237,7 @@
     const mainSales = $('mainSalesPanel');
     if (mainSales) mainSales.hidden = !(role === 'admin' && !PREVIEW_MODE && state.category === '전체');
     renderStats();
+    updatePageHead();
     updateWriteLabels();
     const calcPanel = $('calcPanel');
     if (calcPanel) calcPanel.hidden = guest || state.category !== '원가율 계산';
@@ -6246,6 +6304,7 @@
       countEl.textContent = '불러오는 중…';
       empty.hidden = true;
       if (recipeOnly && $('recipeSearchMeta')) $('recipeSearchMeta').textContent = '레시피를 불러오는 중…';
+      listBox.classList.remove('bt-rows');
       renderSkeletonCards(listBox, 3);
       return;
     }
@@ -6324,10 +6383,23 @@
 
     empty.hidden = true;
     const fragment = document.createDocumentFragment();
-    list.forEach((post, i) => {
-      const parsedRecipe = parseRecipe(post.body);
-      fragment.append(parsedRecipe ? buildRecipeCard(post, parsedRecipe, i, animate) : buildPostCard(post, i, animate));
-    });
+    if (mobileLayout) {
+      /* 모바일(시안 A): 1열 카드형 */
+      listBox.classList.remove('bt-rows');
+      listBox.classList.add('bt-cards');
+      list.forEach((post, i) => {
+        const parsedRecipe = parseRecipe(post.body);
+        fragment.append(parsedRecipe ? buildRecipeCard(post, parsedRecipe, i, animate) : buildPostCard(post, i, animate));
+      });
+    } else {
+      /* PC(시안 B): 테이블 행 리스트형 */
+      listBox.classList.remove('bt-cards');
+      listBox.classList.add('bt-rows');
+      fragment.append(buildRowHeader());
+      list.forEach((post) => {
+        fragment.append(buildPostRow(post, parseRecipe(post.body)));
+      });
+    }
     listBox.append(fragment);
   }
 
@@ -6695,18 +6767,508 @@
     chipUi.sheetKey = null;
   }
 
+  /* ===================== v2.14.0 레이아웃 (PC 시안 B · 모바일 시안 A) =====================
+     · body.bt-mobile 클래스 하나로 모바일(시안 A) / PC(시안 B) 레이아웃을 전환합니다.
+     · PC: 접이식 좌측 사이드바(#sbNav) + 본문 상단 바(#btCrumbs·#mtThemeToggle·#mtWriteBtn) + 테이블 행 리스트
+     · 모바일: 5개 그룹 한 줄 탭(#btMobileNav) + 그룹 바텀 시트(#btGroupOverlay) + 1열 카드
+     · 등급(admin/vip/member/guest)에 맞춰 볼 수 없는 그룹·메뉴는 자동 숨김 */
+  const NAV_ICON_SVG = {
+    home: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V20h13V9.5"/></svg>',
+    power: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v8"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/></svg>',
+    chat: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8v.5z"/></svg>',
+    bars: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-7"/><path d="M21 20H3"/></svg>',
+    calc: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 7h8"/><path d="M8 11h.01M12 11h.01M16 11h.01M8 15h.01M12 15h.01M16 15h.01M8 18.5h4"/></svg>',
+    board: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5h16v11H8.5L4 20z"/><path d="M8 9.5h8M8 12.5h5"/></svg>',
+    leaf: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19c0-8 5-13 14-14 0 9-5 14-13 14Z"/><path d="M5 19c3-5 7-8 11-9"/></svg>',
+    bowl: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11h16v6a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z"/><path d="M2.5 11h19"/><path d="M9 7.5c0-1 1-1.4 1-2.5M14 7.5c0-1 1-1.4 1-2.5"/></svg>',
+    folder: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/></svg>',
+    shield: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.4-2.9 8.2-7 9.6-4.1-1.4-7-5.2-7-9.6V6z"/><path d="M9 12l2 2 4-4"/></svg>',
+    grid: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="2"/><rect x="14" y="4" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><path d="M17.5 14.5v6M14.5 17.5h6"/></svg>',
+    note: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14v12l-4 4H5z"/><path d="M15 20v-4h4"/><path d="M8.5 9h7M8.5 12.5h4.5"/></svg>'
+  };
+  const NAV_ICON_FOR = {
+    '전체': 'home',
+    '매장 ON·OFF': 'power',
+    [REVIEW_AUTO_TAB]: 'chat',
+    [COMBINED_TAB]: 'bars',
+    '배민': 'baemin',
+    '쿠팡': 'coupang',
+    '원가율 계산': 'calc',
+    '자유': 'board',
+    '식자재': 'leaf',
+    '레시피': 'bowl',
+    '자료실': 'folder',
+    '회원 관리': 'shield',
+    '게시판 관리': 'grid',
+    '메모장': 'note'
+  };
+  const NAV_ADMIN_ONLY = ['매장 ON·OFF', COMBINED_TAB];
+  const NAV_HANDLED_SET = new Set(FIXED_TABS.concat([COMBINED_TAB, REVIEW_AUTO_TAB]));
+  const NAV_OPS_KEYS = ['매장 ON·OFF', REVIEW_AUTO_TAB];
+  const NAV_MONEY_KEYS = [COMBINED_TAB, '배민', '쿠팡', '원가율 계산'];
+  const navUi = { sheetKey: null };
+
+  function isMobileLayout() {
+    return document.body.classList.contains('bt-mobile');
+  }
+
+  function desiredMobileLayout() {
+    return window.innerWidth <= 768 || document.body.classList.contains('mobile-view');
+  }
+
+  // 레이아웃 전환(리사이즈 · 모바일 화면 보기 토글 · 초기화)
+  function updateLayoutMode(opts) {
+    const o = opts || {};
+    const want = desiredMobileLayout();
+    const now = document.body.classList.contains('bt-mobile');
+    if (want === now && !o.force) return;
+    document.body.classList.toggle('bt-mobile', want);
+    if (!want && navUi.sheetKey) closeGroupSheet();
+    if (o.quiet) return;
+    renderChips();
+    renderFeed({ animate: false });
+  }
+
+  // 사이드바 접기/펼치기 (localStorage 유지)
+  function readStoredSidebarCollapsed() {
+    try { return localStorage.getItem(LS.sidebarCollapsed) === '1'; } catch (e) { return false; }
+  }
+
+  function applySidebarCollapsed(on) {
+    const active = Boolean(on);
+    document.body.classList.toggle('sb-collapsed', active);
+    const btn = $('sbCollapseBtn');
+    if (btn) {
+      btn.setAttribute('aria-label', active ? '사이드바 펼치기' : '사이드바 접기');
+      btn.title = active ? '사이드바 펼치기' : '사이드바 접기';
+    }
+  }
+
+  function toggleSidebarCollapsed() {
+    const next = !document.body.classList.contains('sb-collapsed');
+    applySidebarCollapsed(next);
+    try { localStorage.setItem(LS.sidebarCollapsed, next ? '1' : '0'); } catch (e) { /* 무시 */ }
+  }
+
+  function navIcon(key) {
+    const name = NAV_ICON_FOR[key];
+    if (name === 'baemin') return span('plat-sq plat-sq--baemin', '배');
+    if (name === 'coupang') return span('plat-sq plat-sq--coupang', '쿠');
+    const holder = document.createElement('span');
+    holder.innerHTML = NAV_ICON_SVG[name] || NAV_ICON_SVG.board; // 정적 상수
+    return holder.firstElementChild;
+  }
+
+  function nodeIsAdminOnly(key) {
+    return NAV_ADMIN_ONLY.includes(key);
+  }
+
+  function navNodeOf(name) {
+    const board = boardByName(name);
+    const role = currentRole();
+    const children = childrenOf(name)
+      .filter((k) => k.name !== name && canAccessCategory(k.name, role))
+      .map((k) => navNodeOf(k.name));
+    return {
+      key: name,
+      label: labelOf(name),
+      desc: board ? board.description : (FIXED_TAB_DESC[name] || ''),
+      writable: board ? board.writable : null,
+      isBoard: Boolean(board),
+      children
+    };
+  }
+
+  function navBoardRoots(role) {
+    return topLevelBoards().filter((b) => !NAV_HANDLED_SET.has(b.name) && canAccessCategory(b.name, role));
+  }
+
+  // PC(시안 B) 사이드바 그룹
+  function sidebarNavGroups(role) {
+    if (role === 'guest') return [];
+    const groups = [];
+    if (canAccessCategory('전체', role)) {
+      groups.push({ key: 'home', label: '', items: [navNodeOf('전체')] });
+    }
+    const ops = NAV_OPS_KEYS.filter((k) => canAccessCategory(k, role)).map((k) => navNodeOf(k));
+    if (ops.length) groups.push({ key: 'ops', label: '운영 관리', items: ops });
+    const money = NAV_MONEY_KEYS.filter((k) => canAccessCategory(k, role)).map((k) => navNodeOf(k));
+    if (money.length) groups.push({ key: 'money', label: '매출·분석', items: money });
+    const boards = navBoardRoots(role).map((b) => navNodeOf(b.name));
+    if (canAccessCategory('자료실', role)) boards.push(navNodeOf('자료실'));
+    if (boards.length) groups.push({ key: 'boards', label: '게시판', items: boards });
+    return groups;
+  }
+
+  // 모바일(시안 A) 5개 그룹 탭
+  function mobileNavGroups(role) {
+    if (role === 'guest') return [];
+    const groups = [];
+    if (canAccessCategory('전체', role)) {
+      groups.push({ key: 'home', label: '홈', direct: '전체', items: [navNodeOf('전체')] });
+    }
+    const ops = NAV_OPS_KEYS.filter((k) => canAccessCategory(k, role)).map((k) => navNodeOf(k));
+    if (ops.length) groups.push({ key: 'ops', label: '운영 관리', items: ops });
+    const money = NAV_MONEY_KEYS.filter((k) => canAccessCategory(k, role)).map((k) => navNodeOf(k));
+    if (money.length) groups.push({ key: 'money', label: '매출·원가', items: money });
+    const community = navBoardRoots(role).map((b) => navNodeOf(b.name));
+    if (community.length) groups.push({ key: 'community', label: '커뮤니티', items: community });
+    if (canAccessCategory('자료실', role)) {
+      groups.push({ key: 'resources', label: '자료실', direct: '자료실', items: [navNodeOf('자료실')] });
+    }
+    return groups;
+  }
+
+  function nodeHasActive(node) {
+    if (node.key === state.category) return true;
+    return (node.children || []).some(nodeHasActive);
+  }
+
+  function buildSidebarNode(node, depth) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'sb-item'
+      + (depth > 0 ? ` sb-item--child sb-depth-${Math.min(depth, 3)}` : '')
+      + (node.key === state.category ? ' is-active' : '');
+    btn.dataset.navKey = node.key;
+    btn.title = node.label + (node.desc ? ` — ${node.desc}` : '');
+    if (depth === 0) btn.append(navIcon(node.key));
+    btn.append(span('sb-text', node.label));
+    if (node.key === REVIEW_AUTO_TAB) btn.append(span('sub-tag', '구독권'));
+    if (nodeIsAdminOnly(node.key)) btn.append(span('admin-tag', '관리자'));
+    btn.addEventListener('click', () => selectCategory(node.key));
+    return btn;
+  }
+
+  function renderSidebarNav() {
+    const nav = $('sbNav');
+    if (!nav) return;
+    nav.textContent = '';
+    const role = currentRole();
+    const groups = sidebarNavGroups(role);
+    if (role === 'guest') {
+      nav.append(div('sb-empty', '로그인하면 등급에 맞는 메뉴가 열려요.'));
+    }
+    const walk = (node, depth) => {
+      nav.append(buildSidebarNode(node, depth));
+      (node.children || []).forEach((c) => walk(c, depth + 1));
+    };
+    groups.forEach((g) => {
+      if (g.label) nav.append(div('sb-label', g.label));
+      g.items.forEach((it) => walk(it, 0));
+    });
+    if (role === 'admin') {
+      nav.append(div('sb-label', '관리자 도구'));
+      [
+        { act: 'role', label: '회원 관리', iconKey: '회원 관리', title: '회원 관리 — 권한 주기·회수·추방' },
+        { act: 'board', label: '게시판 관리', iconKey: '게시판 관리', title: '게시판 관리 — 추가·삭제·순서·이름' },
+        { act: 'memo', label: '메모장', iconKey: '메모장', title: '메모장' }
+      ].forEach((t) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'sb-item';
+        btn.dataset.navAction = t.act;
+        btn.title = t.title;
+        btn.append(navIcon(t.iconKey));
+        btn.append(span('sb-text', t.label));
+        btn.addEventListener('click', () => {
+          if (t.act === 'role') openRoleModal();
+          else if (t.act === 'board') openBoardModal();
+          else openMemoModal();
+        });
+        nav.append(btn);
+      });
+    }
+  }
+
+  function groupHasActive(g) {
+    if (g.direct && g.direct === state.category) return true;
+    return g.items.some(nodeHasActive);
+  }
+
+  function renderMobileNav() {
+    const nav = $('btMobileNav');
+    if (!nav) return;
+    nav.textContent = '';
+    const role = currentRole();
+    const groups = mobileNavGroups(role);
+    if (!groups.length) { nav.hidden = true; return; }
+    nav.hidden = false;
+    const overlayOpen = $('btGroupOverlay') && !$('btGroupOverlay').hidden;
+    groups.forEach((g) => {
+      const direct = Boolean(g.direct) && !(g.items[0] && g.items[0].children && g.items[0].children.length);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'bt-mnav-item' + (groupHasActive(g) ? ' is-active' : '');
+      btn.dataset.groupKey = g.key;
+      if (direct) {
+        btn.textContent = g.label;
+        if (groupHasActive(g)) btn.setAttribute('aria-current', 'page');
+        btn.addEventListener('click', () => selectCategory(g.direct));
+      } else {
+        btn.append(document.createTextNode(g.label));
+        const holder = document.createElement('span');
+        holder.innerHTML = '<svg class="caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+        btn.append(holder.firstElementChild);
+        btn.setAttribute('aria-haspopup', 'true');
+        btn.setAttribute('aria-expanded', String(Boolean(overlayOpen && navUi.sheetKey === g.key)));
+        btn.addEventListener('click', () => openGroupSheet(g.key));
+      }
+      nav.append(btn);
+    });
+  }
+
+  function countNavNodes(items) {
+    return (items || []).reduce((sum, n) => sum + 1 + countNavNodes(n.children), 0);
+  }
+
+  function buildGroupSheetItem(node, depth) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'submenu-item'
+      + (node.key === state.category ? ' active' : '')
+      + (depth > 0 ? ` submenu-item--depth submenu-item--depth${Math.min(depth, 3)}` : '');
+    btn.dataset.subKey = node.key;
+    btn.dataset.depth = String(depth);
+    btn.setAttribute('role', 'menuitem');
+    const main = div('bt-group-item-main');
+    const iconBox = span('bt-group-item-ic');
+    iconBox.append(navIcon(node.key));
+    main.append(iconBox);
+    const text = div('bt-group-item-text');
+    const titleRow = div('submenu-item-titlerow');
+    titleRow.append(span('submenu-item-title', node.label));
+    if (depth > 0) titleRow.append(span('submenu-item-badge', `하위${depth}`));
+    if (nodeIsAdminOnly(node.key)) titleRow.append(span('admin-tag', '관리자'));
+    if (node.key === REVIEW_AUTO_TAB) titleRow.append(span('sub-tag', '구독권'));
+    text.append(titleRow);
+    const metaBits = [];
+    if (node.desc) metaBits.push(node.desc);
+    metaBits.push(`글 ${boardPostCount(node.key)}개`);
+    if (node.writable === false) metaBits.push('읽기 전용');
+    text.append(span('submenu-item-meta', metaBits.join(' · ')));
+    main.append(text);
+    const arrow = span('submenu-item-arrow', node.key === state.category ? '✓' : '›');
+    arrow.setAttribute('aria-hidden', 'true');
+    btn.append(main, arrow);
+    btn.addEventListener('click', () => {
+      closeGroupSheet();
+      selectCategory(node.key);
+    });
+    return btn;
+  }
+
+  function openGroupSheet(key) {
+    const overlay = $('btGroupOverlay');
+    if (!overlay) return;
+    const groups = mobileNavGroups(currentRole());
+    const g = groups.find((x) => x.key === key);
+    if (!g) return;
+    navUi.sheetKey = key;
+    const title = $('btGroupSheetTitle');
+    if (title) title.textContent = g.label;
+    const sub = $('btGroupSheetSubtitle');
+    if (sub) sub.textContent = `${g.label} 메뉴 ${countNavNodes(g.items)}개`;
+    const list = $('btGroupSheetList');
+    if (!list) return;
+    list.textContent = '';
+    const walk = (node, depth) => {
+      list.append(buildGroupSheetItem(node, depth));
+      (node.children || []).forEach((c) => walk(c, depth + 1));
+    };
+    g.items.forEach((it) => walk(it, 0));
+    openOverlay(overlay);
+    renderMobileNav();
+  }
+
+  function closeGroupSheet() {
+    const overlay = $('btGroupOverlay');
+    if (overlay && !overlay.hidden) closeOverlay(overlay);
+    navUi.sheetKey = null;
+    renderMobileNav();
+  }
+
+  function sidebarGroupLabelOf(cat) {
+    if (cat === '전체') return '';
+    if (NAV_OPS_KEYS.includes(cat)) return '운영 관리';
+    if (NAV_MONEY_KEYS.includes(cat)) return '매출·분석';
+    return '게시판';
+  }
+
+  function updatePageHead() {
+    const head = $('btPageHead');
+    if (!head) return;
+    const guest = currentRole() === 'guest';
+    head.hidden = guest;
+    if (guest) return;
+    const cat = state.category;
+    const board = boardByName(cat);
+    const titleEl = $('btPageTitle');
+    const descEl = $('btPageDesc');
+    if (titleEl) titleEl.textContent = labelOf(cat);
+    if (descEl) {
+      descEl.textContent = cat === '전체'
+        ? '모든 게시판 글 모아보기'
+        : ((board && board.description) || FIXED_TAB_DESC[cat] || '');
+    }
+    renderStats();
+  }
+
+  function renderCrumbs() {
+    const box = $('btCrumbs');
+    if (!box) return;
+    box.textContent = '';
+    const homeBtn = document.createElement('button');
+    homeBtn.type = 'button';
+    homeBtn.className = 'bt-crumb-home';
+    homeBtn.textContent = '홈';
+    homeBtn.addEventListener('click', goHomeMain);
+    box.append(homeBtn);
+    if (currentRole() === 'guest') return;
+    const cat = state.category;
+    const sepEl = () => { const s = document.createElement('i'); s.className = 'sep-arrow'; s.textContent = '›'; return s; };
+    if (cat === '전체') {
+      box.append(sepEl());
+      const cur = document.createElement('strong');
+      cur.textContent = labelOf('전체');
+      box.append(cur);
+      return;
+    }
+    const grp = sidebarGroupLabelOf(cat);
+    if (grp) {
+      box.append(sepEl());
+      box.append(span('crumb-group', grp));
+    }
+    box.append(sepEl());
+    const cur = document.createElement('strong');
+    cur.textContent = labelOf(cat);
+    box.append(cur);
+  }
+
+  function updateSidebarUser() {
+    const userEl = $('sbUser');
+    if (!userEl) return;
+    const loggedIn = Boolean(state.session);
+    userEl.hidden = !loggedIn;
+    const loginBtn = $('sbLoginBtn');
+    if (loginBtn) loginBtn.hidden = loggedIn;
+    if (!loggedIn) return;
+    const name = state.session.nickname || state.session.userId;
+    const role = currentRole();
+    const roleText = role === 'admin'
+      ? (isOwnerId(state.session.userId) ? '최고 관리자' : '관리자')
+      : role === 'vip' ? 'VIP' : '일반 회원';
+    const nameEl = $('sbUserName');
+    const roleEl = $('sbUserRole');
+    const avEl = $('sbUserAvatar');
+    if (nameEl) nameEl.textContent = name;
+    if (roleEl) roleEl.textContent = roleText;
+    if (avEl) {
+      avEl.textContent = name.trim().charAt(0) || '?';
+      avEl.style.background = role === 'admin'
+        ? 'linear-gradient(140deg, #F5C76A, #E23744)'
+        : role === 'vip'
+        ? 'linear-gradient(140deg, #A78BFA, #60A5FA)'
+        : `linear-gradient(140deg, ${avatarColor(name)}, ${avatarColor(name + 'x')})`;
+    }
+    userEl.setAttribute('aria-label', `${name}님 계정 열기 (${roleText})`);
+  }
+
+  function renderNavigation() {
+    renderSidebarNav();
+    renderMobileNav();
+    updatePageHead();
+    renderCrumbs();
+    updateSidebarUser();
+  }
+
+  function formatDateShort(iso) {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${d.getFullYear()}-${mm}-${dd}`;
+  }
+
+  function miniAv(name) {
+    const s = document.createElement('span');
+    s.className = 'mini-av';
+    s.setAttribute('aria-hidden', 'true');
+    s.textContent = String(name || '?').trim().charAt(0) || '?';
+    return s;
+  }
+
+  function rowExcerptText(post, parsedRecipe) {
+    let text = '';
+    if (parsedRecipe) {
+      const r = parsedRecipe.recipe;
+      text = `재료 ${r.items.length}개 · ${r.items.slice(0, 4).map((it) => recipeItemText(it, 1)).join(' · ')}`;
+      if (r.memo) text += ` — ${r.memo.replace(/\s+/g, ' ').trim()}`;
+    } else {
+      text = String(post.body || '').replace(/\s+/g, ' ').trim();
+    }
+    if (post.file) text = `📎 ${post.file.file_name} · ${text}`;
+    return text;
+  }
+
+  function buildRowHeader() {
+    const head = div('bt-feed-cols');
+    head.setAttribute('aria-hidden', 'true');
+    ['게시판', '제목', '작성자', '작성일', '좋아요', '댓글'].forEach((t, i) => {
+      head.append(span(i >= 4 ? 'c-stat' : '', t));
+    });
+    return head;
+  }
+
+  function buildPostRow(post, parsedRecipe) {
+    const info = parseNoticeTitle(post.title);
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'bt-row' + (info.pinned ? ' is-notice' : '');
+    row.dataset.postId = String(post.id);
+    row.setAttribute('aria-label', `${labelOf(post.category)} 글: ${info.title}`);
+    row.addEventListener('click', () => navigateToPost(post.id));
+
+    const badgeCell = div('cell-badge');
+    badgeCell.append(catBadge(post.category));
+    if (info.pinned) badgeCell.append(span('note-line', '📌 상단 고정'));
+
+    const main = div('cell-main');
+    const title = document.createElement('h3');
+    title.className = 'row-title';
+    title.textContent = info.title;
+    const excerpt = document.createElement('p');
+    excerpt.className = 'row-excerpt';
+    excerpt.textContent = rowExcerptText(post, parsedRecipe);
+    main.append(title, excerpt);
+
+    const author = div('cell-author');
+    author.append(miniAv(post.nickname), span('author-name', post.nickname));
+    const date = div('cell-date', formatDateShort(post.created_at));
+    const like = div('cell-stat', String(post.likeCount || 0));
+    const comment = div('cell-stat', String(post.commentCount || 0));
+    row.append(badgeCell, main, author, date, like, comment);
+    return row;
+  }
+
   function renderChips() {
     const box = $('categoryChips');
     if (!box) return;
     const hoverDesktop = isHoverDesktop();
     box.textContent = '';
     const role = currentRole();
-    const cats = categoriesForRole(role);
-    if (!cats.length) {
+    const allCats = categoriesForRole(role);
+    if (!allCats.length) {
       const wrap = $('chipsWrap');
       if (wrap) wrap.hidden = true;
+      updateWriteLabels();
+      renderNavigation();
       return;
     }
+    // PC(시안 B) 본문 필터 칩: 고정 기능 탭(매장 ON·OFF·배민·쿠팡·원가율 계산·리뷰 자동 답글)은 사이드바가 담당하므로
+    // 게시판만 필터 칩으로 보여 줍니다 (전체 + 게시판 + 자료실 — 자료실은 맨 끝).
+    const filtered = allCats.filter((c) => c === '전체' || c === '자료실' || Boolean(boardByName(c)));
+    const cats = filtered.filter((c) => c !== '자료실').concat(filtered.filter((c) => c === '자료실'));
     const wrapEl = $('chipsWrap');
     if (wrapEl) wrapEl.hidden = false;
     cats.forEach((cat) => {
@@ -6782,6 +7344,7 @@
       box.append(item);
     });
     updateWriteLabels();
+    renderNavigation();
   }
 
   async function refreshPosts(options) {
@@ -7258,7 +7821,7 @@
 
     const title = document.createElement('h1');
     title.className = 'post-title';
-    title.textContent = post.title;
+    title.textContent = parseNoticeTitle(post.title).title;
 
     const meta = div('post-meta');
     meta.append(avatarEl(post.nickname, 28), span('post-author', post.nickname));
@@ -7950,6 +8513,8 @@
     const label = $('mobileViewToggleLabel');
     if (btn) btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     if (label) label.textContent = active ? 'PC 화면으로 보기' : '모바일 화면으로 보기';
+    // 모바일 화면 보기(430px 프레임)에서는 시안 A 모바일 레이아웃으로 전환합니다
+    updateLayoutMode();
   }
 
   function toggleMobileView() {
@@ -8133,6 +8698,13 @@
     }
     renderComposeCategories();
     updateCounters();
+    const pinRow = $('composePinRow');
+    const pinBox = $('postPinNotice');
+    if (pinRow && pinBox) {
+      const canPin = currentRole() === 'admin';
+      pinRow.hidden = !canPin;
+      pinBox.checked = false;
+    }
     $('composeWriter').textContent = `${state.session.nickname}(${state.session.userId}) 님으로 작성돼요.`;
     openOverlay($('composeOverlay'));
     setTimeout(() => {
@@ -8175,6 +8747,9 @@
     }
     if (title.length < 2) fail('postTitle', 'postTitleError', '제목은 2자 이상 입력해 주세요.');
     else if (title.length > 80) fail('postTitle', 'postTitleError', '제목은 80자까지 입력할 수 있어요.');
+    const pinBox = $('postPinNotice');
+    const pinNotice = Boolean(pinBox && pinBox.checked && currentRole() === 'admin');
+    if (pinNotice && title.length > 75) fail('postTitle', 'postTitleError', '공지로 고정할 때는 제목을 75자까지 입력할 수 있어요.');
     if (body.length < 2) fail('postBody', 'postBodyError', '본문을 입력해 주세요.');
 
     if (firstInvalid) {
@@ -8191,7 +8766,7 @@
     try {
       const created = await api.createPost({
         category,
-        title,
+        title: pinNotice ? `[공지] ${title}` : title,
         body,
         nickname: state.session.nickname,
         author_id: state.session.userId,
@@ -8207,6 +8782,7 @@
       $('postTitle').value = '';
       $('postBody').value = '';
       $('composeFileInput').value = '';
+      if (pinBox) pinBox.checked = false;
       state.composeFile = null;
       renderSelectedFile('compose');
       updateCounters();
@@ -8922,6 +9498,67 @@
   function wireEvents() {
     /* 테마 */
     $('themeToggle').addEventListener('click', toggleTheme);
+    const mtThemeToggle = $('mtThemeToggle');
+    if (mtThemeToggle) mtThemeToggle.addEventListener('click', toggleTheme);
+
+    /* ---------- v2.14.0 사이드바(시안 B) · 모바일 그룹 탭(시안 A) ---------- */
+    const sbCollapseBtn = $('sbCollapseBtn');
+    if (sbCollapseBtn) sbCollapseBtn.addEventListener('click', toggleSidebarCollapsed);
+    const sbWriteBtn = $('sbWriteBtn');
+    if (sbWriteBtn) sbWriteBtn.addEventListener('click', primaryWriteAction);
+    const mtWriteBtn = $('mtWriteBtn');
+    if (mtWriteBtn) mtWriteBtn.addEventListener('click', primaryWriteAction);
+    const sbBrandHome = $('sbBrandHome');
+    if (sbBrandHome) {
+      sbBrandHome.addEventListener('click', (event) => {
+        if (event.target && event.target.closest && event.target.closest('#sbMemoBtn')) {
+          event.preventDefault();
+          openMemoModal();
+          return;
+        }
+        event.preventDefault();
+        goHomeMain();
+      });
+    }
+    const sbMemoBtn = $('sbMemoBtn');
+    if (sbMemoBtn) {
+      sbMemoBtn.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          event.stopPropagation();
+          openMemoModal();
+        }
+      });
+    }
+    const sbInstallBtn = $('sbInstallBtn');
+    if (sbInstallBtn) sbInstallBtn.addEventListener('click', () => { const p = $('installPill'); if (p) p.click(); });
+    const sbLoginBtn = $('sbLoginBtn');
+    if (sbLoginBtn) sbLoginBtn.addEventListener('click', () => openAuth('login'));
+    const sbUser = $('sbUser');
+    if (sbUser) {
+      sbUser.addEventListener('click', () => { if (state.session) openAccount(); });
+      sbUser.addEventListener('keydown', (event) => {
+        if ((event.key === 'Enter' || event.key === ' ') && state.session) {
+          event.preventDefault();
+          openAccount();
+        }
+      });
+    }
+    const sbLogoutBtn = $('sbLogoutBtn');
+    if (sbLogoutBtn) sbLogoutBtn.addEventListener('click', (event) => { event.stopPropagation(); logout(); });
+    const groupClose = $('btGroupSheetClose');
+    if (groupClose) groupClose.addEventListener('click', closeGroupSheet);
+    const groupOverlay = $('btGroupOverlay');
+    if (groupOverlay) {
+      groupOverlay.addEventListener('click', (event) => {
+        if (event.target === groupOverlay) closeGroupSheet();
+      });
+    }
+    let layoutResizeTimer = null;
+    window.addEventListener('resize', () => {
+      clearTimeout(layoutResizeTimer);
+      layoutResizeTimer = setTimeout(() => updateLayoutMode(), 120);
+    });
 
     /* 상단 탭 가로 스크롤 보조 */
     setupChipScroller();
@@ -9411,7 +10048,8 @@
       if (event.key !== 'Escape') return;
       if (document.querySelector('.chip-item.open')) {
         closeChipDropdowns();
-      } else if (!$('consentOverlay').hidden) closeConsentModal();
+      } else if (!$('btGroupOverlay').hidden) closeGroupSheet();
+      else if (!$('consentOverlay').hidden) closeConsentModal();
       else if (!$('subOverlay').hidden) closeOverlay($('subOverlay'));
       else if (!$('submenuOverlay').hidden) closeSubmenuSheet();
       else if (!$('installOverlay').hidden) closeOverlay($('installOverlay'));
@@ -9459,6 +10097,7 @@
       });
     }
     applyStoredTheme();
+    applySidebarCollapsed(readStoredSidebarCollapsed());
     applyMobileView(readMobileView());
     updateAuthUI();
     setupModeUI();
@@ -9552,7 +10191,13 @@
     reviewAccounts: () => collectReviewAccountRows().filter((r) => r.account_id),
     consentAgreed: () => Boolean($('reviewConsentAgree') && $('reviewConsentAgree').checked),
     openConsentModal: () => openConsentModal(),
-    version: '2.13.2'
+    layout: () => (isMobileLayout() ? 'mobile' : 'desktop'),
+    sidebarCollapsed: () => document.body.classList.contains('sb-collapsed'),
+    toggleSidebar: () => toggleSidebarCollapsed(),
+    updateLayout: () => updateLayoutMode({ force: true }),
+    mobileGroups: () => mobileNavGroups(currentRole()).map((g) => ({ key: g.key, label: g.label, items: countNavNodes(g.items) })),
+    sidebarGroups: () => sidebarNavGroups(currentRole()).map((g) => ({ key: g.key, label: g.label, items: countNavNodes(g.items) })),
+    version: '2.14.0'
   };
 
   init().catch((err) => {

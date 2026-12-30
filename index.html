@@ -14,13 +14,62 @@
 <meta name="description" content="김경영 요리연구소 사장님 톡 — 배달·자영업 사장님 소통방 &amp; 자료실. 매출·정산, 배민, 쿠팡, 식자재, 리뷰 대응·리뷰 자동 답글, 자료 공유까지">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-<link rel="stylesheet" href="style.css?v=2.13.2">
-<link rel="stylesheet" href="store-control.css?v=2.13.2">
+<link rel="stylesheet" href="style.css?v=2.14.0">
+<link rel="stylesheet" href="store-control.css?v=2.14.0">
+<link rel="stylesheet" href="layout-v2140.css?v=2.14.0">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2316181D'/%3E%3Crect x='0' y='0' width='8' height='64' fill='%23E23744'/%3E%3Cpath d='M18 20h34a5 5 0 0 1 5 5v17a5 5 0 0 1-5 5H37l-9 8v-8H18a5 5 0 0 1-5-5V25a5 5 0 0 1 5-5z' fill='%23F5C76A'/%3E%3Cpath d='M24 29h22M24 36h14' stroke='%2316181D' stroke-width='3.5' stroke-linecap='round'/%3E%3C/svg%3E">
 </head>
 <body>
 
 <a class="skip-link" href="#feedView">본문으로 건너뛰기</a>
+
+<div class="bt-shell" id="btShell">
+
+<!-- ===================== PC(시안 B): 접이식 좌측 사이드바 ===================== -->
+<aside class="bt-sidebar" id="btSidebar" aria-label="사이드바 메뉴">
+  <div class="sb-top">
+    <a class="brand" href="./" id="sbBrandHome" aria-label="김경영 요리연구소 · 사장님 톡 홈으로">
+      <span class="brand-mark" id="sbMemoBtn" role="button" tabindex="0" aria-label="메모장 열기" title="메모장 열기">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8v.5z"/><path d="M8.5 10.5h7M8.5 13.5h4.5"/></svg>
+      </span>
+      <span class="brand-text"><strong>김경영 요리연구소</strong><small>사장님 톡</small></span>
+    </a>
+    <button class="sb-collapse" id="sbCollapseBtn" type="button" aria-label="사이드바 접기" title="사이드바 접기">«</button>
+  </div>
+
+  <button class="sb-write" id="sbWriteBtn" type="button" hidden>
+    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+    <span id="sbWriteLabel">글쓰기</span>
+  </button>
+
+  <nav class="sb-nav" id="sbNav" aria-label="주요 메뉴"></nav>
+
+  <div class="sb-foot">
+    <div class="sb-foot-links">
+      <a class="sb-item sb-item--sm" id="sbQrLink" href="https://dldydtjq159-eng.github.io/kky-meun/" target="_blank" rel="noopener noreferrer" title="손님용 QR 메뉴판 열기">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><path d="M14 14h2.5v2.5H14zM18.5 14H21v2.5M14 18.5V21h2.5M18.5 18.5H21V21"/></svg>
+        <span class="sb-text">QR 메뉴판</span>
+      </a>
+      <button class="sb-item sb-item--sm" id="sbInstallBtn" type="button" title="폰으로 바로가기 — 홈 화면에 추가">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2.5" width="12" height="19" rx="3"/><path d="M12 8v6"/><path d="m9.3 11.5 2.7 2.7 2.7-2.7"/></svg>
+        <span class="sb-text">폰으로 바로가기</span>
+        <span class="sb-right">홈 화면에 추가</span>
+      </button>
+    </div>
+    <span class="sb-status" id="sbStatus"><i class="dot" aria-hidden="true"></i><span id="sbStatusText">Supabase 연결됨</span></span>
+    <div class="sb-user" id="sbUser" role="button" tabindex="0" aria-label="내 계정" hidden>
+      <span class="avatar" id="sbUserAvatar" aria-hidden="true">?</span>
+      <div class="sb-user-info"><strong id="sbUserName"></strong><small id="sbUserRole"></small></div>
+      <button class="sb-logout" id="sbLogoutBtn" type="button" title="로그아웃" aria-label="로그아웃">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
+      </button>
+    </div>
+    <button class="auth-btn sb-login" id="sbLoginBtn" type="button">로그인</button>
+    <span class="sb-ver" id="sbVer">김경영 요리연구소 · 사장님 톡 v2.14.0</span>
+  </div>
+</aside>
+
+<div class="bt-main-col">
 
 <header class="topbar">
   <div class="topbar-inner">
@@ -34,7 +83,7 @@
       </span>
     </a>
     <div class="topbar-actions">
-      <button class="icon-btn" id="themeToggle" type="button" aria-label="라이트 모드로 전환">
+      <button class="icon-btn js-theme-toggle" id="themeToggle" type="button" aria-label="라이트 모드로 전환">
         <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
       </button>
       <button class="role-manage-btn" id="roleManageBtn" type="button" hidden aria-label="회원 · 권한 관리" title="회원 · 권한 관리">
@@ -56,6 +105,8 @@
       </button>
     </div>
   </div>
+  <!-- 모바일(시안 A): 5개 그룹 한 줄 탭 (JS가 그림) -->
+  <nav class="bt-mobilenav" id="btMobileNav" aria-label="주요 메뉴 (모바일)"></nav>
 </header>
 
 <div class="mode-bar">
@@ -90,10 +141,36 @@
   </div>
 </div>
 
+
+<!-- ===================== PC(시안 B): 본문 상단 바 (빵부스러기 · 테마 · 글쓰기) ===================== -->
+<header class="bt-topbar" id="btTopbar">
+  <nav class="bt-crumbs" id="btCrumbs" aria-label="현재 위치"></nav>
+  <div class="bt-topbar-actions">
+    <button class="icon-btn js-theme-toggle" id="mtThemeToggle" type="button" aria-label="라이트 모드로 전환" title="라이트 모드"></button>
+    <button class="bt-mt-write" id="mtWriteBtn" type="button" hidden>
+      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+      <span id="mtWriteLabel">글쓰기</span>
+    </button>
+  </div>
+</header>
+
 <main class="wrap" id="app">
 
   <!-- ================= 피드 화면 ================= -->
   <section id="feedView" aria-label="글 목록">
+    <!-- PC(시안 B) 페이지 헤드: 현재 위치 제목 · 설명 · 글/댓글 수 -->
+    <section class="bt-pagehead" id="btPageHead" hidden aria-label="현재 페이지">
+      <div>
+        <p class="page-eyebrow">KIM KYUNG YOUNG FOOD LAB · 사장님 톡</p>
+        <h1 id="btPageTitle">전체</h1>
+        <p class="page-desc" id="btPageDesc">모든 게시판 글 모아보기</p>
+      </div>
+      <div class="page-stats" aria-label="커뮤니티 현황">
+        <span class="pstat"><strong id="btStatPosts">0</strong><span>글</span></span>
+        <span class="pstat"><strong id="btStatComments">0</strong><span>댓글</span></span>
+      </div>
+    </section>
+
     <div class="hero">
       <div class="hero-main">
         <p class="hero-eyebrow"><span class="pulse-dot" aria-hidden="true"></span>KIM KYUNG YOUNG FOOD LAB</p>
@@ -143,18 +220,20 @@
       </div>
     </section>
 
-    <div class="search-box" role="search">
-      <svg class="search-ic" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-      <input id="searchInput" type="search" placeholder="제목·본문·닉네임·파일명으로 검색" autocomplete="off" aria-label="글 검색" enterkeyhint="search">
-      <button id="searchClear" class="search-clear" type="button" aria-label="검색어 지우기" hidden>
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
-      </button>
-    </div>
+    <div class="bt-list-tools">
+      <div class="search-box" role="search">
+        <svg class="search-ic" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="searchInput" type="search" placeholder="제목·본문·닉네임·파일명으로 검색" autocomplete="off" aria-label="글 검색" enterkeyhint="search">
+        <button id="searchClear" class="search-clear" type="button" aria-label="검색어 지우기" hidden>
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
 
-    <div class="chips-wrap" id="chipsWrap">
-      <button class="chips-nav chips-nav--prev" id="chipsPrevBtn" type="button" aria-label="탭 왼쪽으로 이동" title="왼쪽 탭 보기" hidden>‹</button>
-      <div class="chips" id="categoryChips" role="tablist" aria-label="카테고리"></div>
-      <button class="chips-nav chips-nav--next" id="chipsNextBtn" type="button" aria-label="탭 오른쪽으로 이동" title="오른쪽 탭 보기" hidden>›</button>
+      <div class="chips-wrap" id="chipsWrap">
+        <button class="chips-nav chips-nav--prev" id="chipsPrevBtn" type="button" aria-label="탭 왼쪽으로 이동" title="왼쪽 탭 보기" hidden>‹</button>
+        <div class="chips" id="categoryChips" role="tablist" aria-label="카테고리"></div>
+        <button class="chips-nav chips-nav--next" id="chipsNextBtn" type="button" aria-label="탭 오른쪽으로 이동" title="오른쪽 탭 보기" hidden>›</button>
+      </div>
     </div>
 
     <!-- ================= 레시피 게시판 전용 검색 · 쓰기 (레시피 탭에서만 표시) ================= -->
@@ -540,6 +619,7 @@
     </div>
 
     <div class="feed-toolbar" id="feedToolbar">
+      <strong class="feed-toolbar-title">최신 글</strong>
       <span id="feedCount" class="feed-count"></span>
     </div>
 
@@ -555,7 +635,7 @@
     </div>
 
     <footer class="app-footer">
-      <p class="footer-brand">김경영 요리연구소 · 사장님 톡 <span class="footer-version" id="footerVersion">v2.13.2</span></p>
+      <p class="footer-brand">김경영 요리연구소 · 사장님 톡 <span class="footer-version" id="footerVersion">v2.14.0</span></p>
       <p class="footer-preview" id="previewNote" hidden>
         지금은 미리보기 모드예요. 작성한 글·댓글·계정·파일은 이 브라우저에만 저장돼요.
         실제 DB 연결 방법은 <code>README.md</code>를 참고하세요.
@@ -584,6 +664,9 @@
   </section>
 
 </main>
+
+</div><!-- /bt-main-col -->
+</div><!-- /bt-shell -->
 
 <button class="fab" id="fabWrite" type="button" aria-label="새 글 쓰기">
   <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
@@ -759,6 +842,10 @@
         <div class="cat-picker" id="composeCategories" role="radiogroup" aria-label="카테고리 선택"></div>
         <p class="field-error" id="postCategoryError" role="alert"></p>
       </fieldset>
+      <label class="compose-pin-row" id="composePinRow" hidden for="postPinNotice">
+        <input type="checkbox" id="postPinNotice">
+        <span>📌 공지로 상단 고정<small>제목 앞에 [공지]가 붙어 글 목록 맨 위에 고정돼요 (관리자만)</small></span>
+      </label>
       <div class="field">
         <label class="label" for="postTitle">제목</label>
         <input id="postTitle" class="input" type="text" maxlength="80" placeholder="예: 수수료 빼면 얼마 남으세요?" autocomplete="off">
@@ -1086,6 +1173,24 @@
 
 <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="true"></div>
 
+<!-- ================= 모바일(시안 A): 그룹 바텀 시트 ================= -->
+<div class="overlay overlay-submenu" id="btGroupOverlay" hidden>
+  <div class="submenu-sheet bt-group-sheet" role="dialog" aria-modal="true" aria-labelledby="btGroupSheetTitle">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <div class="sheet-head submenu-head">
+      <div class="submenu-head-text">
+        <span class="submenu-eyebrow">메뉴</span>
+        <h2 id="btGroupSheetTitle"></h2>
+        <p class="submenu-sub" id="btGroupSheetSubtitle"></p>
+      </div>
+      <button class="icon-btn" id="btGroupSheetClose" type="button" aria-label="메뉴 닫기">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="submenu-list" id="btGroupSheetList" role="menu"></div>
+  </div>
+</div>
+
 <!-- ================= 하위 메뉴 시트 (모바일 터치) ================= -->
 <div class="overlay overlay-submenu" id="submenuOverlay" hidden>
   <div class="submenu-sheet" role="dialog" aria-modal="true" aria-labelledby="submenuTitle">
@@ -1123,10 +1228,10 @@
   </div>
 </div>
 
-<script src="config.js?v=2.13.2"></script>
-<script src="dashboard.js?v=2.13.2"></script>
-<script src="menu-catalog.js?v=2.13.2"></script>
-<script src="store-control.js?v=2.13.2"></script>
-<script src="app.js?v=2.13.2"></script>
+<script src="config.js?v=2.14.0"></script>
+<script src="dashboard.js?v=2.14.0"></script>
+<script src="menu-catalog.js?v=2.14.0"></script>
+<script src="store-control.js?v=2.14.0"></script>
+<script src="app.js?v=2.14.0"></script>
 </body>
 </html>

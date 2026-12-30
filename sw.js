@@ -8,12 +8,13 @@
        - 오프라인이거나 네트워크가 실패할 때만 캐시로 대신 응답합니다.
    · Supabase API(다른 출처) · POST 등 쓰기 요청은 전혀 가로채지 않습니다.
    ========================================================= */
-const CACHE_NAME = 'boss-talk-v2.13.2';
+const CACHE_NAME = 'boss-talk-v2.14.0';
 const CORE_ASSETS = [
   './',
   './index.html',
   './style.css',
   './store-control.css',
+  './layout-v2140.css',
   './config.js',
   './dashboard.js',
   './menu-catalog.js',
