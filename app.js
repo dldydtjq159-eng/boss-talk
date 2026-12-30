@@ -4566,7 +4566,7 @@
     const chipsWrap = $('chipsWrap');
     if (chipsWrap) chipsWrap.hidden = guest;
     const mainSales = $('mainSalesPanel');
-    if (mainSales) mainSales.hidden = !(role === 'admin' && state.category === '전체');
+    if (mainSales) mainSales.hidden = !(role === 'admin' && !PREVIEW_MODE && state.category === '전체');
     renderStats();
     updateWriteLabels();
     const calcPanel = $('calcPanel');
@@ -4724,9 +4724,9 @@
     const onCoupang = state.category === '쿠팡';
     const onCombined = state.category === COMBINED_TAB;
 
-    // 메인 화면 좌 배민 / 우 쿠팡 7일 판매 그래프 — 관리자 + '전체' 탭에서만
+    // 메인 화면 좌 배민 / 우 쿠팡 7일 판매 그래프 — 관리자 + '전체' 탭에서만 (미리보기 모드는 데이터가 없어 숨김)
     const mainSales = $('mainSalesPanel');
-    if (mainSales) mainSales.hidden = !(admin && state.category === '전체');
+    if (mainSales) mainSales.hidden = !(admin && !PREVIEW_MODE && state.category === '전체');
 
     const baeminDash = $('baeminDashCard');
     if (baeminDash) baeminDash.hidden = !(onBaemin && admin);
@@ -7254,7 +7254,7 @@
     parseRecipe,
     serializeRecipeBody,
     recipeScale: () => state.recipeScale,
-    version: '2.9.0'
+    version: '2.9.1'
   };
 
   init().catch((err) => {
