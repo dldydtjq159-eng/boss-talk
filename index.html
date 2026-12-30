@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" id="viewportMeta" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0D0E11">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon-180.png">
@@ -14,9 +14,9 @@
 <meta name="description" content="김경영 요리연구소 사장님 톡 — 배달·자영업 사장님 소통방 &amp; 자료실. 매출·정산, 배민, 쿠팡, 식자재, 리뷰 대응·리뷰 자동 답글, 자료 공유까지">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-<link rel="stylesheet" href="style.css?v=2.14.0">
-<link rel="stylesheet" href="store-control.css?v=2.14.0">
-<link rel="stylesheet" href="layout-v2140.css?v=2.14.0">
+<link rel="stylesheet" href="style.css?v=2.14.1">
+<link rel="stylesheet" href="store-control.css?v=2.14.1">
+<link rel="stylesheet" href="layout-v2140.css?v=2.14.1">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2316181D'/%3E%3Crect x='0' y='0' width='8' height='64' fill='%23E23744'/%3E%3Cpath d='M18 20h34a5 5 0 0 1 5 5v17a5 5 0 0 1-5 5H37l-9 8v-8H18a5 5 0 0 1-5-5V25a5 5 0 0 1 5-5z' fill='%23F5C76A'/%3E%3Cpath d='M24 29h22M24 36h14' stroke='%2316181D' stroke-width='3.5' stroke-linecap='round'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -65,7 +65,7 @@
       </button>
     </div>
     <button class="auth-btn sb-login" id="sbLoginBtn" type="button">로그인</button>
-    <span class="sb-ver" id="sbVer">김경영 요리연구소 · 사장님 톡 v2.14.0</span>
+    <span class="sb-ver" id="sbVer">김경영 요리연구소 · 사장님 톡 v2.14.1</span>
   </div>
 </aside>
 
@@ -235,6 +235,9 @@
         <button class="chips-nav chips-nav--next" id="chipsNextBtn" type="button" aria-label="탭 오른쪽으로 이동" title="오른쪽 탭 보기" hidden>›</button>
       </div>
     </div>
+
+    <!-- ================= PC(시안 B): 사이드바 묶음(그룹) 바로가기 카드 (v2.14.1) ================= -->
+    <section class="bt-group-panel" id="groupPanel" hidden aria-label="묶음 바로가기"></section>
 
     <!-- ================= 레시피 게시판 전용 검색 · 쓰기 (레시피 탭에서만 표시) ================= -->
     <section class="recipe-panel" id="recipePanel" hidden aria-label="레시피 검색과 쓰기">
@@ -635,14 +638,15 @@
     </div>
 
     <footer class="app-footer">
-      <p class="footer-brand">김경영 요리연구소 · 사장님 톡 <span class="footer-version" id="footerVersion">v2.14.0</span></p>
+      <p class="footer-brand">김경영 요리연구소 · 사장님 톡 <span class="footer-version" id="footerVersion">v2.14.1</span></p>
       <p class="footer-preview" id="previewNote" hidden>
         지금은 미리보기 모드예요. 작성한 글·댓글·계정·파일은 이 브라우저에만 저장돼요.
         실제 DB 연결 방법은 <code>README.md</code>를 참고하세요.
       </p>
       <button class="footer-reset" id="resetPreviewBtn" type="button" hidden>예시 데이터 초기화</button>
-      <button class="footer-view-toggle" id="mobileViewToggle" type="button" aria-pressed="false" title="PC에서는 모바일 폭(430px) 프레임으로 미리 보기">
-        <svg class="footer-view-toggle-ic" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg>
+      <button class="footer-view-toggle" id="mobileViewToggle" type="button" aria-pressed="false" title="PC 화면 ↔ 모바일 화면 전환">
+        <svg class="footer-view-toggle-ic fv-ic-mobile" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg>
+        <svg class="footer-view-toggle-ic fv-ic-pc" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8 20.5h8M12 16.5v4"/></svg>
         <span id="mobileViewToggleLabel">모바일 화면으로 보기</span>
       </button>
     </footer>
@@ -842,20 +846,66 @@
         <div class="cat-picker" id="composeCategories" role="radiogroup" aria-label="카테고리 선택"></div>
         <p class="field-error" id="postCategoryError" role="alert"></p>
       </fieldset>
+      <!-- v2.14.1 카테고리별 전용 모드 안내 배너 -->
+      <div class="compose-cat-banner" id="composeCatBanner" hidden>
+        <span class="compose-cat-banner-ic" id="composeCatBannerIc" aria-hidden="true"></span>
+        <div class="compose-cat-banner-text">
+          <strong id="composeCatBannerTitle"></strong>
+          <span id="composeCatBannerDesc"></span>
+        </div>
+        <button type="button" class="btn btn-quiet btn-xs compose-cat-calc-btn" id="composeCalcOpenBtn" hidden>원가율 계산기 열기</button>
+      </div>
       <label class="compose-pin-row" id="composePinRow" hidden for="postPinNotice">
         <input type="checkbox" id="postPinNotice">
         <span>📌 공지로 상단 고정<small>제목 앞에 [공지]가 붙어 글 목록 맨 위에 고정돼요 (최고 관리자)</small></span>
       </label>
+      <!-- v2.14.1 원가율 계산 전용 입력 (원가율 계산 카테고리일 때만) -->
+      <div class="compose-calc-extra" id="composeCalcExtra" hidden>
+        <div class="compose-calc-head">
+          <strong>원가율 간단 계산</strong>
+          <span>판매가와 재료 원가를 넣으면 원가율·남는 금액을 제목·본문에 채워 드려요.</span>
+        </div>
+        <div class="compose-calc-grid">
+          <label class="compose-calc-field">
+            <span>판매가(원)</span>
+            <input id="composeCalcSale" class="input" type="number" inputmode="numeric" min="0" step="any" placeholder="예: 19900" autocomplete="off">
+          </label>
+          <label class="compose-calc-field">
+            <span>재료 원가 합계(원)</span>
+            <input id="composeCalcCost" class="input" type="number" inputmode="numeric" min="0" step="any" placeholder="예: 6500" autocomplete="off">
+          </label>
+        </div>
+        <p class="compose-calc-summary" id="composeCalcSummary" aria-live="polite">판매가와 재료 원가를 입력하면 원가율이 나와요.</p>
+        <button type="button" class="btn btn-quiet btn-sm compose-calc-fill" id="composeCalcFillBtn">계산 결과 제목·본문에 채우기</button>
+      </div>
+      <!-- v2.14.1 식자재 전용 작성 팁 -->
+      <div class="compose-tips" id="composeIngredientExtra" hidden>
+        <strong>식자재 글 작성 팁</strong>
+        <span id="composeIngredientTipText">품목 · 구매처 · 참고 가격 · 단가 변동을 함께 적어주세요.</span>
+      </div>
       <div class="field">
-        <label class="label" for="postTitle">제목</label>
+        <label class="label" for="postTitle" id="postTitleLabel">제목</label>
         <input id="postTitle" class="input" type="text" maxlength="80" placeholder="예: 수수료 빼면 얼마 남으세요?" autocomplete="off">
         <div class="field-foot">
           <span class="field-error" id="postTitleError" role="alert"></span>
           <span class="counter" id="postTitleCount">0/80</span>
         </div>
       </div>
+      <!-- v2.14.1 레시피 전용 입력 (레시피 카테고리일 때만) -->
+      <div class="compose-recipe-extra" id="composeRecipeExtra" hidden>
+        <div class="field">
+          <label class="label" for="composeRecipeBase">기준 <em class="label-opt">선택 · 예: 1인분, 소스 1통, 10kg 기준</em></label>
+          <input id="composeRecipeBase" class="input" type="text" maxlength="20" placeholder="1회 기준" autocomplete="off">
+        </div>
+        <div class="field field-plain">
+          <span class="label">재료 · 소스 <em class="label-opt">이름 · 양 · 단위 (g / ml / 큰술 …)</em></span>
+          <div class="recipe-rows" id="composeRecipeRows"></div>
+          <button type="button" class="btn btn-quiet btn-sm recipe-add" id="composeRecipeAddRow">+ 재료/소스 추가</button>
+          <p class="field-error" id="composeRecipeItemsError" role="alert"></p>
+        </div>
+      </div>
       <div class="field">
-        <label class="label" for="postBody">본문</label>
+        <label class="label" for="postBody" id="postBodyLabel">본문</label>
         <textarea id="postBody" class="input textarea" rows="6" maxlength="5000" placeholder="사장님들의 경험과 노하우를 나눠주세요."></textarea>
         <div class="field-foot">
           <span class="field-error" id="postBodyError" role="alert"></span>
@@ -1228,10 +1278,10 @@
   </div>
 </div>
 
-<script src="config.js?v=2.14.0"></script>
-<script src="dashboard.js?v=2.14.0"></script>
-<script src="menu-catalog.js?v=2.14.0"></script>
-<script src="store-control.js?v=2.14.0"></script>
-<script src="app.js?v=2.14.0"></script>
+<script src="config.js?v=2.14.1"></script>
+<script src="dashboard.js?v=2.14.1"></script>
+<script src="menu-catalog.js?v=2.14.1"></script>
+<script src="store-control.js?v=2.14.1"></script>
+<script src="app.js?v=2.14.1"></script>
 </body>
 </html>

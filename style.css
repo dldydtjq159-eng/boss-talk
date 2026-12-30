@@ -4766,10 +4766,7 @@ a { color: inherit; }
 :root[data-theme="light"] .footer-view-toggle[aria-pressed="true"] { color: #92590A; }
 .footer-view-toggle-ic { display: block; flex: 0 0 auto; }
 .footer-reset + .footer-view-toggle { margin-left: 6px; }
-/* 실제 모바일 화면에서는 PC 미리보기 토글을 숨깁니다 (v2.13.1) */
-@media (max-width: 640px) {
-  .footer-view-toggle { display: none !important; }
-}
+/* v2.14.1: 실제 모바일 화면에서도 PC↔모바일 화면 토글을 보여 줍니다 (layout-v2140.css 에서 모바일 스타일 지정) */
 
 /* ---------- 모바일 화면으로 보기 — 가운데 430px 모바일 프레임 + 그림자 ---------- */
 body.mobile-view { background: #07080A; }

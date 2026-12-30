@@ -314,6 +314,8 @@
   function ensureValidCategory() {
     const role = currentRole();
     if (role === 'guest') { state.category = '전체'; return; }
+    // 묶음(그룹) 전체 보기는 '전체'를 임시 카테고리로 쓰므로 그대로 둡니다 (VIP·일반도 묶음 필터 사용 가능)
+    if (state.navGroup && GROUP_META[state.navGroup] && state.category === '전체') return;
     if (!canAccessCategory(state.category, role)) state.category = defaultCategoryForRole(role);
   }
 
@@ -523,6 +525,9 @@
   function applyRoleView(opts) {
     const o = opts || {};
     const role = currentRole();
+    // 등급이 바뀌거나 화면을 다시 맞출 때는 PC 묶음 필터도 초기화합니다
+    state.navGroup = null;
+    navUi.adminToolsOpen = true;
     const feedViewEl = $('feedView');
     if (feedViewEl) feedViewEl.classList.toggle('guest-mode', role === 'guest');
     const chipsWrap = $('chipsWrap');
@@ -2295,6 +2300,7 @@
     session: null,
     posts: [],
     category: '전체',
+    navGroup: null,
     query: '',
     loading: true,
     loadError: false,
@@ -5693,7 +5699,11 @@
   }
 
   /* ===================== 레시피 쓰기 / 수정 시트 ===================== */
-  function createRecipeRow(item) {
+  // rowsBoxId·itemsErrorId 를 바꿔 끼울 수 있게 해서 새 글 모달(레시피 모드)에서도 같은 행 UI를 씁니다
+  function createRecipeRow(item, ctx) {
+    const c = ctx || {};
+    const rowsBoxId = c.rowsBoxId || 'recipeRows';
+    const itemsErrorId = c.itemsErrorId || 'recipeItemsError';
     const data = item && typeof item === 'object' ? item : {};
     const row = div('recipe-row');
 
@@ -5749,13 +5759,13 @@
     del.setAttribute('aria-label', '재료/소스 행 삭제');
     del.innerHTML = ICONS.x; // 정적 상수
     del.addEventListener('click', () => {
-      const rowsBox = $('recipeRows');
+      const rowsBox = $(rowsBoxId);
       if (rowsBox && rowsBox.querySelectorAll('.recipe-row').length <= 1) {
         nameEl.value = '';
         amountEl.value = '';
         unitEl.value = 'g';
         syncAmountState();
-        $('recipeItemsError').textContent = '';
+        if ($(itemsErrorId)) $(itemsErrorId).textContent = '';
         nameEl.focus();
         return;
       }
@@ -5766,14 +5776,15 @@
     return row;
   }
 
-  function addRecipeRow(item) {
-    const rowsBox = $('recipeRows');
+  function addRecipeRow(item, ctx) {
+    const c = ctx || {};
+    const rowsBox = $(c.rowsBoxId || 'recipeRows');
     if (!rowsBox) return;
     if (rowsBox.querySelectorAll('.recipe-row').length >= RECIPE_ITEM_MAX) {
       toast(`재료/소스는 최대 ${RECIPE_ITEM_MAX}개까지 넣을 수 있어요.`, 'error');
       return;
     }
-    const row = createRecipeRow(item);
+    const row = createRecipeRow(item, ctx);
     rowsBox.append(row);
     const nameEl = row.querySelector('.recipe-item-name');
     if (nameEl) nameEl.focus({ preventScroll: true });
@@ -5798,8 +5809,10 @@
     document.querySelectorAll('#recipeRows .invalid').forEach((el) => el.classList.remove('invalid'));
   }
 
-  function collectRecipeItems() {
-    const rows = Array.from(document.querySelectorAll('#recipeRows .recipe-row'));
+  function collectRecipeItems(ctx) {
+    const c = ctx || {};
+    const rowsRoot = c.rowsBoxId ? $(c.rowsBoxId) : $('recipeRows');
+    const rows = rowsRoot ? Array.from(rowsRoot.querySelectorAll('.recipe-row')) : [];
     const items = [];
     let error = '';
     rows.forEach((row) => {
@@ -6065,11 +6078,16 @@
   function filteredPosts() {
     const role = currentRole();
     if (role === 'guest') return [];
-    if (!canAccessCategory(state.category, role)) return [];
+    const groupKey = activeNavGroup();
+    if (!groupKey && !canAccessCategory(state.category, role)) return [];
     const q = state.query.trim().toLowerCase();
+    const groupSet = groupKey ? new Set(groupCategoryList(groupKey, role)) : null;
     const list = state.posts.filter((p) => {
       if (!canViewPost(p, role)) return false;
-      if (state.category === '자료실') {
+      if (groupSet) {
+        // v2.14.1 묶음 전체 보기 — 그 묶음에 속한 게시판 글만
+        if (!groupSet.has(normalizeCategory(p.category || ''))) return false;
+      } else if (state.category === '자료실') {
         if (!p.file) return false;
       } else if (state.category !== '전체' && p.category !== state.category) {
         return false;
@@ -6230,12 +6248,61 @@
     $('resourceBanner').hidden = !isResource;
   }
 
+  function groupCardDescOf(cat) {
+    if (GROUP_CARD_DESC[cat]) return GROUP_CARD_DESC[cat];
+    const board = boardByName(cat);
+    if (board && board.description) return board.description;
+    return FIXED_TAB_DESC[cat] || '';
+  }
+
+  // v2.14.1 PC 묶음(그룹) 바로가기 카드 — 매출·분석 · 운영 관리 묶음에서 보여 줍니다
+  function renderGroupPanel(groupKey) {
+    const panel = $('groupPanel');
+    if (!panel) return;
+    panel.textContent = '';
+    if (!groupKey || groupKey === 'boards') {
+      panel.hidden = true;
+      panel.removeAttribute('data-group-key');
+      return;
+    }
+    const role = currentRole();
+    const cats = groupCategoryList(groupKey, role);
+    if (!cats.length) { panel.hidden = true; return; }
+    panel.hidden = false;
+    panel.dataset.groupKey = groupKey;
+    const head = div('bt-gp-head');
+    head.append(span('bt-gp-eyebrow', `${GROUP_META[groupKey].label} 바로가기`));
+    head.append(span('bt-gp-desc', GROUP_META[groupKey].desc));
+    const grid = div('bt-gp-grid');
+    cats.forEach((cat) => {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'bt-gp-card' + (state.category === cat ? ' is-active' : '');
+      card.dataset.groupCat = cat;
+      card.setAttribute('aria-label', `${labelOf(cat)} 열기`);
+      const iconBox = span('bt-gp-ic');
+      iconBox.append(navIcon(cat));
+      const text = div('bt-gp-text');
+      text.append(span('bt-gp-title', labelOf(cat)));
+      text.append(span('bt-gp-sub', groupCardDescOf(cat)));
+      const tags = span('bt-gp-tags');
+      if (nodeIsAdminOnly(cat)) tags.append(span('admin-tag', '관리자'));
+      if (cat === REVIEW_AUTO_TAB) tags.append(span('sub-tag', '구독권'));
+      if (tags.childNodes.length) card.append(iconBox, text, tags);
+      else card.append(iconBox, text, span('bt-gp-arrow', '›'));
+      card.addEventListener('click', () => selectCategory(cat));
+      grid.append(card);
+    });
+    panel.append(head, grid);
+  }
+
   function renderFeed(options) {
     const opts = options || {};
     const animate = opts.animate !== false;
     const role = currentRole();
     const guest = role === 'guest';
     const mobileLayout = isMobileLayout();
+    const groupKey = activeNavGroup();
     const feedViewEl = $('feedView');
     if (feedViewEl) feedViewEl.classList.toggle('guest-mode', guest);
     const guestGate = $('guestGate');
@@ -6243,7 +6310,7 @@
     const chipsWrap = $('chipsWrap');
     if (chipsWrap) chipsWrap.hidden = guest;
     const mainSales = $('mainSalesPanel');
-    if (mainSales) mainSales.hidden = !(role === 'admin' && !PREVIEW_MODE && state.category === '전체');
+    if (mainSales) mainSales.hidden = !(role === 'admin' && !PREVIEW_MODE && state.category === '전체' && !groupKey);
     renderStats();
     updatePageHead();
     updateWriteLabels();
@@ -6263,6 +6330,7 @@
     const reviewPanel = $('reviewAutoPanel');
     if (reviewPanel) reviewPanel.hidden = !reviewOnly;
     updateDashAccess();
+    renderGroupPanel(groupKey);
 
     // 레시피 게시판 전용 검색·쓰기 패널 (레시피 탭에서만 표시)
     const recipeOnly = !guest && state.category === RECIPE_CATEGORY;
@@ -6297,6 +6365,13 @@
     // 일반 피드/빈 박스는 숨깁니다.
     const combinedOnly = state.category === COMBINED_TAB;
     const platformOnly = state.category === '배민' || state.category === '쿠팡' || combinedOnly;
+    // v2.14.1 운영 관리 묶음 — 선택 카드만 보여 주고 게시판 목록은 숨깁니다
+    if (groupKey === 'ops') {
+      if (feedToolbar) feedToolbar.hidden = true;
+      listBox.hidden = true;
+      empty.hidden = true;
+      return;
+    }
     if (feedToolbar) feedToolbar.hidden = platformOnly || storeOnly || reviewOnly;
     listBox.hidden = platformOnly || storeOnly || reviewOnly;
     if (storeOnly || reviewOnly) {
@@ -6337,7 +6412,15 @@
     const list = filteredPosts();
     if (recipeOnly) updateRecipeSearchMeta(list.length, q);
 
+    // 매출·분석 묶음에 보여 줄 글이 없으면 바로가기 카드만 남깁니다
+    if (groupKey === 'money' && !list.length) {
+      if (feedToolbar) feedToolbar.hidden = true;
+      empty.hidden = true;
+      return;
+    }
+
     if (q) countEl.textContent = `‘${q}’ 검색 결과 ${list.length}개`;
+    else if (groupKey) countEl.textContent = `${GROUP_META[groupKey].label} 글 ${list.length}개`;
     else if (state.category === '전체') countEl.textContent = `${labelOf('전체')} 글 ${list.length}개`;
     else countEl.textContent = `${labelOf(state.category)} · ${list.length}개`;
 
@@ -6381,6 +6464,10 @@
         $('emptyTitle').textContent = `‘${labelOf(state.category)}’ 글이 아직 없어요`;
         $('emptyDesc').textContent = '이 주제로 첫 이야기를 꺼내보세요.';
         $('emptyWriteBtn').textContent = `${labelOf(state.category)} 글 쓰기`;
+      } else if (groupKey) {
+        $('emptyTitle').textContent = `‘${GROUP_META[groupKey].label}’ 묶음에 아직 글이 없어요`;
+        $('emptyDesc').textContent = '다른 묶음을 골라 보거나 첫 글을 남겨보세요.';
+        $('emptyWriteBtn').textContent = '첫 글 쓰기';
       } else {
         $('emptyTitle').textContent = '아직 등록된 글이 없어요';
         $('emptyDesc').textContent = '첫 글을 남겨 보세요!';
@@ -6422,7 +6509,7 @@
 
     // 메인 화면 좌 배민 / 우 쿠팡 7일 판매 그래프 — 관리자 + '전체' 탭에서만 (미리보기 모드는 데이터가 없어 숨김)
     const mainSales = $('mainSalesPanel');
-    if (mainSales) mainSales.hidden = !(admin && !PREVIEW_MODE && state.category === '전체');
+    if (mainSales) mainSales.hidden = !(admin && !PREVIEW_MODE && state.category === '전체' && !activeNavGroup());
 
     const baeminDash = $('baeminDashCard');
     if (baeminDash) baeminDash.hidden = !(onBaemin && admin);
@@ -6654,7 +6741,9 @@
       toast('현재 등급에서는 볼 수 없는 메뉴예요', 'error');
       return;
     }
-    if (state.category === cat) {
+    const leavingGroup = cat === '전체' && Boolean(state.navGroup);
+    const groupOutside = Boolean(state.navGroup) && cat !== '전체' && !groupCategoryList(state.navGroup).includes(cat);
+    if (state.category === cat && !leavingGroup && !groupOutside) {
       // 이미 보고 있는 '리뷰 자동 답글' 탭을 다시 누르면 구독 상태를 새로 확인합니다
       // (미구독·만료 회원이면 오픈카톡 팝업을 다시 띄웁니다)
       if (cat === REVIEW_AUTO_TAB && state.session) {
@@ -6664,6 +6753,12 @@
       return;
     }
     state.category = cat;
+    if (cat === '전체') {
+      state.navGroup = null;
+      navUi.adminToolsOpen = true;
+    } else if (groupOutside) {
+      state.navGroup = null;
+    }
     renderChips();
     renderFeed();
     if (cat === REVIEW_AUTO_TAB && state.session) loadReviewAutoTab({ showPopup: true });
@@ -6814,24 +6909,73 @@
   const NAV_HANDLED_SET = new Set(FIXED_TABS.concat([COMBINED_TAB, REVIEW_AUTO_TAB]));
   const NAV_OPS_KEYS = ['매장 ON·OFF', REVIEW_AUTO_TAB];
   const NAV_MONEY_KEYS = [COMBINED_TAB, '배민', '쿠팡', '원가율 계산'];
-  const navUi = { sheetKey: null };
+  const navUi = { sheetKey: null, adminToolsOpen: true };
+
+  /* ===================== v2.14.1 PC 사이드바 묶음(그룹) 필터 =====================
+     · 사이드바 그룹 헤더(운영 관리 · 매출·분석 · 게시판)를 누르면 그 묶음만 펼치고,
+       본문 글 목록과 상단 필터 칩도 그 묶음에 속한 게시판만 보여 줍니다.
+     · '전체'를 누르면 묶음 필터가 풀리고 기본 화면(전체 글 · 기본 칩)으로 돌아갑니다. */
+  const GROUP_META = {
+    ops: { label: '운영 관리', desc: '매장 ON·OFF · 리뷰 자동 답글' },
+    money: { label: '매출·분석', desc: '매출·정산 · 배민 · 쿠팡 · 원가율 계산' },
+    boards: { label: '게시판', desc: '자유 · 식자재 · 레시피 · 자료실 글 모아보기' }
+  };
+  const GROUP_CARD_DESC = {
+    '매장 ON·OFF': '배민·쿠팡 매장 영업 ON/OFF · 24시간 임시중지',
+    [REVIEW_AUTO_TAB]: '배민·쿠팡 리뷰에 사장님 말투로 정성껏 답글',
+    [COMBINED_TAB]: '배민·쿠팡 통합 입금 예정 · 최근 7일 판매',
+    '배민': '배민 정산·매출·리뷰 대시보드',
+    '쿠팡': '쿠팡이츠 정산·매출·리뷰 대시보드',
+    '원가율 계산': '판매가·재료 원가로 원가율·남는 금액 계산'
+  };
+
+  function groupCategoryList(key, roleInput) {
+    const role = roleInput || currentRole();
+    if (role === 'guest') return [];
+    if (key === 'ops') return NAV_OPS_KEYS.filter((k) => canAccessCategory(k, role));
+    if (key === 'money') return NAV_MONEY_KEYS.filter((k) => canAccessCategory(k, role));
+    if (key === 'boards') {
+      const out = [];
+      const walk = (name) => {
+        out.push(name);
+        childrenOf(name).filter((c) => canAccessCategory(c.name, role)).forEach((c) => walk(c.name));
+      };
+      navBoardRoots(role).forEach((b) => walk(b.name));
+      if (canAccessCategory('자료실', role)) out.push('자료실');
+      return out;
+    }
+    return [];
+  }
+
+  // 현재 본문이 '묶음 전체 보기' 상태인지 (PC 레이아웃 · 전체 카테고리 · 묶음 선택됨)
+  function activeNavGroup() {
+    if (isMobileLayout()) return null;
+    if (state.category !== '전체') return null;
+    const key = state.navGroup;
+    return (key && GROUP_META[key]) ? key : null;
+  }
 
   function isMobileLayout() {
     return document.body.classList.contains('bt-mobile');
   }
 
   function desiredMobileLayout() {
+    // v2.14.1 모바일에서 'PC 화면으로 보기'를 켰을 때는 viewport·폭과 상관없이 PC 레이아웃(시안 B)
+    if (document.body.classList.contains('force-pc-view')) return false;
     return window.innerWidth <= 768 || document.body.classList.contains('mobile-view');
   }
 
-  // 레이아웃 전환(리사이즈 · 모바일 화면 보기 토글 · 초기화)
+  // 레이아웃 전환(리사이즈 · 모바일/PC 화면 보기 토글 · 초기화)
   function updateLayoutMode(opts) {
     const o = opts || {};
     const want = desiredMobileLayout();
     const now = document.body.classList.contains('bt-mobile');
-    if (want === now && !o.force) return;
+    if (want === now && !o.force) { updateViewToggleUI(); return; }
     document.body.classList.toggle('bt-mobile', want);
+    // 모바일 레이아웃(시안 A)에서는 PC 묶음 필터를 풀어 줍니다
+    if (want && state.navGroup) state.navGroup = null;
     if (!want && navUi.sheetKey) closeGroupSheet();
+    updateViewToggleUI();
     if (o.quiet) return;
     renderChips();
     renderFeed({ animate: false });
@@ -6957,36 +7101,97 @@
     if (role === 'guest') {
       nav.append(div('sb-empty', '로그인하면 등급에 맞는 메뉴가 열려요.'));
     }
+    const filterKey = (state.navGroup && GROUP_META[state.navGroup] && groups.some((g) => g.key === state.navGroup))
+      ? state.navGroup : null;
     const walk = (node, depth) => {
       nav.append(buildSidebarNode(node, depth));
       (node.children || []).forEach((c) => walk(c, depth + 1));
     };
+    const buildGroupToggle = (g) => {
+      const expanded = !filterKey || filterKey === g.key;
+      const active = filterKey === g.key;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'sb-label sb-group-toggle' + (active ? ' is-active' : '');
+      btn.dataset.groupKey = g.key;
+      btn.setAttribute('aria-expanded', String(expanded));
+      btn.title = active ? `${g.label} 묶음 전체 보기` : `${g.label} 묶음만 보기`;
+      const holder = document.createElement('span');
+      holder.innerHTML = '<svg class="sb-group-caret" viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
+      btn.append(holder.firstElementChild);
+      btn.append(span('sb-group-name', g.label));
+      btn.addEventListener('click', () => selectGroup(g.key));
+      return btn;
+    };
     groups.forEach((g) => {
-      if (g.label) nav.append(div('sb-label', g.label));
-      g.items.forEach((it) => walk(it, 0));
+      if (!g.label) { g.items.forEach((it) => walk(it, 0)); return; }
+      const expanded = !filterKey || filterKey === g.key;
+      nav.append(buildGroupToggle(g));
+      if (expanded) g.items.forEach((it) => walk(it, 0));
     });
     if (role === 'admin') {
-      nav.append(div('sb-label', '관리자 도구'));
-      [
-        { act: 'role', label: '회원 관리', iconKey: '회원 관리', title: '회원 관리 — 권한 주기·회수·추방' },
-        { act: 'board', label: '게시판 관리', iconKey: '게시판 관리', title: '게시판 관리 — 추가·삭제·순서·이름' },
-        { act: 'memo', label: '메모장', iconKey: '메모장', title: '메모장' }
-      ].forEach((t) => {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'sb-item';
-        btn.dataset.navAction = t.act;
-        btn.title = t.title;
-        btn.append(navIcon(t.iconKey));
-        btn.append(span('sb-text', t.label));
-        btn.addEventListener('click', () => {
-          if (t.act === 'role') openRoleModal();
-          else if (t.act === 'board') openBoardModal();
-          else openMemoModal();
+      const adminExpanded = filterKey ? Boolean(navUi.adminToolsOpen) : navUi.adminToolsOpen !== false;
+      const head = document.createElement('button');
+      head.type = 'button';
+      head.className = 'sb-label sb-group-toggle sb-group-toggle--admin';
+      head.dataset.groupKey = 'admin';
+      head.setAttribute('aria-expanded', String(adminExpanded));
+      head.title = adminExpanded ? '관리자 도구 접기' : '관리자 도구 펼치기';
+      const holder = document.createElement('span');
+      holder.innerHTML = '<svg class="sb-group-caret" viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
+      head.append(holder.firstElementChild);
+      head.append(span('sb-group-name', '관리자 도구'));
+      head.addEventListener('click', toggleAdminTools);
+      nav.append(head);
+      if (adminExpanded) {
+        [
+          { act: 'role', label: '회원 관리', iconKey: '회원 관리', title: '회원 관리 — 권한 주기·회수·추방' },
+          { act: 'board', label: '게시판 관리', iconKey: '게시판 관리', title: '게시판 관리 — 추가·삭제·순서·이름' },
+          { act: 'memo', label: '메모장', iconKey: '메모장', title: '메모장' }
+        ].forEach((t) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'sb-item';
+          btn.dataset.navAction = t.act;
+          btn.title = t.title;
+          btn.append(navIcon(t.iconKey));
+          btn.append(span('sb-text', t.label));
+          btn.addEventListener('click', () => {
+            if (t.act === 'role') openRoleModal();
+            else if (t.act === 'board') openBoardModal();
+            else openMemoModal();
+          });
+          nav.append(btn);
         });
-        nav.append(btn);
-      });
+      }
     }
+  }
+
+  // 사이드바 그룹 헤더 클릭 → 그 묶음만 펼치고 본문 · 필터 칩도 그 묶음으로 전환합니다
+  function selectGroup(key) {
+    const role = currentRole();
+    if (role === 'guest' || !GROUP_META[key]) return;
+    const groups = sidebarNavGroups(role);
+    if (!groups.some((g) => g.key === key)) return;
+    if (state.navGroup === key && state.category === '전체') {
+      renderSidebarNav();
+      return;
+    }
+    state.navGroup = key;
+    state.category = '전체';
+    state.query = '';
+    syncSearchInputs();
+    navUi.adminToolsOpen = false;
+    renderChips();
+    renderFeed({ animate: false });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function toggleAdminTools() {
+    const hasFilter = Boolean(state.navGroup && GROUP_META[state.navGroup]);
+    if (hasFilter) navUi.adminToolsOpen = !navUi.adminToolsOpen;
+    else navUi.adminToolsOpen = navUi.adminToolsOpen === false;
+    renderSidebarNav();
   }
 
   function groupHasActive(g) {
@@ -7010,7 +7215,16 @@
       btn.className = 'bt-mnav-item' + (groupHasActive(g) ? ' is-active' : '');
       btn.dataset.groupKey = g.key;
       if (direct) {
-        btn.textContent = g.label;
+        if (g.key === 'home') {
+          // v2.14.1 모바일 홈 버튼 확대 — 집 아이콘 + 글자, 더 큰 터치 영역
+          btn.classList.add('bt-mnav-item--home');
+          const holder = document.createElement('span');
+          holder.innerHTML = NAV_ICON_SVG.home; // 정적 상수
+          const ic = holder.firstElementChild;
+          ic.classList.add('bt-mnav-home-ic');
+          btn.append(ic);
+        }
+        btn.append(document.createTextNode(g.label));
         if (groupHasActive(g)) btn.setAttribute('aria-current', 'page');
         btn.addEventListener('click', () => selectCategory(g.direct));
       } else {
@@ -7110,14 +7324,17 @@
     head.hidden = guest;
     if (guest) return;
     const cat = state.category;
+    const groupKey = activeNavGroup();
     const board = boardByName(cat);
     const titleEl = $('btPageTitle');
     const descEl = $('btPageDesc');
-    if (titleEl) titleEl.textContent = labelOf(cat);
+    if (titleEl) titleEl.textContent = groupKey ? GROUP_META[groupKey].label : labelOf(cat);
     if (descEl) {
-      descEl.textContent = cat === '전체'
-        ? '모든 게시판 글 모아보기'
-        : ((board && board.description) || FIXED_TAB_DESC[cat] || '');
+      descEl.textContent = groupKey
+        ? GROUP_META[groupKey].desc
+        : cat === '전체'
+          ? '모든 게시판 글 모아보기'
+          : ((board && board.description) || FIXED_TAB_DESC[cat] || '');
     }
     renderStats();
   }
@@ -7138,7 +7355,8 @@
     if (cat === '전체') {
       box.append(sepEl());
       const cur = document.createElement('strong');
-      cur.textContent = labelOf('전체');
+      const gk = activeNavGroup();
+      cur.textContent = gk ? GROUP_META[gk].label : labelOf('전체');
       box.append(cur);
       return;
     }
@@ -7275,8 +7493,20 @@
     }
     // PC(시안 B) 본문 필터 칩: 고정 기능 탭(매장 ON·OFF·배민·쿠팡·원가율 계산·리뷰 자동 답글)은 사이드바가 담당하므로
     // 게시판만 필터 칩으로 보여 줍니다 (전체 + 게시판 + 자료실 — 자료실은 맨 끝).
-    const filtered = allCats.filter((c) => c === '전체' || c === '자료실' || Boolean(boardByName(c)));
-    const cats = filtered.filter((c) => c !== '자료실').concat(filtered.filter((c) => c === '자료실'));
+    // v2.14.1 사이드바 묶음(그룹) 필터가 켜져 있으면 그 묶음에 속한 메뉴 칩만 보여 줍니다.
+    const chipGroup = (!isMobileLayout() && state.navGroup && GROUP_META[state.navGroup]) ? state.navGroup : null;
+    let cats;
+    if (chipGroup) {
+      if (chipGroup === 'boards') {
+        const roots = navBoardRoots(role).map((b) => b.name);
+        cats = roots.concat(canAccessCategory('자료실', role) ? ['자료실'] : []);
+      } else {
+        cats = groupCategoryList(chipGroup, role);
+      }
+    } else {
+      const filtered = allCats.filter((c) => c === '전체' || c === '자료실' || Boolean(boardByName(c)));
+      cats = filtered.filter((c) => c !== '자료실').concat(filtered.filter((c) => c === '자료실'));
+    }
     const wrapEl = $('chipsWrap');
     if (wrapEl) wrapEl.hidden = false;
     cats.forEach((cat) => {
@@ -7591,6 +7821,8 @@
     }
     const role = currentRole();
     state.category = defaultCategoryForRole(role);
+    state.navGroup = null;
+    navUi.adminToolsOpen = true;
     renderChips();
     renderFeed({ animate: false });
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -8505,30 +8737,102 @@
     }, 700);
   }
 
-  /* ===================== 모바일 화면으로 보기 ↔ PC 화면으로 보기 =====================
-     · PC에서 누르면 사이트 전체 컨테이너를 가운데 430px 모바일 프레임 + 그림자로 전환
-     · localStorage 'boss_talk_mobile_view' 에 저장해 새로고침해도 유지 */
+  /* ===================== PC 화면 ↔ 모바일 화면 전환 (v2.14.1) =====================
+     · PC(넓은 화면): '모바일 화면으로 보기' → 가운데 430px 모바일 프레임 + 그림자
+     · 모바일 기기(≤768px): 'PC 화면으로 보기' → body.force-pc-view + viewport width=1280 으로
+       진짜 PC 레이아웃(시안 B: 좌측 사이드바 + 테이블)을 보여 주고, 다시 누르면 반응형 모바일(시안 A)로 복귀
+     · 각 설정은 localStorage 에 저장해 새로고침해도 유지합니다 */
   const LS_MOBILE_VIEW = 'boss_talk_mobile_view';
+  const LS_FORCE_PC_VIEW = 'boss_talk_force_pc_view';
+  const VIEWPORT_DEFAULT_CONTENT = 'width=device-width, initial-scale=1, viewport-fit=cover';
+  const VIEWPORT_PC_CONTENT = 'width=1280';
 
-  function readMobileView() {
-    try { return localStorage.getItem(LS_MOBILE_VIEW) === '1'; } catch (e) { return false; }
+  function readViewFlag(key) {
+    try { return localStorage.getItem(key) === '1'; } catch (e) { return false; }
   }
 
-  function applyMobileView(on) {
-    const active = Boolean(on);
-    document.body.classList.toggle('mobile-view', active);
+  function writeViewFlag(key, on) {
+    try { localStorage.setItem(key, on ? '1' : '0'); } catch (e) { /* 무시 */ }
+  }
+
+  function readMobileView() { return readViewFlag(LS_MOBILE_VIEW); }
+  function readForcePcView() { return readViewFlag(LS_FORCE_PC_VIEW); }
+
+  function applyViewportContent(forcePc) {
+    const meta = $('viewportMeta') || document.querySelector('meta[name="viewport"]');
+    if (meta) meta.setAttribute('content', forcePc ? VIEWPORT_PC_CONTENT : VIEWPORT_DEFAULT_CONTENT);
+  }
+
+  // 푸터 버튼 문구·아이콘 — 지금 보이는 레이아웃의 반대쪽으로 가는 버튼
+  function updateViewToggleUI() {
     const btn = $('mobileViewToggle');
     const label = $('mobileViewToggleLabel');
-    if (btn) btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-    if (label) label.textContent = active ? 'PC 화면으로 보기' : '모바일 화면으로 보기';
-    // 모바일 화면 보기(430px 프레임)에서는 시안 A 모바일 레이아웃으로 전환합니다
-    updateLayoutMode();
+    const mobileLayoutNow = document.body.classList.contains('bt-mobile');
+    if (label) label.textContent = mobileLayoutNow ? 'PC 화면으로 보기' : '모바일 화면으로 보기';
+    if (btn) {
+      btn.setAttribute('aria-pressed', mobileLayoutNow ? 'false' : 'true');
+      btn.title = mobileLayoutNow
+        ? 'PC 화면(좌측 사이드바 + 테이블)으로 보기'
+        : '모바일 화면으로 보기';
+    }
+  }
+
+  // 모바일 기기에서 PC 화면(시안 B) 강제 보기 켜기/끄기
+  function applyForcePcView(on) {
+    const active = Boolean(on);
+    if (active) document.body.classList.remove('mobile-view');
+    document.body.classList.toggle('force-pc-view', active);
+    applyViewportContent(active);
+    updateLayoutMode({ force: true });
+  }
+
+  // PC에서 430px 모바일 프레임 미리보기 켜기/끄기
+  function applyMobileView(on) {
+    const active = Boolean(on);
+    if (active) {
+      document.body.classList.remove('force-pc-view');
+      applyViewportContent(false);
+    }
+    document.body.classList.toggle('mobile-view', active);
+    updateLayoutMode({ force: true });
   }
 
   function toggleMobileView() {
-    const next = !document.body.classList.contains('mobile-view');
+    const body = document.body;
+    // 모바일에서 'PC 화면으로 보기'를 켠 상태 → 다시 누르면 모바일 화면으로 복귀
+    if (body.classList.contains('force-pc-view')) {
+      applyForcePcView(false);
+      writeViewFlag(LS_FORCE_PC_VIEW, false);
+      return;
+    }
+    // 모바일 기기 폭 → PC 화면(시안 B) 강제 모드
+    if (window.innerWidth <= 768) {
+      applyForcePcView(true);
+      writeViewFlag(LS_FORCE_PC_VIEW, true);
+      return;
+    }
+    // PC(넓은 화면): 430px 모바일 프레임 미리보기 ↔ PC 화면
+    const next = !body.classList.contains('mobile-view');
     applyMobileView(next);
-    try { localStorage.setItem(LS_MOBILE_VIEW, next ? '1' : '0'); } catch (e) { /* 무시 */ }
+    writeViewFlag(LS_MOBILE_VIEW, next);
+  }
+
+  function applyInitialViewMode() {
+    if (window.innerWidth <= 768) {
+      // 모바일: 기본은 반응형 모바일(시안 A), 저장된 'PC 화면으로 보기'가 있으면 PC 레이아웃
+      document.body.classList.remove('mobile-view');
+      if (readForcePcView()) {
+        applyForcePcView(true);
+      } else {
+        document.body.classList.remove('force-pc-view');
+        applyViewportContent(false);
+        updateLayoutMode({ force: true });
+      }
+      return;
+    }
+    document.body.classList.remove('force-pc-view');
+    applyViewportContent(false);
+    applyMobileView(readMobileView());
   }
 
   /* ===================== 파일 선택 UI ===================== */
@@ -8647,12 +8951,205 @@
     });
   }
 
+  /* ===================== v2.14.1 새 글 모달 — 카테고리별 전용 입력 모드 =====================
+     · 레시피를 고르면 모달 안에서 바로 기준·재료/소스 행·조리 내용 입력칸으로 바뀝니다.
+     · 원가율 계산을 고르면 판매가·재료 원가 간단 계산 칸이 나타나 제목·본문을 채워 줍니다.
+     · 식자재(및 하위 메뉴)는 작성 팁과 품목·구매처·참고 가격 안내 placeholder 로 바뀝니다. */
+  const COMPOSE_RECIPE_CTX = { rowsBoxId: 'composeRecipeRows', itemsErrorId: 'composeRecipeItemsError' };
+  const COMPOSE_CAT_UI = {
+    [RECIPE_CATEGORY]: {
+      titlePlaceholder: '예: 김치찜 양념 황금 비율 (10kg 기준)',
+      bodyLabel: '조리 내용 / 비고',
+      bodyPlaceholder: '조리 순서 · 불 조절 · 보관 팁을 적어주세요.',
+      submitLabel: '레시피 등록',
+      bannerTitle: '레시피 전용 입력',
+      bannerDesc: '기준량(인분·용량)과 재료·소스 그램수를 넣으면 배수(×0.5~×5)로 자동 환산돼요.',
+      heading: '레시피 쓰기'
+    },
+    '원가율 계산': {
+      titlePlaceholder: '예: 메뉴 원가율 32.5% · 총 원가 6,500원',
+      bodyLabel: '계산 내용',
+      bodyPlaceholder: '재료 원가·판매가·수수료 등 계산 내용을 적어주세요. 위 입력칸으로 자동 계산할 수도 있어요.',
+      submitLabel: '등록하기',
+      bannerTitle: '원가율 계산 전용 옵션',
+      bannerDesc: '판매가와 재료 원가를 넣으면 원가율·남는 금액을 본문에 자동으로 채워 드려요.',
+      heading: '원가율 계산 글 쓰기'
+    },
+    '식자재': {
+      titlePlaceholder: '예: 배추 시세 · 미트박스 참고가 비교',
+      bodyLabel: '본문',
+      bodyPlaceholder: '품목 · 구매처 · 참고 가격 · 단가 변동을 적어주세요.',
+      submitLabel: '등록하기',
+      bannerTitle: '식자재 · 재료 이야기',
+      bannerDesc: '품목·구매처·참고 가격을 함께 적으면 다른 사장님들이 보기 좋아요.',
+      heading: '새 글 쓰기',
+      tips: '품목 · 구매처 · 참고 가격 · 단가 변동을 함께 적어주세요.'
+    }
+  };
+
+  function isUnderIngredientBoard(name) {
+    let cur = boardByName(name);
+    const seen = new Set([name]);
+    while (cur) {
+      const p = parentNameOf(cur);
+      if (!p || seen.has(p)) break;
+      seen.add(p);
+      if (p === '식자재') return true;
+      cur = boardByName(p);
+    }
+    return false;
+  }
+
+  function composeCatUi(cat) {
+    if (COMPOSE_CAT_UI[cat]) return COMPOSE_CAT_UI[cat];
+    const board = boardByName(cat);
+    // 식자재 하위 메뉴(시세·도매·견적 등)는 식자재 안내 문구를 이어받습니다
+    if (isUnderIngredientBoard(cat)) {
+      const desc = board && board.description ? board.description : '식자재';
+      return {
+        titlePlaceholder: `예: ${desc} — 오늘 확인한 내용`,
+        bodyLabel: '본문',
+        bodyPlaceholder: `${desc} 관련 품목 · 구매처 · 참고 가격을 적어주세요.`,
+        submitLabel: '등록하기',
+        bannerTitle: `식자재 · ${labelOf(cat)}`,
+        bannerDesc: '품목·구매처·참고 가격을 함께 적으면 다른 사장님들이 보기 좋아요.',
+        heading: '새 글 쓰기',
+        tips: '품목 · 구매처 · 참고 가격 · 단가 변동을 함께 적어주세요.'
+      };
+    }
+    const desc = board && board.description ? board.description : '';
+    return {
+      titlePlaceholder: '예: 수수료 빼면 얼마 남으세요?',
+      bodyLabel: '본문',
+      bodyPlaceholder: '사장님들의 경험과 노하우를 나눠주세요.',
+      submitLabel: '등록하기',
+      bannerTitle: desc ? `${labelOf(cat)} · ${desc}` : labelOf(cat),
+      bannerDesc: desc || '자유롭게 이야기를 나눠보세요.',
+      heading: '새 글 쓰기',
+      tips: ''
+    };
+  }
+
+  function ensureComposeRecipeRows() {
+    const box = $('composeRecipeRows');
+    if (!box) return;
+    if (!box.children.length) {
+      for (let i = 0; i < 3; i++) box.append(createRecipeRow(null, COMPOSE_RECIPE_CTX));
+    }
+  }
+
+  function resetComposeExtras() {
+    const rows = $('composeRecipeRows');
+    if (rows) rows.textContent = '';
+    if ($('composeRecipeBase')) $('composeRecipeBase').value = '';
+    if ($('composeRecipeItemsError')) $('composeRecipeItemsError').textContent = '';
+    if ($('composeCalcSale')) $('composeCalcSale').value = '';
+    if ($('composeCalcCost')) $('composeCalcCost').value = '';
+    updateComposeCalcSummary();
+  }
+
+  function readComposeCalc() {
+    const sale = parseFloat(($('composeCalcSale') || {}).value) || 0;
+    const cost = parseFloat(($('composeCalcCost') || {}).value) || 0;
+    if (sale <= 0) return { sale, cost, ready: false };
+    const rate = (cost / sale) * 100;
+    return { sale, cost, ready: true, rate, net: sale - cost };
+  }
+
+  function updateComposeCalcSummary() {
+    const el = $('composeCalcSummary');
+    if (!el) return;
+    const c = readComposeCalc();
+    if (!c.ready) {
+      el.textContent = '판매가와 재료 원가를 입력하면 원가율이 나와요.';
+      el.classList.remove('is-ready');
+      return;
+    }
+    el.textContent = `원가율 ${c.rate.toFixed(1)}% · 재료 원가 ${formatWon(c.cost)} · 남는 금액 ${formatWon(c.net)} (판매가 ${formatWon(c.sale)})`;
+    el.classList.add('is-ready');
+  }
+
+  function fillComposeFromCalc() {
+    const c = readComposeCalc();
+    if (!c.ready) {
+      toast('판매가를 먼저 입력해 주세요.', 'error');
+      if ($('composeCalcSale')) $('composeCalcSale').focus();
+      return;
+    }
+    const titleEl = $('postTitle');
+    const bodyEl = $('postBody');
+    if (titleEl) titleEl.value = `메뉴 원가율 ${c.rate.toFixed(1)}% · 총 원가 ${formatWon(c.cost)}`.slice(0, 80);
+    if (bodyEl) {
+      bodyEl.value = [
+        `• 판매가: ${formatWon(c.sale)}`,
+        `• 재료 원가: ${formatWon(c.cost)}`,
+        `• 원가율: ${c.rate.toFixed(1)}%`,
+        `• 남는 금액(원가 기준): ${formatWon(c.net)}`,
+        '',
+        '※ 재료 원가 기준 단순 계산이에요. 배민·쿠팡 수수료, 배달비, 인건비 등은 따로 확인해 주세요.'
+      ].join('\n').slice(0, 5000);
+    }
+    updateCounters();
+    const sum = $('composeCalcSummary');
+    if (sum) { sum.textContent = '제목·본문에 채웠어요. 아래에서 내용을 다듬어 등록해 주세요.'; sum.classList.add('is-ready'); }
+    toast('계산 결과를 제목·본문에 채웠어요');
+  }
+
+  // 카테고리에 맞게 모달 안 입력칸·안내 문구·버튼을 바꿉니다 (카테고리 칩 클릭·모달 열기 시 바로 호출)
+  function syncComposeCategoryUI() {
+    const cat = state.composeCategory;
+    const ui = composeCatUi(cat);
+    const isRecipe = cat === RECIPE_CATEGORY;
+    const isCalc = cat === '원가율 계산';
+    const isIngredient = !isRecipe && !isCalc && Boolean(ui.tips);
+
+    const banner = $('composeCatBanner');
+    if (banner) {
+      banner.hidden = !cat;
+      const ic = $('composeCatBannerIc');
+      if (ic) { ic.textContent = ''; ic.append(navIcon(cat)); }
+      const t = $('composeCatBannerTitle');
+      if (t) t.textContent = ui.bannerTitle || '';
+      const d = $('composeCatBannerDesc');
+      if (d) d.textContent = ui.bannerDesc || '';
+    }
+    const calcOpen = $('composeCalcOpenBtn');
+    if (calcOpen) calcOpen.hidden = !isCalc;
+
+    const recipeExtra = $('composeRecipeExtra');
+    if (recipeExtra) recipeExtra.hidden = !isRecipe;
+    if (isRecipe) ensureComposeRecipeRows();
+
+    const calcExtra = $('composeCalcExtra');
+    if (calcExtra) calcExtra.hidden = !isCalc;
+    if (isCalc) updateComposeCalcSummary();
+
+    const ingExtra = $('composeIngredientExtra');
+    if (ingExtra) {
+      ingExtra.hidden = !isIngredient;
+      const tip = $('composeIngredientTipText');
+      if (tip && ui.tips) tip.textContent = ui.tips;
+    }
+
+    const titleInput = $('postTitle');
+    if (titleInput) titleInput.placeholder = ui.titlePlaceholder || '';
+    const bodyLabel = $('postBodyLabel');
+    if (bodyLabel) bodyLabel.textContent = ui.bodyLabel || '본문';
+    const bodyInput = $('postBody');
+    if (bodyInput) bodyInput.placeholder = ui.bodyPlaceholder || '';
+    const submit = $('composeSubmit');
+    if (submit && !state.composing) submit.textContent = ui.submitLabel || '등록하기';
+    const heading = $('composeTitle');
+    if (heading) heading.textContent = ui.heading || '새 글 쓰기';
+  }
+
   function renderComposeCategories() {
     renderCategoryPicker('composeCategories', state.composeCategory, (cat) => {
       state.composeCategory = cat;
       $('postCategoryError').textContent = '';
       renderComposeCategories();
     });
+    syncComposeCategoryUI();
   }
 
   function renderResourceCategories() {
@@ -8678,6 +9175,9 @@
     });
     $('postCategoryError').textContent = '';
     $('postFileError').textContent = '';
+    const rItems = $('composeRecipeItemsError');
+    if (rItems) rItems.textContent = '';
+    document.querySelectorAll('#composeRecipeRows .invalid').forEach((el) => el.classList.remove('invalid'));
   }
 
   function openCompose(draft) {
@@ -8697,6 +9197,7 @@
     $('composeFileInput').value = '';
     state.composeFile = null;
     renderSelectedFile('compose');
+    resetComposeExtras();
     if (d && writeCategories().includes(d.category)) {
       state.composeCategory = d.category;
     } else if (state.category !== '전체' && state.category !== '자료실' && writeCategories().includes(state.category)) {
@@ -8736,8 +9237,10 @@
 
     clearComposeErrors();
     const category = state.composeCategory;
+    const isRecipe = category === RECIPE_CATEGORY;
     const title = $('postTitle').value.trim();
-    const body = $('postBody').value.trim();
+    const rawBody = $('postBody').value.replace(/\r\n/g, '\n').trim();
+    let body = rawBody;
 
     let firstInvalid = null;
     const fail = (inputId, errorId, message) => {
@@ -8758,7 +9261,25 @@
     const pinBox = $('postPinNotice');
     const pinNotice = Boolean(pinBox && pinBox.checked && currentRole() === 'admin' && isOwnerId(state.session.userId));
     if (pinNotice && title.length > 75) fail('postTitle', 'postTitleError', '공지로 고정할 때는 제목을 75자까지 입력할 수 있어요.');
-    if (body.length < 2) fail('postBody', 'postBodyError', '본문을 입력해 주세요.');
+    if (isRecipe) {
+      // 레시피 모드: 재료/소스 행을 검증하고 레시피 본문으로 직렬화합니다
+      const collected = collectRecipeItems(COMPOSE_RECIPE_CTX);
+      if (collected.error) {
+        $('composeRecipeItemsError').textContent = collected.error;
+        if (!firstInvalid) {
+          const bad = document.querySelector('#composeRecipeRows .invalid');
+          if (bad) firstInvalid = bad;
+        }
+      } else {
+        const base = $('composeRecipeBase') ? $('composeRecipeBase').value.trim().slice(0, 20) : '';
+        body = serializeRecipeBody({ base, items: collected.items, memo: rawBody });
+        if (body.length > RECIPE_BODY_MAX) {
+          fail('postBody', 'postBodyError', '레시피 내용이 너무 길어요(5000자 제한). 재료/소스나 조리 내용을 조금 줄여 주세요.');
+        }
+      }
+    } else if (body.length < 2) {
+      fail('postBody', 'postBodyError', '본문을 입력해 주세요.');
+    }
 
     if (firstInvalid) {
       firstInvalid.focus();
@@ -8782,7 +9303,13 @@
       });
 
       state.posts = [created, ...state.posts.filter((p) => p.id !== created.id)];
-      state.category = currentRole() === 'admin' ? '전체' : (canAccessCategory(category) ? category : defaultCategoryForRole(currentRole()));
+      if (isRecipe) {
+        state.category = RECIPE_CATEGORY;
+        if (state.navGroup && !groupCategoryList(state.navGroup).includes(RECIPE_CATEGORY)) state.navGroup = null;
+      } else {
+        state.category = currentRole() === 'admin' ? '전체' : (canAccessCategory(category) ? category : defaultCategoryForRole(currentRole()));
+        state.navGroup = null;
+      }
       state.query = '';
       $('searchInput').value = '';
       $('searchClear').hidden = true;
@@ -8793,6 +9320,7 @@
       if (pinBox) pinBox.checked = false;
       state.composeFile = null;
       renderSelectedFile('compose');
+      resetComposeExtras();
       updateCounters();
 
       state.composing = false;
@@ -8801,7 +9329,7 @@
       closeCompose();
       renderChips();
       renderFeed();
-      toast('글을 등록했어요');
+      toast(isRecipe ? '레시피를 등록했어요' : '글을 등록했어요');
       requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'smooth' }));
       refreshPosts({ silent: true });
     } catch (err) {
@@ -9840,6 +10368,22 @@
       $('postBodyError').textContent = '';
       updateCounters();
     });
+    /* v2.14.1 글쓰기 모달 — 카테고리별 전용 입력(레시피 행 · 원가율 간단 계산) */
+    const composeRecipeAdd = $('composeRecipeAddRow');
+    if (composeRecipeAdd) composeRecipeAdd.addEventListener('click', () => addRecipeRow(null, COMPOSE_RECIPE_CTX));
+    const composeCalcFill = $('composeCalcFillBtn');
+    if (composeCalcFill) composeCalcFill.addEventListener('click', fillComposeFromCalc);
+    ['composeCalcSale', 'composeCalcCost'].forEach((id) => {
+      const el = $(id);
+      if (el) el.addEventListener('input', updateComposeCalcSummary);
+    });
+    const composeCalcOpen = $('composeCalcOpenBtn');
+    if (composeCalcOpen) {
+      composeCalcOpen.addEventListener('click', () => {
+        closeCompose();
+        selectCategory('원가율 계산');
+      });
+    }
 
     /* 자료실 업로드 시트 */
     $('resourceClose').addEventListener('click', closeResource);
@@ -10106,7 +10650,7 @@
     }
     applyStoredTheme();
     applySidebarCollapsed(readStoredSidebarCollapsed());
-    applyMobileView(readMobileView());
+    applyInitialViewMode();
     updateAuthUI();
     setupModeUI();
     applyRoleView({ resetCategory: true });
@@ -10190,6 +10734,10 @@
     compHiddenUntil: () => compHiddenUntil(),
     compCategory: () => state.compCategory,
     mobileView: () => document.body.classList.contains('mobile-view'),
+    forcePcView: () => document.body.classList.contains('force-pc-view'),
+    navGroup: () => state.navGroup,
+    selectGroup: (key) => selectGroup(key),
+    syncComposeCategoryUI: () => syncComposeCategoryUI(),
     toggleMobileView,
     reviewLocked: () => Boolean(reviewUi.locked),
     reviewSub: () => (reviewUi.sub ? Object.assign({}, reviewUi.sub) : null),
@@ -10205,7 +10753,7 @@
     updateLayout: () => updateLayoutMode({ force: true }),
     mobileGroups: () => mobileNavGroups(currentRole()).map((g) => ({ key: g.key, label: g.label, items: countNavNodes(g.items) })),
     sidebarGroups: () => sidebarNavGroups(currentRole()).map((g) => ({ key: g.key, label: g.label, items: countNavNodes(g.items) })),
-    version: '2.14.0'
+    version: '2.14.1'
   };
 
   init().catch((err) => {

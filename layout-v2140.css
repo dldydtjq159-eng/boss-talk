@@ -1,16 +1,17 @@
 /* =========================================================
-   김경영 요리연구소 · 사장님 톡 — layout-v2140.css (v2.14.0)
+   김경영 요리연구소 · 사장님 톡 — layout-v2140.css (v2.14.1)
    ---------------------------------------------------------
    PC(넓은 화면, 시안 B)
      · 접이식 좌측 사이드바(252px ↔ 68px 아이콘 레일) 워크스페이스
      · 본문 상단 바(빵부스러기 · 테마 · 글쓰기) + 페이지 헤드
      · 검색바 + 게시판 필터 칩 + 테이블 행 리스트
+     · 사이드바 그룹 헤더 클릭 → 그 묶음만 펼침 + 본문·칩도 그 묶음만 표시 (v2.14.1)
    모바일(≤768px 또는 body.mobile-view 430px 프레임, 시안 A)
      · 슬림 상단 헤더 + 5개 그룹 한 줄 탭(홈 / 운영 관리 ▾ / 매출·원가 ▾ / 커뮤니티 ▾ / 자료실)
      · 그룹 바텀 시트 + 유틸/관리 알약 바 + 슬림 히어로 + 1열 카드 목록
+     · 푸터 'PC 화면으로 보기 ↔ 모바일 화면으로 보기' 토글 (v2.14.1)
    ---------------------------------------------------------
-   레이아웃 전환은 JS가 body에 'bt-mobile' 클래스를 붙여 결정합니다
-   (window.innerWidth <= 768 이거나 body.mobile-view 일 때).
+   레이아웃 전환은 JS가 body에 'bt-mobile' 클래스(또는 모바일 PC 강제 보기 'force-pc-view')를 붙여 결정합니다.
    ========================================================= */
 
 /* ---------- 공통 셸 ---------- */
@@ -669,3 +670,180 @@ body.mobile-view .bt-mobilenav { max-width: 430px; margin: 0 auto; }
 :root[data-theme="light"] .bt-feed-cols { background: #F2F0EB; }
 :root[data-theme="light"] .bt-mnav-item.is-active { background: var(--chip-active-bg); color: var(--chip-active-ink); }
 :root[data-theme="light"] .post-card.is-notice { border-color: color-mix(in srgb, var(--gold) 40%, var(--line)); }
+
+/* =========================================================
+   v2.14.1 — ① 모바일 홈 버튼 확대
+   ========================================================= */
+body.bt-mobile .bt-mnav-item--home {
+  height: 42px;
+  min-height: 42px;
+  padding: 0 14px 0 11px;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 800;
+  border-color: color-mix(in srgb, var(--brand) 45%, var(--line));
+  background: var(--brand-soft);
+  color: var(--brand-ink);
+  box-shadow: 0 4px 10px rgba(226, 55, 68, 0.14);
+}
+body.bt-mobile .bt-mnav-item--home .bt-mnav-home-ic { width: 15px; height: 15px; flex: 0 0 auto; }
+body.bt-mobile .bt-mnav-item--home.is-active {
+  background: var(--chip-active-bg);
+  color: var(--chip-active-ink);
+  border-color: var(--chip-active-bg);
+}
+@media (max-width: 380px) {
+  body.bt-mobile .bt-mnav-item--home { height: 40px; min-height: 40px; padding: 0 11px 0 8px; font-size: 12.5px; gap: 3px; }
+  body.bt-mobile .bt-mnav-item--home .bt-mnav-home-ic { width: 14px; height: 14px; }
+}
+@media (max-width: 340px) {
+  body.bt-mobile .bt-mnav-item--home { height: 38px; min-height: 38px; padding: 0 9px 0 6px; font-size: 12px; gap: 2px; }
+  body.bt-mobile .bt-mnav-item--home .bt-mnav-home-ic { width: 13px; height: 13px; }
+}
+
+/* =========================================================
+   v2.14.1 — ② PC 사이드바 그룹 헤더(클릭 → 묶음 필터) + 묶음 바로가기 카드
+   ========================================================= */
+.sb-label.sb-group-toggle {
+  width: 100%;
+  margin: 8px 0 3px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--faint);
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.sb-label.sb-group-toggle:hover { background: var(--surface-2); color: var(--ink-2); }
+.sb-label.sb-group-toggle.is-active { background: var(--brand-soft); color: var(--brand-ink); }
+.sb-group-caret { width: 10px; height: 10px; flex: 0 0 auto; transition: transform 0.15s ease; }
+.sb-label.sb-group-toggle[aria-expanded="true"] .sb-group-caret { transform: rotate(90deg); }
+.sb-group-name { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:root[data-theme="light"] .sb-label.sb-group-toggle.is-active { color: #A11D2A; }
+
+.bt-group-panel { margin-top: 14px; }
+.bt-group-panel[hidden] { display: none !important; }
+.bt-gp-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin: 0 2px 9px; }
+.bt-gp-eyebrow { font-size: 12px; font-weight: 800; color: var(--brand-ink); letter-spacing: -0.01em; }
+.bt-gp-desc { font-size: 11.5px; color: var(--muted); font-weight: 600; }
+.bt-gp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 9px; }
+.bt-gp-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 13px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  transition: border-color 0.12s ease, background 0.12s ease, transform 0.1s ease;
+}
+.bt-gp-card:hover { border-color: var(--line-strong); background: var(--surface-2); }
+.bt-gp-card:active { transform: scale(0.99); }
+.bt-gp-card.is-active { border-color: var(--brand); background: var(--brand-soft); }
+.bt-gp-ic {
+  width: 34px; height: 34px; flex: 0 0 auto;
+  border-radius: 10px;
+  display: grid; place-items: center;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--ink-2);
+}
+.bt-gp-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
+.bt-gp-title { font-size: 13.5px; font-weight: 800; color: var(--ink); letter-spacing: -0.01em; }
+.bt-gp-sub { font-size: 11px; color: var(--muted); font-weight: 600; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bt-gp-tags { display: flex; gap: 4px; flex: 0 0 auto; }
+.bt-gp-arrow { color: var(--faint); font-size: 16px; font-weight: 700; flex: 0 0 auto; }
+.bt-gp-card .admin-tag, .bt-gp-card .sub-tag {
+  display: inline-flex; align-items: center;
+  height: 17px; padding: 0 5px;
+  border-radius: 5px;
+  font-size: 9.5px; font-weight: 800; white-space: nowrap;
+}
+.bt-gp-card .admin-tag { background: var(--amber-soft); color: var(--amber-ink); }
+.bt-gp-card .sub-tag { background: rgba(165, 180, 252, 0.15); color: #A5B4FC; }
+:root[data-theme="light"] .bt-gp-card .sub-tag { background: #ECEEFE; color: #4338CA; }
+
+/* =========================================================
+   v2.14.1 — ③ 모바일에서도 푸터 PC↔모바일 화면 전환 토글 노출
+   ========================================================= */
+.fv-ic-pc { display: none; }
+body.bt-mobile .footer-view-toggle { height: 44px; min-height: 44px; padding: 0 16px; font-size: 12.5px; display: inline-flex !important; }
+body.bt-mobile .footer-view-toggle .fv-ic-mobile { display: none; }
+body.bt-mobile .footer-view-toggle .fv-ic-pc { display: block; }
+
+/* 모바일 PC 강제 보기 — 가로 스크롤 대신 viewport 1280 폭(시안 B)으로 표시 */
+body.force-pc-view .bt-mobile,
+body.force-pc-view .bt-mobilenav { display: none !important; }
+
+/* =========================================================
+   v2.14.1 — ④ 새 글 쓰기 모달: 카테고리별 전용 입력 모드
+   ========================================================= */
+.compose-cat-banner {
+  display: flex; align-items: center; gap: 10px;
+  margin-bottom: 12px; padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.compose-cat-banner[hidden] { display: none !important; }
+.compose-cat-banner-ic {
+  width: 30px; height: 30px; flex: 0 0 auto;
+  border-radius: 9px;
+  display: grid; place-items: center;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--brand-ink);
+}
+.compose-cat-banner-ic svg { width: 16px; height: 16px; }
+.compose-cat-banner-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1 1 auto; }
+.compose-cat-banner-text strong { font-size: 12.5px; font-weight: 800; color: var(--ink); }
+.compose-cat-banner-text span { font-size: 11px; color: var(--muted); line-height: 1.45; }
+.compose-cat-calc-btn { flex: 0 0 auto; height: 32px; }
+.compose-recipe-extra { display: flex; flex-direction: column; gap: 14px; }
+.compose-recipe-extra[hidden] { display: none !important; }
+.compose-calc-extra {
+  display: flex; flex-direction: column; gap: 10px;
+  margin-bottom: 12px; padding: 12px;
+  border-radius: 13px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.compose-calc-extra[hidden] { display: none !important; }
+.compose-calc-head { display: flex; flex-direction: column; gap: 2px; }
+.compose-calc-head strong { font-size: 13px; font-weight: 800; color: var(--ink); }
+.compose-calc-head span { font-size: 11px; color: var(--muted); line-height: 1.45; }
+.compose-calc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.compose-calc-field { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; font-weight: 700; color: var(--ink-2); }
+.compose-calc-field .input { height: 44px; }
+.compose-calc-summary { margin: 0; font-size: 12px; font-weight: 700; color: var(--muted); line-height: 1.5; }
+.compose-calc-summary.is-ready { color: var(--brand-ink); }
+.compose-calc-fill { align-self: flex-start; }
+.compose-tips {
+  display: flex; flex-direction: column; gap: 2px;
+  margin-bottom: 12px; padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.compose-tips[hidden] { display: none !important; }
+.compose-tips strong { font-size: 12px; font-weight: 800; color: var(--ink-2); }
+.compose-tips span { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+@media (max-width: 420px) {
+  .compose-calc-grid { grid-template-columns: 1fr; }
+  .compose-cat-banner { flex-wrap: wrap; }
+}
