@@ -65,8 +65,20 @@
   };
   // boards 에 넣을 수 없는 이름 (고정 탭 + 예전 통합 카테고리)
   const LOCKED_BOARD_NAMES = FIXED_TABS.concat(['배민·쿠팡']);
-  // 배민·쿠팡은 전용 대시보드 탭, 매장 ON·OFF 는 관리 전용 탭이라 글쓰기를 막습니다
-  const FIXED_READONLY_TABS = ['배민', '쿠팡', '매장 ON·OFF'];
+  // '리뷰 자동 답글' — 로그인 회원(admin·vip·member) 모두에게 탭 맨 끝에 보이는 기능 탭 (비회원은 숨김)
+  //   · 구독권 유효(또는 최고 관리자) → 설정 화면 / 미구독·만료 → 오픈카톡 안내 팝업 + 잠금 카드
+  //   · 비밀번호 입력칸·비밀번호 저장은 절대 없습니다 (사장님 포털 아이디만 저장)
+  const REVIEW_AUTO_TAB = '리뷰 자동 답글';
+  const SUB_OPEN_KAKAO_URL = 'https://open.kakao.com/o/sHKAKH3i';
+  const REVIEW_TONES = ['warm', 'polite', 'brief'];
+  const REVIEW_CONN_LABEL = {
+    unlinked: '미연동',
+    pending: '연동 대기 · 샵인샵 확인 중',
+    active: '연동 완료'
+  };
+  LOCKED_BOARD_NAMES.push(REVIEW_AUTO_TAB);
+  // 배민·쿠팡 등 전용 탭, 매장 ON·OFF·리뷰 자동 답글은 관리/기능 화면이라 글쓰기를 막습니다
+  const FIXED_READONLY_TABS = ['배민', '쿠팡', '매장 ON·OFF', REVIEW_AUTO_TAB];
   // 일반 게시판이지만 관리자에게는 배민+쿠팡 통합 매출·정산 대시보드 탭으로 보이는 게시판(내부 키 고정)
   const COMBINED_TAB = '매출·정산';
   const DEFAULT_BOARDS = [
@@ -315,7 +327,8 @@
     adminGrants: 'bossTalk.adminGrants.v1',
     autoLogin: 'bossTalk.autoLogin',
     tabLabels: 'bossTalk.tabLabels.v1',
-    memos: 'bossTalk.memos.v1'
+    memos: 'bossTalk.memos.v1',
+    reviewAuto: 'bossTalk.reviewAuto.v1'
   };
 
   /* ===================== DOM 헬퍼 ===================== */
@@ -419,6 +432,8 @@
     const role = roleInput || currentRole();
     const cat = String(category || '');
     if (!cat || role === 'guest') return false;
+    // '리뷰 자동 답글' 은 로그인한 모든 등급(admin·vip·member)에게 맨 끝 탭으로 보입니다
+    if (cat === REVIEW_AUTO_TAB) return true;
     if (role === 'admin') return true;
     if (cat === '전체') return false;
     if (role === 'member') return cat === '자료실';
@@ -440,13 +455,21 @@
     const role = roleInput || currentRole();
     if (role === 'guest') return [];
     const all = allCategories();
-    if (role === 'admin') return all;
-    if (role === 'member') return all.includes('자료실') ? ['자료실'] : [];
-    // vip: 요청된 4개 탭 순서대로 (존재하는 탭만)
-    const allowed = all.filter((c) => canAccessCategory(c, role));
-    const ordered = VIP_ALLOWED_TABS.filter((c) => allowed.includes(c));
-    allowed.forEach((c) => { if (!ordered.includes(c)) ordered.push(c); });
-    return ordered;
+    let list;
+    if (role === 'admin') {
+      list = all.slice();
+    } else if (role === 'member') {
+      list = all.includes('자료실') ? ['자료실'] : [];
+    } else {
+      // vip: 요청된 4개 탭 순서대로 (존재하는 탭만)
+      const allowed = all.filter((c) => canAccessCategory(c, role));
+      const ordered = VIP_ALLOWED_TABS.filter((c) => allowed.includes(c));
+      allowed.forEach((c) => { if (!ordered.includes(c)) ordered.push(c); });
+      list = ordered;
+    }
+    // 맨 끝에 '리뷰 자동 답글' 탭 추가 (로그인 회원 모두)
+    if (!list.includes(REVIEW_AUTO_TAB)) list.push(REVIEW_AUTO_TAB);
+    return list;
   }
 
   function defaultCategoryForRole(roleInput) {
@@ -486,6 +509,12 @@
     renderComposeCategories();
     renderResourceCategories();
     if (!state.session && $('memoOverlay') && !$('memoOverlay').hidden) closeOverlay($('memoOverlay'));
+    // '리뷰 자동 답글' 탭: 로그인 상태가 바뀌거나 그 탭에 머무는 경우 구독 상태를 새로 불러옵니다
+    if (role !== 'guest' && state.category === REVIEW_AUTO_TAB) {
+      loadReviewAutoTab({ showPopup: false });
+    } else if ($('reviewAutoPanel')) {
+      $('reviewAutoPanel').hidden = true;
+    }
     maybeAutoShowCompetitorPopup();
   }
 
@@ -967,6 +996,28 @@
       return v.toString(16);
     });
   }
+
+  /* 미리보기 모드 리뷰 자동 답글 설정 (localStorage) — 서버 public.review_auto_settings 와 같은 모델
+     · { ownerId: { enabled, tone, reply_complaints, store_names, baemin_id, coupang_id, is_shop_in_shop, shop_in_shop_stores, connection_status, updated_at } }
+     · 비밀번호는 저장하지 않습니다 (사장님 포털 아이디만) */
+  const previewReview = {
+    read() {
+      try {
+        const raw = localStorage.getItem(LS.reviewAuto);
+        const parsed = raw ? JSON.parse(raw) : {};
+        return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+      } catch (e) { return {}; }
+    },
+    write(map) {
+      try {
+        localStorage.setItem(LS.reviewAuto, JSON.stringify(map || {}));
+      } catch (e) {
+        const err = new Error('저장 공간이 부족해요.');
+        err.code = 'QUOTA';
+        throw err;
+      }
+    }
+  };
 
   function previewFileToClient(f) {
     if (!f) return null;
@@ -1481,6 +1532,91 @@
       return { ok: true, id };
     },
 
+    /* ----- 구독권 · 리뷰 자동 답글 (미리보기 모드: localStorage · 서버와 같은 규칙) ----- */
+    async setAccountSubscriptionAsAdmin(session, targetUserId, expiresAt, note) {
+      if (!isAdminUser(session)) return { ok: false, reason: 'forbidden' };
+      const id = normalizeUserId(targetUserId);
+      const list = previewAccounts.read();
+      const acc = list.find((a) => normalizeUserId(a.userId) === id);
+      if (!acc) return { ok: false, reason: 'not_found' };
+      acc.subscription_expires_at = expiresAt || null;
+      if (note !== undefined && note !== null) acc.subscription_note = String(note).trim() || null;
+      try { previewAccounts.write(list); } catch (e) { return { ok: false, reason: 'storage' }; }
+      const info = subscriptionInfoFor(id, acc.subscription_expires_at);
+      return Object.assign({ ok: true, user_id: id, subscription_expires_at: acc.subscription_expires_at, subscription_note: acc.subscription_note || null }, info);
+    },
+
+    async getMySubscription(session) {
+      if (!session || !session.userId) return { ok: false, error: 'invalid_token' };
+      const id = normalizeUserId(session.userId);
+      let expiresAt = null;
+      let note = null;
+      if (!isOwnerId(id)) {
+        const acc = previewAccounts.read().find((a) => normalizeUserId(a.userId) === id);
+        expiresAt = acc ? (acc.subscription_expires_at || null) : null;
+        note = acc ? (acc.subscription_note || null) : null;
+      }
+      const info = subscriptionInfoFor(id, expiresAt);
+      return Object.assign({ ok: true, user_id: id, subscription_expires_at: expiresAt, expires_at: expiresAt, subscription_note: note }, info);
+    },
+
+    async getReviewAutoSettingsAs(session) {
+      if (!session || !session.userId) return { ok: false, error: 'invalid_token' };
+      const id = normalizeUserId(session.userId);
+      let expiresAt = null;
+      if (!isOwnerId(id)) {
+        const acc = previewAccounts.read().find((a) => normalizeUserId(a.userId) === id);
+        expiresAt = acc ? (acc.subscription_expires_at || null) : null;
+      }
+      const info = subscriptionInfoFor(id, expiresAt);
+      const base = { user_id: id, is_owner: info.is_owner, active: info.active, subscription_expires_at: info.expires_at, expires_date: info.expires_date, days_left: info.days_left };
+      if (!info.active) return Object.assign({ ok: false, error: 'subscription_required' }, base);
+      const map = previewReview.read();
+      const raw = map[id] || null;
+      const settings = raw
+        ? Object.assign({}, raw, { exists: true })
+        : { enabled: false, tone: 'warm', reply_complaints: true, store_names: '', baemin_id: '', coupang_id: '', is_shop_in_shop: false, shop_in_shop_stores: '', connection_status: 'unlinked', updated_at: null, exists: false };
+      return Object.assign({ ok: true, settings }, base);
+    },
+
+    async saveReviewAutoSettingsAs(session, input) {
+      if (!session || !session.userId) return { ok: false, error: 'invalid_token' };
+      const id = normalizeUserId(session.userId);
+      let expiresAt = null;
+      if (!isOwnerId(id)) {
+        const acc = previewAccounts.read().find((a) => normalizeUserId(a.userId) === id);
+        expiresAt = acc ? (acc.subscription_expires_at || null) : null;
+      }
+      const info = subscriptionInfoFor(id, expiresAt);
+      if (!info.active) return { ok: false, error: 'subscription_required', active: false, expires_date: info.expires_date, days_left: info.days_left };
+      const map = previewReview.read();
+      const prev = map[id] || null;
+      const tone = REVIEW_TONES.includes(String(input && input.tone)) ? input.tone : 'warm';
+      const baemin = String((input && input.baeminId) || '').trim().toLowerCase().slice(0, 40);
+      const coupang = String((input && input.coupangId) || '').trim().toLowerCase().slice(0, 40);
+      let status;
+      if (!baemin && !coupang) status = 'unlinked';
+      else if (prev && prev.connection_status === 'active' && prev.baemin_id === baemin && prev.coupang_id === coupang) status = 'active';
+      else status = 'pending';
+      const settings = {
+        owner_id: id,
+        enabled: Boolean(input && input.enabled),
+        tone,
+        reply_complaints: Boolean(input && input.replyComplaints),
+        store_names: String((input && input.storeNames) || '').trim().slice(0, 200),
+        baemin_id: baemin,
+        coupang_id: coupang,
+        is_shop_in_shop: Boolean(input && input.isShopInShop),
+        shop_in_shop_stores: String((input && input.shopInShopStores) || '').trim().slice(0, 200),
+        connection_status: status,
+        updated_at: new Date().toISOString(),
+        exists: true
+      };
+      map[id] = settings;
+      try { previewReview.write(map); } catch (e) { return { ok: false, error: 'storage' }; }
+      return { ok: true, user_id: id, active: true, expires_date: info.expires_date, days_left: info.days_left, settings };
+    },
+
     /* ----- 관리자 대시보드(미리보기 모드에서는 서버 DB 없음) ----- */
     async getDashboardSnapshot() {
       return null;
@@ -1892,6 +2028,63 @@
         body: { p_token: token, p_user_id: targetUserId }
       });
       return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
+    },
+
+    /* ----- 구독권 · 리뷰 자동 답글 (SEURITY DEFINER RPC · 서버에서 구독권 검증) ----- */
+    async setAccountSubscriptionAsAdmin(token, targetUserId, expiresAt, note) {
+      if (!token) return { ok: false, reason: 'forbidden' };
+      const body = { p_token: token, p_target_user_id: targetUserId, p_expires_at: expiresAt || null };
+      if (note !== undefined) body.p_note = note;
+      const data = await sbRequest('/rest/v1/rpc/set_account_subscription_as_admin', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body
+      });
+      return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
+    },
+
+    async getMySubscription(token) {
+      if (!token) return { ok: false, error: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/get_my_subscription', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: { p_token: token }
+        });
+        return (data && typeof data === 'object') ? data : { ok: false, error: 'invalid_token' };
+      } catch (err) {
+        return { ok: false, error: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+
+    async getReviewAutoSettingsAs(token) {
+      if (!token) return { ok: false, error: 'invalid_token' };
+      const data = await sbRequest('/rest/v1/rpc/get_review_auto_settings_as', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: { p_token: token }
+      });
+      return (data && typeof data === 'object') ? data : { ok: false, error: 'unknown' };
+    },
+
+    async saveReviewAutoSettingsAs(token, input) {
+      if (!token) return { ok: false, error: 'invalid_token' };
+      const data = await sbRequest('/rest/v1/rpc/save_review_auto_settings_as', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: {
+          p_token: token,
+          p_enabled: Boolean(input && input.enabled),
+          p_tone: (input && input.tone) || 'warm',
+          p_reply_complaints: Boolean(input && input.replyComplaints),
+          p_store_names: String((input && input.storeNames) || ''),
+          p_baemin_id: String((input && input.baeminId) || ''),
+          p_coupang_id: String((input && input.coupangId) || ''),
+          p_is_shop_in_shop: Boolean(input && input.isShopInShop),
+          p_shop_in_shop_stores: String((input && input.shopInShopStores) || '')
+        }
+      });
+      return (data && typeof data === 'object') ? data : { ok: false, error: 'unknown' };
     },
 
     /* ----- 게시판 (공개 SELECT + 관리자 토큰 RPC) ----- */
@@ -2574,7 +2767,23 @@
   function collectRoleRows() {
     const rows = [];
     const seen = new Set([ADMIN_ID]);
-    rows.push({ userId: ADMIN_ID, nickname: ADMIN_NICKNAME, level: 'owner', registered: true, createdAt: null });
+    const reviewMap = previewReview.read();
+    const ownerReview = reviewMap[ADMIN_ID] || {};
+    rows.push({
+      userId: ADMIN_ID,
+      nickname: ADMIN_NICKNAME,
+      level: 'owner',
+      registered: true,
+      createdAt: null,
+      subscriptionIsOwner: true,
+      reviewConnectionStatus: ownerReview.connection_status || 'unlinked',
+      reviewEnabled: Boolean(ownerReview.enabled),
+      reviewBaeminId: ownerReview.baemin_id || '',
+      reviewCoupangId: ownerReview.coupang_id || '',
+      reviewIsShopInShop: Boolean(ownerReview.is_shop_in_shop),
+      reviewShopInShopStores: ownerReview.shop_in_shop_stores || '',
+      reviewStoreNames: ownerReview.store_names || ''
+    });
     const grants = readAdminGrants();
     getRegisteredMembers().forEach((acc) => {
       const id = normalizeUserId(acc.userId);
@@ -2582,12 +2791,26 @@
       seen.add(id);
       const admin = acc.role === 'admin' || grants.includes(id);
       const level = admin ? 'admin' : (acc.role === 'vip' ? 'vip' : 'member');
+      const info = subscriptionInfoFor(id, acc.subscription_expires_at || null);
+      const rev = reviewMap[id] || {};
       rows.push({
         userId: id,
         nickname: acc.nickname || id,
         level,
         registered: true,
-        createdAt: acc.created_at || null
+        createdAt: acc.created_at || null,
+        subscriptionExpiresAt: acc.subscription_expires_at || null,
+        subscriptionNote: acc.subscription_note || null,
+        subscriptionActive: info.active,
+        subscriptionDate: info.expires_date,
+        subscriptionDaysLeft: info.days_left,
+        reviewConnectionStatus: rev.connection_status || 'unlinked',
+        reviewEnabled: Boolean(rev.enabled),
+        reviewBaeminId: rev.baemin_id || '',
+        reviewCoupangId: rev.coupang_id || '',
+        reviewIsShopInShop: Boolean(rev.is_shop_in_shop),
+        reviewShopInShopStores: rev.shop_in_shop_stores || '',
+        reviewStoreNames: rev.store_names || ''
       });
     });
     grants.forEach((id) => {
@@ -2610,12 +2833,26 @@
         nickname: acc.nickname || id,
         level: 'member',
         registered: true,
-        createdAt: acc.created_at || null
+        createdAt: acc.created_at || null,
+        subscriptionExpiresAt: acc.subscription_expires_at || null,
+        subscriptionNote: acc.subscription_note || null,
+        subscriptionActive: (acc.active === undefined) ? null : Boolean(acc.active),
+        subscriptionDate: acc.expires_date || null,
+        subscriptionDaysLeft: (acc.days_left === undefined || acc.days_left === null) ? null : Number(acc.days_left),
+        subscriptionIsOwner: Boolean(acc.is_owner),
+        reviewConnectionStatus: acc.review_connection_status || 'unlinked',
+        reviewEnabled: Boolean(acc.review_enabled),
+        reviewBaeminId: acc.review_baemin_id || '',
+        reviewCoupangId: acc.review_coupang_id || '',
+        reviewIsShopInShop: Boolean(acc.review_is_shop_in_shop),
+        reviewShopInShopStores: acc.review_shop_in_shop_stores || '',
+        reviewStoreNames: acc.review_store_names || ''
       };
       if (isOwnerId(id)) {
         row.userId = ADMIN_ID;
         row.nickname = acc.nickname || ADMIN_NICKNAME;
         row.level = 'owner';
+        row.subscriptionIsOwner = true;
       } else {
         const r = String(acc.role || 'member').toLowerCase();
         row.level = r === 'admin' ? 'admin' : r === 'vip' ? 'vip' : 'member';
@@ -2623,7 +2860,7 @@
       rows.push(row);
     });
     if (!seen.has(ADMIN_ID)) {
-      rows.unshift({ userId: ADMIN_ID, nickname: ADMIN_NICKNAME, level: 'owner', registered: true, createdAt: null });
+      rows.unshift({ userId: ADMIN_ID, nickname: ADMIN_NICKNAME, level: 'owner', registered: true, createdAt: null, subscriptionIsOwner: true });
     }
     return rows;
   }
@@ -2678,7 +2915,7 @@
 
   function buildRoleRow(row) {
     const li = document.createElement('li');
-    li.className = 'role-row';
+    li.className = 'role-row role-row--stack';
     li.dataset.userId = row.userId;
 
     const info = div('role-row-info');
@@ -2733,8 +2970,78 @@
       }
       actionBox.append(btnGroup);
     }
-    li.append(info, actionBox);
+    const main = div('role-row-main');
+    main.append(info, actionBox);
+    li.append(main, buildRoleSubRow(row));
     return li;
+  }
+
+  /* 회원 행 아래 구독권 + 리뷰 자동 답글 연동 상태 (배지 · 아이디 · 매장명 · 구독권 컨트롤) */
+  function buildRoleSubRow(row) {
+    const sub = div('role-sub');
+    const line = div('role-sub-line');
+    const st = subscriptionStatusOf(row);
+    const subBadge = span('sub-badge sub-badge--' + st.cls, st.text);
+    subBadge.dataset.subBadge = row.userId;
+    line.append(subBadge);
+
+    const conn = row.reviewConnectionStatus || 'unlinked';
+    const connText = conn === 'pending' ? '연동 대기' : conn === 'active' ? '연동 완료' : '미연동';
+    line.append(span('sub-badge sub-badge--conn-' + conn, `리뷰 ${connText}`));
+    if (row.reviewIsShopInShop) line.append(span('sub-badge sub-badge--sis', '샵인샵'));
+    if (row.reviewEnabled && conn !== 'unlinked') line.append(span('sub-badge sub-badge--on', '자동 답글 ON'));
+    sub.append(line);
+
+    const meta = div('role-sub-meta');
+    meta.append(
+      span('role-sub-id' + (row.reviewBaeminId ? ' is-set' : ''), `배민 ID ${row.reviewBaeminId || '—'}`),
+      span('role-sub-id' + (row.reviewCoupangId ? ' is-set' : ''), `쿠팡 ID ${row.reviewCoupangId || '—'}`)
+    );
+    sub.append(meta);
+
+    const storeBits = [];
+    if (row.reviewStoreNames) storeBits.push(`매장명: ${row.reviewStoreNames}`);
+    if (row.reviewIsShopInShop) storeBits.push(`샵인샵 매장: ${row.reviewShopInShopStores || '확인 필요'}`);
+    if (storeBits.length) {
+      const storeLine = div('role-sub-store');
+      storeLine.textContent = storeBits.join(' · ');
+      sub.append(storeLine);
+    }
+
+    if (row.level === 'owner' || row.subscriptionIsOwner) {
+      sub.append(span('role-sub-owner-note', '최고 관리자는 만료일과 관계없이 항상 활성'));
+      return sub;
+    }
+    if (!row.registered) return sub;
+
+    const ctrl = div('role-sub-controls');
+    const dateInput = document.createElement('input');
+    dateInput.type = 'date';
+    dateInput.className = 'input role-sub-date';
+    dateInput.dataset.subDate = row.userId;
+    dateInput.value = row.subscriptionExpiresAt ? (row.subscriptionDate || kstDateStr(row.subscriptionExpiresAt)) : '';
+    dateInput.setAttribute('aria-label', `${row.nickname || row.userId} 구독 만료일 선택`);
+
+    const mkBtn = (action, label, cls, title) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn btn-sm role-sub-btn ' + cls;
+      b.textContent = label;
+      b.title = title || label;
+      b.dataset.roleAction = action;
+      b.dataset.userId = row.userId;
+      b.dataset.subExpires = row.subscriptionExpiresAt || '';
+      b.dataset.subDate = row.subscriptionDate || (row.subscriptionExpiresAt ? kstDateStr(row.subscriptionExpiresAt) : '');
+      return b;
+    };
+    ctrl.append(
+      dateInput,
+      mkBtn('sub-save', '저장', 'btn-primary role-sub-btn--save', '선택한 날짜까지 구독권 저장'),
+      mkBtn('sub-extend', '+30일 연장', 'role-sub-btn--extend', '미래 만료일은 그 날짜 +30일 / 없거나 만료면 오늘 +30일'),
+      mkBtn('sub-expire', '만료 처리', 'btn-danger-outline role-sub-btn--expire', '지금 즉시 만료 처리')
+    );
+    sub.append(ctrl);
+    return sub;
   }
 
   function renderRoleList() {
@@ -3021,6 +3328,408 @@
       return undefined;
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = prev; }
+    }
+  }
+
+  /* ===================== 구독권 · 리뷰 자동 답글 =====================
+     · '리뷰 자동 답글' 탭: 로그인한 admin·vip·member 모두 맨 끝 탭으로 보임 (비회원 숨김)
+     · 구독권 유효(또는 최고 관리자 dldydtjq159) → 설정 화면
+     · 미구독·만료 → 탭 진입 시 오픈카톡 안내 팝업 + 잠금 카드
+     · Supabase 모드: get_review_auto_settings_as / save_review_auto_settings_as RPC
+       (서버에서도 구독권을 검증하고 미구독/만료면 { ok:false, error:'subscription_required' })
+     · 미리보기 모드: localStorage 'bossTalk.reviewAuto.v1' */
+  const reviewUi = {
+    seq: 0,
+    loaded: false,
+    loading: false,
+    locked: false,
+    sub: null,
+    settings: null,
+    saving: false,
+    error: ''
+  };
+
+  function kstDateStr(value) {
+    const d = value instanceof Date ? value : new Date(value);
+    if (Number.isNaN(d.getTime())) return '';
+    return new Date(d.getTime() + 9 * 3600 * 1000).toISOString().slice(0, 10);
+  }
+
+  function kstTodayStr() { return kstDateStr(new Date()); }
+
+  function addDaysToDateStr(dateStr, days) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || ''));
+    if (!m) return '';
+    const t = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) + days * 86400000;
+    return new Date(t).toISOString().slice(0, 10);
+  }
+
+  function daysBetweenDateStr(fromStr, toStr) {
+    const a = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(fromStr || ''));
+    const b = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(toStr || ''));
+    if (!a || !b) return null;
+    return Math.round((Date.UTC(Number(b[1]), Number(b[2]) - 1, Number(b[3])) - Date.UTC(Number(a[1]), Number(a[2]) - 1, Number(a[3]))) / 86400000);
+  }
+
+  // YYYY-MM-DD(KST) → 그날 23:59:59 KST 의 UTC ISO (구독권은 그날 하루 끝까지 유효)
+  function kstEndOfDayIso(dateStr) {
+    return new Date(`${dateStr}T23:59:59+09:00`).toISOString();
+  }
+
+  function formatKstDateTime(value) {
+    if (!value) return '';
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return String(value);
+    const k = new Date(d.getTime() + 9 * 3600 * 1000);
+    const p = (n) => String(n).padStart(2, '0');
+    return `${k.getUTCFullYear()}-${p(k.getUTCMonth() + 1)}-${p(k.getUTCDate())} ${p(k.getUTCHours())}:${p(k.getUTCMinutes())}`;
+  }
+
+  // 서버 account_subscription_info 와 같은 규칙 (미리보기 모드·클라이언트 폴백용)
+  function subscriptionInfoFor(userId, expiresAt) {
+    const owner = isOwnerId(userId);
+    const ms = expiresAt ? new Date(expiresAt).getTime() : NaN;
+    const active = owner || (Number.isFinite(ms) && ms > Date.now());
+    const dateStr = (expiresAt && Number.isFinite(ms)) ? kstDateStr(expiresAt) : null;
+    const days = (!owner && active && dateStr) ? daysBetweenDateStr(kstTodayStr(), dateStr) : null;
+    return { is_owner: owner, active, expires_at: expiresAt || null, expires_date: dateStr, days_left: days };
+  }
+
+  function normalizeReviewSettings(raw) {
+    const r = raw && typeof raw === 'object' ? raw : {};
+    const tone = REVIEW_TONES.includes(String(r.tone || '')) ? String(r.tone) : 'warm';
+    const connRaw = String(r.connection_status || 'unlinked');
+    const conn = ['unlinked', 'pending', 'active'].includes(connRaw) ? connRaw : 'unlinked';
+    return {
+      enabled: Boolean(r.enabled),
+      tone,
+      reply_complaints: (r.reply_complaints === undefined || r.reply_complaints === null) ? true : Boolean(r.reply_complaints),
+      store_names: String(r.store_names || ''),
+      baemin_id: String(r.baemin_id || ''),
+      coupang_id: String(r.coupang_id || ''),
+      is_shop_in_shop: Boolean(r.is_shop_in_shop),
+      shop_in_shop_stores: String(r.shop_in_shop_stores || ''),
+      connection_status: conn,
+      updated_at: r.updated_at || null,
+      exists: Boolean(r.exists)
+    };
+  }
+
+  function reviewSubscriptionBadgeText(sub) {
+    const s = sub || {};
+    if (s.is_owner) return '관리자 기본 활성';
+    if (s.active) return `구독중 · ${s.expires_date}까지 (D-${s.days_left})`;
+    if (s.expires_date) return `만료 (${s.expires_date})`;
+    return '구독권 없음';
+  }
+
+  function reviewConnBadgeText(status, isShopInShop) {
+    if (status === 'active') return '연동 완료';
+    if (status === 'pending') return isShopInShop ? '연동 대기 · 샵인샵 확인 중' : '연동 대기 · 샵인샵 확인 중';
+    return '미연동';
+  }
+
+  function updateReviewSwitchUI() {
+    const enabled = $('reviewAutoEnabled');
+    const st = $('reviewAutoSwitchState');
+    if (st && enabled) st.textContent = enabled.checked ? 'ON' : 'OFF';
+    const sw = enabled ? enabled.closest('.review-switch') : null;
+    if (sw) sw.classList.toggle('is-on', Boolean(enabled && enabled.checked));
+  }
+
+  function updateShopInShopUI() {
+    const sis = $('reviewShopInShop');
+    const box = $('reviewShopInShopBox');
+    if (box && sis) box.hidden = !sis.checked;
+  }
+
+  function fillReviewForm() {
+    const set = reviewUi.settings;
+    if (!set) return;
+    const enabled = $('reviewAutoEnabled');
+    if (enabled) enabled.checked = set.enabled;
+    const comp = $('reviewAutoComplaints');
+    if (comp) comp.checked = set.reply_complaints;
+    const stores = $('reviewAutoStores');
+    if (stores) stores.value = set.store_names;
+    const bm = $('reviewBaeminId');
+    if (bm) bm.value = set.baemin_id;
+    const cp = $('reviewCoupangId');
+    if (cp) cp.value = set.coupang_id;
+    const sis = $('reviewShopInShop');
+    if (sis) sis.checked = set.is_shop_in_shop;
+    const sisStores = $('reviewShopInShopStores');
+    if (sisStores) sisStores.value = set.shop_in_shop_stores;
+    document.querySelectorAll('#reviewTones .review-tone-btn').forEach((b) => {
+      const on = b.dataset.reviewTone === set.tone;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-checked', String(on));
+    });
+    updateReviewSwitchUI();
+    updateShopInShopUI();
+  }
+
+  function renderReviewAutoPanel() {
+    const panel = $('reviewAutoPanel');
+    if (!panel) return;
+    const onTab = state.category === REVIEW_AUTO_TAB && Boolean(state.session);
+    panel.hidden = !onTab;
+    if (!onTab) return;
+    const loading = $('reviewAutoLoading');
+    const lockedEl = $('reviewAutoLocked');
+    const activeEl = $('reviewAutoActive');
+    const errEl = $('reviewAutoError');
+    const sub = reviewUi.sub || {};
+    const set = reviewUi.settings;
+    const showActive = reviewUi.loaded && !reviewUi.loading && !reviewUi.locked && Boolean(set) && !reviewUi.error;
+    if (loading) loading.hidden = reviewUi.loaded && !reviewUi.loading;
+    if (lockedEl) lockedEl.hidden = !(reviewUi.loaded && !reviewUi.loading && reviewUi.locked && !reviewUi.error);
+    if (activeEl) activeEl.hidden = !showActive;
+    if (errEl) {
+      errEl.hidden = !reviewUi.error;
+      errEl.textContent = reviewUi.error || '';
+    }
+    if (!showActive) return;
+    const badge = $('reviewSubBadge');
+    if (badge) {
+      badge.textContent = reviewSubscriptionBadgeText(sub);
+      badge.className = 'sub-badge ' + (sub.is_owner ? 'sub-badge--owner' : sub.active ? 'sub-badge--active' : 'sub-badge--expired');
+    }
+    const connBadge = $('reviewConnBadge');
+    if (connBadge) {
+      connBadge.hidden = false;
+      connBadge.textContent = reviewConnBadgeText(set.connection_status, set.is_shop_in_shop);
+      connBadge.className = 'sub-badge sub-badge--conn-' + set.connection_status;
+    }
+    const sisBadge = $('reviewSisBadge');
+    if (sisBadge) {
+      if (set.is_shop_in_shop) {
+        sisBadge.hidden = false;
+        const stores = set.shop_in_shop_stores.trim();
+        sisBadge.textContent = stores ? `샵인샵 · ${stores}` : '샵인샵 · 매장 확인 중';
+        sisBadge.className = 'sub-badge sub-badge--sis';
+      } else {
+        sisBadge.hidden = true;
+      }
+    }
+    const status = $('reviewAutoStatus');
+    if (status) status.textContent = set.updated_at ? `마지막 저장 ${formatKstDateTime(set.updated_at)}` : '아직 저장한 설정이 없어요.';
+  }
+
+  function openSubscriptionPopup() {
+    const overlay = $('subOverlay');
+    if (!overlay) return;
+    const go = $('subGoBtn');
+    if (go) go.setAttribute('href', SUB_OPEN_KAKAO_URL);
+    openOverlay(overlay);
+  }
+
+  async function loadReviewAutoTab(opts) {
+    const o = opts || {};
+    const s = state.session;
+    if (!s || state.category !== REVIEW_AUTO_TAB) return;
+    const seq = ++reviewUi.seq;
+    reviewUi.loading = true;
+    reviewUi.error = '';
+    renderReviewAutoPanel();
+    let res;
+    try {
+      res = await api.getReviewAutoSettingsAs(PREVIEW_MODE ? s : s.token);
+    } catch (err) {
+      if (seq !== reviewUi.seq) return;
+      console.warn('[사장님 톡] 리뷰 자동 답글 설정을 불러오지 못했어요', err);
+      reviewUi.loading = false;
+      reviewUi.loaded = true;
+      reviewUi.locked = false;
+      reviewUi.settings = null;
+      reviewUi.sub = null;
+      reviewUi.error = isSchemaMissingError(err)
+        ? '리뷰 자동 답글 기능을 서버에서 불러오지 못했어요. 잠시 후 다시 시도해 주세요.'
+        : '구독권 상태를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.';
+      renderReviewAutoPanel();
+      return;
+    }
+    if (seq !== reviewUi.seq) return;
+    if (!state.session || state.category !== REVIEW_AUTO_TAB) return;
+    reviewUi.loading = false;
+    reviewUi.loaded = true;
+    if (res && res.ok) {
+      reviewUi.locked = false;
+      reviewUi.error = '';
+      reviewUi.sub = {
+        active: true,
+        is_owner: Boolean(res.is_owner),
+        expires_date: res.expires_date || null,
+        days_left: (res.days_left === undefined || res.days_left === null) ? null : Number(res.days_left),
+        subscription_expires_at: res.subscription_expires_at || null
+      };
+      reviewUi.settings = normalizeReviewSettings(res.settings);
+      renderReviewAutoPanel();
+      fillReviewForm();
+      return;
+    }
+    if (res && res.error === 'subscription_required') {
+      reviewUi.locked = true;
+      reviewUi.error = '';
+      reviewUi.settings = null;
+      reviewUi.sub = {
+        active: false,
+        is_owner: Boolean(res.is_owner),
+        expires_date: res.expires_date || null,
+        days_left: (res.days_left === undefined || res.days_left === null) ? null : Number(res.days_left),
+        subscription_expires_at: res.subscription_expires_at || null
+      };
+      renderReviewAutoPanel();
+      if (o.showPopup !== false) openSubscriptionPopup();
+      return;
+    }
+    reviewUi.locked = false;
+    reviewUi.settings = null;
+    reviewUi.sub = null;
+    reviewUi.error = (res && res.error === 'invalid_token')
+      ? '로그인이 만료됐어요. 다시 로그인해 주세요.'
+      : '리뷰 자동 답글 설정을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.';
+    renderReviewAutoPanel();
+  }
+
+  async function saveReviewAutoSettings() {
+    const s = state.session;
+    if (!s || reviewUi.saving) return;
+    if (reviewUi.locked) {
+      openSubscriptionPopup();
+      return;
+    }
+    const activeTone = document.querySelector('#reviewTones .review-tone-btn.is-active');
+    const input = {
+      enabled: Boolean($('reviewAutoEnabled') && $('reviewAutoEnabled').checked),
+      tone: activeTone ? activeTone.dataset.reviewTone : 'warm',
+      replyComplaints: Boolean($('reviewAutoComplaints') && $('reviewAutoComplaints').checked),
+      storeNames: $('reviewAutoStores') ? $('reviewAutoStores').value : '',
+      baeminId: $('reviewBaeminId') ? $('reviewBaeminId').value : '',
+      coupangId: $('reviewCoupangId') ? $('reviewCoupangId').value : '',
+      isShopInShop: Boolean($('reviewShopInShop') && $('reviewShopInShop').checked),
+      shopInShopStores: $('reviewShopInShopStores') ? $('reviewShopInShopStores').value : ''
+    };
+    const btn = $('reviewAutoSaveBtn');
+    reviewUi.saving = true;
+    if (btn) { btn.disabled = true; btn.textContent = '저장 중…'; }
+    try {
+      const res = await api.saveReviewAutoSettingsAs(PREVIEW_MODE ? s : s.token, input);
+      if (res && res.ok) {
+        reviewUi.settings = normalizeReviewSettings(res.settings);
+        if (res.days_left !== undefined && res.days_left !== null) {
+          reviewUi.sub = Object.assign({}, reviewUi.sub || {}, { days_left: Number(res.days_left), expires_date: res.expires_date || (reviewUi.sub && reviewUi.sub.expires_date) || null });
+        }
+        renderReviewAutoPanel();
+        fillReviewForm();
+        const conn = reviewUi.settings.connection_status;
+        if (conn === 'pending') toast('연동 요청을 저장했어요 · 샵인샵 확인 후 자동 답글이 시작돼요');
+        else toast('리뷰 자동 답글 설정을 저장했어요');
+      } else if (res && res.error === 'subscription_required') {
+        reviewUi.locked = true;
+        reviewUi.settings = null;
+        reviewUi.sub = Object.assign({}, reviewUi.sub || {}, { active: false, expires_date: res.expires_date || null, days_left: null });
+        renderReviewAutoPanel();
+        openSubscriptionPopup();
+        toast('구독권이 필요해요. 오픈카톡으로 문의해 주세요.', 'error');
+      } else {
+        toast(res && res.error === 'invalid_token' ? '로그인이 만료됐어요. 다시 로그인해 주세요.' : '설정을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+      }
+    } catch (err) {
+      console.warn('[사장님 톡] 리뷰 자동 답글 설정을 저장하지 못했어요', err);
+      toast(isSchemaMissingError(err) ? '아직 서버 설정이 준비되지 않았어요. 잠시 후 다시 시도해 주세요.' : '설정을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+    } finally {
+      reviewUi.saving = false;
+      if (btn) { btn.disabled = false; btn.textContent = '연동 요청 · 설정 저장'; }
+    }
+  }
+
+  /* ===================== 구독권 관리 (관리자 · 회원·권한 관리 모달) ===================== */
+  function subscriptionStatusOf(row) {
+    if (row.level === 'owner' || row.subscriptionIsOwner) return { cls: 'owner', text: '관리자 기본 활성' };
+    const exp = row.subscriptionExpiresAt;
+    if (!exp) return { cls: 'none', text: '미구독' };
+    const dateStr = row.subscriptionDate || kstDateStr(exp);
+    const active = (row.subscriptionActive !== undefined && row.subscriptionActive !== null)
+      ? Boolean(row.subscriptionActive)
+      : (new Date(exp).getTime() > Date.now());
+    if (!active) return { cls: 'expired', text: `만료 (${dateStr})` };
+    let days = row.subscriptionDaysLeft;
+    if (days === undefined || days === null) days = daysBetweenDateStr(kstTodayStr(), dateStr);
+    return { cls: 'active', text: `구독중 · D-${days} (${dateStr}까지)` };
+  }
+
+  function subFailureMessage(reason) {
+    if (reason === 'forbidden') return '관리자 권한이 있는 계정만 구독권을 바꿀 수 있어요.';
+    if (reason === 'not_found') return '없는 회원이에요.';
+    if (reason === 'db_setup') return '서버 DB에 구독권 기능이 아직 없어요. Supabase SQL Editor에서 boss-talk-subscription-migration.sql을 실행해 주세요.';
+    return '구독권을 변경하지 못했어요. 잠시 후 다시 시도해 주세요.';
+  }
+
+  async function setSubscriptionAction(userId, expiresIso, opts) {
+    const o = opts || {};
+    if (!ensureActiveSession()) return { ok: false, reason: 'expired' };
+    const id = normalizeUserId(userId);
+    if (!id) return { ok: false, reason: 'not_found' };
+    const s = state.session;
+    if (!s) return { ok: false, reason: 'forbidden' };
+    const note = (o.note === undefined) ? null : o.note;
+    try {
+      const res = PREVIEW_MODE
+        ? await api.setAccountSubscriptionAsAdmin(s, id, expiresIso || null, note)
+        : await api.setAccountSubscriptionAsAdmin(s.token, id, expiresIso || null, note);
+      if (res && res.ok) {
+        if (PREVIEW_MODE) renderRoleList();
+        else await loadAccountsFromServer();
+        if (state.session && normalizeUserId(state.session.userId) === id && state.category === REVIEW_AUTO_TAB) {
+          loadReviewAutoTab({ showPopup: false });
+        }
+        return { ok: true, res };
+      }
+      return { ok: false, reason: (res && res.reason) || 'unknown' };
+    } catch (err) {
+      console.warn('[사장님 톡] 구독권을 변경하지 못했어요', err);
+      return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+    }
+  }
+
+  async function handleSubscriptionAction(action, btn) {
+    const id = normalizeUserId(btn.dataset.userId);
+    if (!id) return;
+    if (isOwnerId(id)) {
+      toast('최고 관리자는 만료일과 관계없이 항상 활성 상태예요.', 'error');
+      return;
+    }
+    if (action === 'sub-save') {
+      const rowEl = btn.closest('.role-row');
+      const input = rowEl ? rowEl.querySelector('input[data-sub-date]') : null;
+      const dateStr = input ? String(input.value || '').trim() : '';
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+        toast('구독 만료 날짜를 먼저 골라 주세요.', 'error');
+        if (input) input.focus();
+        return;
+      }
+      const res = await setSubscriptionAction(id, kstEndOfDayIso(dateStr), { note: null });
+      if (res.ok) toast(`@${id} 구독 만료일을 ${dateStr}까지로 저장했어요`);
+      else toast(subFailureMessage(res.reason), 'error');
+      return;
+    }
+    if (action === 'sub-extend') {
+      const cur = String(btn.dataset.subExpires || '');
+      const curMs = cur ? new Date(cur).getTime() : NaN;
+      const future = Number.isFinite(curMs) && curMs > Date.now();
+      const baseDate = future ? (btn.dataset.subDate || kstDateStr(cur)) : kstTodayStr();
+      const nextDate = addDaysToDateStr(baseDate, 30);
+      if (!nextDate) { toast('날짜를 계산하지 못했어요.', 'error'); return; }
+      const res = await setSubscriptionAction(id, kstEndOfDayIso(nextDate), { note: null });
+      if (res.ok) toast(`@${id} 구독을 30일 연장했어요 (${nextDate}까지)`);
+      else toast(subFailureMessage(res.reason), 'error');
+      return;
+    }
+    if (action === 'sub-expire') {
+      const res = await setSubscriptionAction(id, new Date().toISOString(), { note: null });
+      if (res.ok) toast(`@${id} 구독을 만료 처리했어요`);
+      else toast(subFailureMessage(res.reason), 'error');
     }
   }
 
@@ -3797,6 +4506,7 @@
   function logout() {
     setSession(null);
     closeOverlay($('accountOverlay'));
+    if ($('subOverlay') && !$('subOverlay').hidden) closeOverlay($('subOverlay'));
     toast('로그아웃했어요');
     if (!$('composeOverlay').hidden) closeCompose();
     if (!$('resourceOverlay').hidden) closeResource();
@@ -3810,7 +4520,7 @@
     if (!state.session) return;
     dashRequestSeq++;
     setSession(null);
-    ['accountOverlay', 'roleOverlay', 'boardOverlay'].forEach((id) => {
+    ['accountOverlay', 'roleOverlay', 'boardOverlay', 'subOverlay'].forEach((id) => {
       const overlay = $(id);
       if (overlay && !overlay.hidden) closeOverlay(overlay);
     });
@@ -3839,7 +4549,7 @@
     state.sessionAutoExpired = false;
     dashRequestSeq++;
     setSession(null);
-    ['accountOverlay', 'roleOverlay', 'boardOverlay'].forEach((id) => {
+    ['accountOverlay', 'roleOverlay', 'boardOverlay', 'subOverlay'].forEach((id) => {
       const overlay = $(id);
       if (overlay && !overlay.hidden) closeOverlay(overlay);
     });
@@ -3876,7 +4586,8 @@
       if ($('composeOverlay').hidden && $('resourceOverlay').hidden && $('authOverlay').hidden &&
           $('accountOverlay').hidden && $('confirmOverlay').hidden && $('roleOverlay').hidden &&
           $('boardOverlay').hidden && $('submenuOverlay').hidden && $('installOverlay').hidden &&
-          $('recipeOverlay').hidden && $('memoOverlay').hidden && $('compOverlay').hidden) {
+          $('recipeOverlay').hidden && $('memoOverlay').hidden && $('compOverlay').hidden &&
+          $('subOverlay').hidden) {
         document.body.classList.remove('modal-open');
       }
     }, 260);
@@ -4754,6 +5465,10 @@
     const storeOnly = !guest && state.category === '매장 ON·OFF';
     if (storePanel) storePanel.hidden = !storeOnly;
     if (window.BOSS_STORE_CONTROL) window.BOSS_STORE_CONTROL.setTabActive(storeOnly);
+    // 리뷰 자동 답글 패널 (로그인 회원 전체 · 구독권 유효 시 설정 / 미구독 시 잠금 카드)
+    const reviewOnly = !guest && state.category === REVIEW_AUTO_TAB;
+    const reviewPanel = $('reviewAutoPanel');
+    if (reviewPanel) reviewPanel.hidden = !reviewOnly;
     updateDashAccess();
 
     // 레시피 게시판 전용 검색·쓰기 패널 (레시피 탭에서만 표시)
@@ -4789,9 +5504,9 @@
     // 일반 피드/빈 박스는 숨깁니다.
     const combinedOnly = state.category === COMBINED_TAB;
     const platformOnly = state.category === '배민' || state.category === '쿠팡' || combinedOnly;
-    if (feedToolbar) feedToolbar.hidden = platformOnly || storeOnly;
-    listBox.hidden = platformOnly || storeOnly;
-    if (storeOnly) {
+    if (feedToolbar) feedToolbar.hidden = platformOnly || storeOnly || reviewOnly;
+    listBox.hidden = platformOnly || storeOnly || reviewOnly;
+    if (storeOnly || reviewOnly) {
       empty.hidden = true;
       return;
     }
@@ -5132,10 +5847,19 @@
       toast('현재 등급에서는 볼 수 없는 메뉴예요', 'error');
       return;
     }
-    if (state.category === cat) return;
+    if (state.category === cat) {
+      // 이미 보고 있는 '리뷰 자동 답글' 탭을 다시 누르면 구독 상태를 새로 확인합니다
+      // (미구독·만료 회원이면 오픈카톡 팝업을 다시 띄웁니다)
+      if (cat === REVIEW_AUTO_TAB && state.session) {
+        if (reviewUi.locked) openSubscriptionPopup();
+        else loadReviewAutoTab({ showPopup: true });
+      }
+      return;
+    }
     state.category = cat;
     renderChips();
     renderFeed();
+    if (cat === REVIEW_AUTO_TAB && state.session) loadReviewAutoTab({ showPopup: true });
   }
 
   function buildDropdownItem(kid, depth) {
@@ -7554,6 +8278,8 @@
           if (!res.ok) toast(roleFailureMessage(res.reason), 'error');
         } else if (action === 'kick') {
           requestKickAccount(userId, btn.dataset.nickname || '');
+        } else if (action === 'sub-save' || action === 'sub-extend' || action === 'sub-expire') {
+          await handleSubscriptionAction(action, btn);
         }
       } finally {
         btn.disabled = false;
@@ -7561,6 +8287,30 @@
     });
     $('baeminLockLogin').addEventListener('click', () => openAuth('login'));
     $('coupangLockLogin').addEventListener('click', () => openAuth('login'));
+
+    /* 리뷰 자동 답글 (구독권) */
+    const reviewTonesEl = $('reviewTones');
+    if (reviewTonesEl) {
+      reviewTonesEl.addEventListener('click', (event) => {
+        const b = event.target && event.target.closest ? event.target.closest('.review-tone-btn') : null;
+        if (!b) return;
+        reviewTonesEl.querySelectorAll('.review-tone-btn').forEach((x) => {
+          const on = x === b;
+          x.classList.toggle('is-active', on);
+          x.setAttribute('aria-checked', String(on));
+        });
+      });
+    }
+    const reviewEnabledEl = $('reviewAutoEnabled');
+    if (reviewEnabledEl) reviewEnabledEl.addEventListener('change', updateReviewSwitchUI);
+    const reviewSisEl = $('reviewShopInShop');
+    if (reviewSisEl) reviewSisEl.addEventListener('change', updateShopInShopUI);
+    const reviewSaveBtnEl = $('reviewAutoSaveBtn');
+    if (reviewSaveBtnEl) reviewSaveBtnEl.addEventListener('click', () => saveReviewAutoSettings());
+    const subCloseBtnEl = $('subCloseBtn');
+    if (subCloseBtnEl) subCloseBtnEl.addEventListener('click', () => closeOverlay($('subOverlay')));
+    const subGoBtnEl = $('subGoBtn');
+    if (subGoBtnEl) subGoBtnEl.addEventListener('click', () => closeOverlay($('subOverlay')));
     const combinedLockLogin = $('combinedLockLogin');
     if (combinedLockLogin) combinedLockLogin.addEventListener('click', () => openAuth('login'));
 
@@ -7743,6 +8493,7 @@
       ['installOverlay', () => closeOverlay($('installOverlay'))],
       ['memoOverlay', () => closeOverlay($('memoOverlay'))],
       ['compOverlay', closeCompetitorPopup],
+      ['subOverlay', () => closeOverlay($('subOverlay'))],
       ['confirmOverlay', closeConfirm]
     ].forEach(([id, fn]) => {
       $(id).addEventListener('click', (event) => {
@@ -7879,7 +8630,8 @@
       if (event.key !== 'Escape') return;
       if (document.querySelector('.chip-item.open')) {
         closeChipDropdowns();
-      } else if (!$('submenuOverlay').hidden) closeSubmenuSheet();
+      } else if (!$('subOverlay').hidden) closeOverlay($('subOverlay'));
+      else if (!$('submenuOverlay').hidden) closeSubmenuSheet();
       else if (!$('installOverlay').hidden) closeOverlay($('installOverlay'));
       else if (!$('confirmOverlay').hidden) closeConfirm();
       else if (!$('memoOverlay').hidden) closeOverlay($('memoOverlay'));
@@ -8009,7 +8761,12 @@
     compCategory: () => state.compCategory,
     mobileView: () => document.body.classList.contains('mobile-view'),
     toggleMobileView,
-    version: '2.10.1'
+    reviewLocked: () => Boolean(reviewUi.locked),
+    reviewSub: () => (reviewUi.sub ? Object.assign({}, reviewUi.sub) : null),
+    reviewSettings: () => (reviewUi.settings ? Object.assign({}, reviewUi.settings) : null),
+    loadReviewTab: () => loadReviewAutoTab({ showPopup: true }),
+    openSubPopup: () => openSubscriptionPopup(),
+    version: '2.11.0'
   };
 
   init().catch((err) => {

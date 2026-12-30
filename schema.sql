@@ -5,11 +5,11 @@
 --         이 파일 전체를 붙여넣고 [Run] 한 번 누르면 끝!
 --
 -- 구성
---   1) 테이블: posts / comments / post_likes / files / boards / site_tab_labels / accounts / dashboard_snapshots / store_controls / signup_config / memos
+--   1) 테이블: posts / comments / post_likes / files / boards / site_tab_labels / accounts / dashboard_snapshots / store_controls / signup_config / memos / review_auto_settings
 --   2) 인덱스
 --   3) 권한 (비밀번호 해시·토큰 컬럼은 익명에게 노출하지 않음)
 --   4) RLS 정책 (읽기·작성 허용, 삭제는 토큰 확인 RPC로만)
---   5) RPC: 회원가입/로그인/삭제 + 관리자 대시보드·권한 관리·게시판 관리(이름 수정 포함)·매장 ON·OFF 관리 (SECURITY DEFINER)
+--   5) RPC: 회원가입/로그인/삭제 + 관리자 대시보드·권한 관리·구독권 관리·리뷰 자동 답글 설정·게시판 관리(이름 수정 포함)·매장 ON·OFF 관리 (SECURITY DEFINER)
 --   6) 관리자 계정 시드 (랜덤 솔트 + SHA-256 해시만 저장, 평문 없음)
 --   7) Storage 버킷 'boss-talk-files' 안내 + 정책
 --   8) 예시 글 정리 (author_id = 'seed' 예시 글 삭제)
@@ -143,8 +143,18 @@ create table if not exists public.accounts (
   salt text not null check (char_length(salt) >= 16),
   password_hash text not null check (password_hash ~ '^[0-9a-f]{64}$'),
   token text not null unique,
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  subscription_expires_at timestamptz,
+  subscription_note text
 );
+-- 구독권(리뷰 자동 답글) 컬럼 — 이미 만든 DB 에도 멱등 추가
+--   · subscription_expires_at: 구독 만료 시각 (null 또는 과거 = 미구독/만료)
+--   · 최고 관리자 dldydtjq159 는 만료일과 관계없이 항상 구독 활성
+--   · subscription_note: 구독 결제·관리 메모 (관리자 전용)
+alter table public.accounts add column if not exists subscription_expires_at timestamptz;
+alter table public.accounts add column if not exists subscription_note text;
+comment on column public.accounts.subscription_expires_at is '리뷰 자동 답글 구독 만료 시각 (null 또는 과거 = 미구독/만료 · 최고 관리자 dldydtjq159 는 항상 활성)';
+comment on column public.accounts.subscription_note is '구독 결제·관리 메모 (관리자 전용)';
 
 -- 관리자 전용 대시보드 스냅샷 (배민·쿠팡 정산/일일 판매금액 payload)
 -- · 직접 SELECT/INSERT/UPDATE/DELETE 정책 없음 (RLS 켜고 정책 0개)
@@ -205,6 +215,29 @@ create table if not exists public.memos (
 revoke all on public.memos from anon, authenticated;
 alter table public.memos enable row level security;
 
+-- 리뷰 자동 답글 설정 (계정별 1행 · 구독권 유효 회원만 · RLS 잠금)
+-- · 직접 SELECT/INSERT/UPDATE/DELETE 정책 없음 (RLS 켜고 정책 0개)
+-- · 오직 SECURITY DEFINER RPC get_review_auto_settings_as / save_review_auto_settings_as 로만 접근
+-- · 서버에서도 구독권 유효 여부를 검증해 미구독/만료면 { ok:false, error:'subscription_required' }
+-- · 비밀번호 컬럼은 두지 않습니다 — 사장님 포털 아이디만 저장하고 연동은 별도 보안 세팅으로 합니다.
+-- · connection_status: unlinked(미연동) | pending(샵인샵 확인·연동 대기) | active(연동 완료)
+-- · 계정이 추방(삭제)되면 설정도 함께 삭제됩니다(on delete cascade).
+create table if not exists public.review_auto_settings (
+  owner_id text primary key references public.accounts(user_id) on delete cascade,
+  enabled boolean not null default false,
+  tone text not null default 'warm' check (tone in ('warm', 'polite', 'brief')),
+  reply_complaints boolean not null default true,
+  store_names text not null default '',
+  shop_in_shop_stores text not null default '',
+  baemin_id text not null default '',
+  coupang_id text not null default '',
+  is_shop_in_shop boolean not null default false,
+  connection_status text not null default 'unlinked' check (connection_status in ('unlinked', 'pending', 'active')),
+  updated_at timestamptz not null default now()
+);
+revoke all on public.review_auto_settings from anon, authenticated;
+alter table public.review_auto_settings enable row level security;
+
 -- ---------------------------------------------------------
 -- 2) 인덱스
 -- ---------------------------------------------------------
@@ -232,6 +265,7 @@ revoke all on public.boards from anon, authenticated;
 revoke all on public.site_tab_labels from anon, authenticated;
 revoke all on public.accounts from anon, authenticated;
 revoke all on public.memos from anon, authenticated;
+revoke all on public.review_auto_settings from anon, authenticated;
 
 grant select (id, category, title, body, nickname, author_id, created_at) on public.posts to anon, authenticated;
 grant insert (category, title, body, nickname, author_id) on public.posts to anon, authenticated;
@@ -282,6 +316,7 @@ alter table public.boards enable row level security;
 alter table public.site_tab_labels enable row level security;
 alter table public.accounts enable row level security;
 alter table public.memos enable row level security;
+alter table public.review_auto_settings enable row level security;
 
 drop policy if exists "posts_select_anon" on public.posts;
 create policy "posts_select_anon"
@@ -621,7 +656,36 @@ begin
 end;
 $$;
 
+-- 5-6-1) 구독 상태 계산 헬퍼 (내부 전용 · anon/authenticated 실행 권한 없음)
+--    · 최고 관리자 dldydtjq159 는 만료일이 없어도 항상 활성
+--    · days_left = 만료일(KST 날짜) - 오늘(KST 날짜)  (활성일 때만 · 예: 2026-12-30 → 2027-01-29 = 30)
+create or replace function public.account_subscription_info(p_user_id text, p_expires_at timestamptz)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select jsonb_build_object(
+    'is_owner', (p_user_id = 'dldydtjq159'),
+    'active', ((p_user_id = 'dldydtjq159') or (p_expires_at is not null and p_expires_at > now())),
+    'expires_at', p_expires_at,
+    'expires_date', case
+      when p_expires_at is null then null
+      else to_char((p_expires_at at time zone 'Asia/Seoul')::date, 'YYYY-MM-DD')
+    end,
+    'days_left', case
+      when p_user_id = 'dldydtjq159' then null
+      when p_expires_at is not null and p_expires_at > now()
+        then ((p_expires_at at time zone 'Asia/Seoul')::date - (now() at time zone 'Asia/Seoul')::date)
+      else null
+    end
+  );
+$$;
+
 -- 5-7) 관리자 계정 목록: 관리자 토큰일 때만 반환 (salt / password_hash / token 절대 미포함)
+--    · 구독권(subscription_expires_at · subscription_note · active · expires_date · days_left)와
+--      리뷰 자동 답글 연동 상태(review_connection_status · 아이디 입력 여부 · enabled)까지 포함
 create or replace function public.list_accounts_as_admin(p_token text)
 returns jsonb
 language plpgsql
@@ -643,15 +707,28 @@ begin
 
   select jsonb_agg(
     jsonb_build_object(
-      'user_id', user_id,
-      'nickname', nickname,
-      'role', role,
-      'created_at', created_at
-    )
-    order by case when user_id = 'dldydtjq159' then 0 else 1 end, created_at asc
+      'user_id', a.user_id,
+      'nickname', a.nickname,
+      'role', a.role,
+      'created_at', a.created_at,
+      'subscription_expires_at', a.subscription_expires_at,
+      'subscription_note', a.subscription_note
+    ) || public.account_subscription_info(a.user_id, a.subscription_expires_at)
+      || jsonb_build_object(
+        'review_connection_status', coalesce(ras.connection_status, 'unlinked'),
+        'review_enabled', coalesce(ras.enabled, false),
+        'review_store_names', coalesce(ras.store_names, ''),
+        'review_baemin_id', coalesce(ras.baemin_id, ''),
+        'review_coupang_id', coalesce(ras.coupang_id, ''),
+        'review_is_shop_in_shop', coalesce(ras.is_shop_in_shop, false),
+        'review_shop_in_shop_stores', coalesce(ras.shop_in_shop_stores, ''),
+        'review_updated_at', ras.updated_at
+      )
+    order by case when a.user_id = 'dldydtjq159' then 0 else 1 end, a.created_at asc
   )
   into v_list
-  from public.accounts;
+  from public.accounts a
+  left join public.review_auto_settings ras on ras.owner_id = a.user_id;
 
   return coalesce(v_list, '[]'::jsonb);
 end;
@@ -1431,6 +1508,279 @@ begin
 end;
 $$;
 
+-- 5-14) 구독권 관리: 관리자 토큰일 때만 구독 만료일·메모를 변경합니다.
+--    · p_expires_at = null → 미구독으로 되돌림 / 과거 시각 → 만료 처리
+--    · p_note = null → 기존 메모 유지 / '' → 메모 지움
+create or replace function public.set_account_subscription_as_admin(
+  p_token text,
+  p_target_user_id text,
+  p_expires_at timestamptz,
+  p_note text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_role text;
+  v_target text := lower(btrim(coalesce(p_target_user_id, '')));
+  v_row public.accounts%rowtype;
+begin
+  select role into v_role
+  from public.accounts
+  where token = coalesce(p_token, '')
+  limit 1;
+
+  if v_role is null or v_role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  if char_length(v_target) = 0 then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  update public.accounts
+  set subscription_expires_at = p_expires_at,
+      subscription_note = case when p_note is null then subscription_note else nullif(btrim(p_note), '') end
+  where user_id = v_target
+  returning * into v_row;
+
+  if v_row.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  return jsonb_build_object(
+    'ok', true,
+    'user_id', v_row.user_id,
+    'subscription_expires_at', v_row.subscription_expires_at,
+    'subscription_note', v_row.subscription_note
+  ) || public.account_subscription_info(v_row.user_id, v_row.subscription_expires_at);
+end;
+$$;
+
+-- 5-15) 본인 구독 상태 조회 (남은 일수·활성 여부 · 비밀번호·토큰 없음)
+create or replace function public.get_my_subscription(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_info jsonb;
+begin
+  select * into v_acc
+  from public.accounts
+  where token = coalesce(p_token, '')
+  limit 1;
+
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'error', 'invalid_token');
+  end if;
+
+  v_info := public.account_subscription_info(v_acc.user_id, v_acc.subscription_expires_at);
+
+  return jsonb_build_object(
+    'ok', true,
+    'user_id', v_acc.user_id,
+    'subscription_expires_at', v_acc.subscription_expires_at,
+    'expires_at', v_acc.subscription_expires_at,
+    'subscription_note', v_acc.subscription_note,
+    'is_owner', v_info->'is_owner',
+    'active', v_info->'active',
+    'expires_date', v_info->'expires_date',
+    'days_left', v_info->'days_left'
+  );
+end;
+$$;
+
+-- 5-16) 리뷰 자동 답글 설정 조회: 구독권 유효 회원만 (서버 검증)
+--    · 미구독/만료 → { ok:false, error:'subscription_required', active:false, ... }
+create or replace function public.get_review_auto_settings_as(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_info jsonb;
+  v_row public.review_auto_settings%rowtype;
+begin
+  select * into v_acc
+  from public.accounts
+  where token = coalesce(p_token, '')
+  limit 1;
+
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'error', 'invalid_token');
+  end if;
+
+  v_info := public.account_subscription_info(v_acc.user_id, v_acc.subscription_expires_at);
+
+  if not (v_info->>'active')::boolean then
+    return jsonb_build_object(
+      'ok', false,
+      'error', 'subscription_required',
+      'user_id', v_acc.user_id,
+      'is_owner', v_info->'is_owner',
+      'active', v_info->'active',
+      'subscription_expires_at', v_acc.subscription_expires_at,
+      'expires_date', v_info->'expires_date',
+      'days_left', v_info->'days_left'
+    );
+  end if;
+
+  select * into v_row
+  from public.review_auto_settings
+  where owner_id = v_acc.user_id
+  limit 1;
+
+  return jsonb_build_object(
+    'ok', true,
+    'user_id', v_acc.user_id,
+    'is_owner', v_info->'is_owner',
+    'active', v_info->'active',
+    'subscription_expires_at', v_acc.subscription_expires_at,
+    'expires_date', v_info->'expires_date',
+    'days_left', v_info->'days_left',
+    'settings', jsonb_build_object(
+      'owner_id', v_acc.user_id,
+      'enabled', coalesce(v_row.enabled, false),
+      'tone', coalesce(v_row.tone, 'warm'),
+      'reply_complaints', coalesce(v_row.reply_complaints, true),
+      'store_names', coalesce(v_row.store_names, ''),
+      'baemin_id', coalesce(v_row.baemin_id, ''),
+      'coupang_id', coalesce(v_row.coupang_id, ''),
+      'is_shop_in_shop', coalesce(v_row.is_shop_in_shop, false),
+      'shop_in_shop_stores', coalesce(v_row.shop_in_shop_stores, ''),
+      'connection_status', coalesce(v_row.connection_status, 'unlinked'),
+      'updated_at', v_row.updated_at,
+      'exists', v_row.owner_id is not null
+    )
+  );
+end;
+$$;
+
+-- 5-17) 리뷰 자동 답글 설정 저장: 구독권 유효 회원만 (서버 검증)
+--    · 아이디가 하나라도 있으면 connection_status = 'pending' (샵인샵 확인·연동 대기)
+--      (이미 'active' 이고 아이디가 그대로면 'active' 유지 / 아이디가 모두 비면 'unlinked')
+--    · 비밀번호는 받지도 저장하지도 않습니다
+create or replace function public.save_review_auto_settings_as(
+  p_token text,
+  p_enabled boolean,
+  p_tone text,
+  p_reply_complaints boolean,
+  p_store_names text,
+  p_baemin_id text default '',
+  p_coupang_id text default '',
+  p_is_shop_in_shop boolean default false,
+  p_shop_in_shop_stores text default ''
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_info jsonb;
+  v_tone text := lower(btrim(coalesce(p_tone, 'warm')));
+  v_stores text := left(btrim(coalesce(p_store_names, '')), 200);
+  v_shop_stores text := left(btrim(coalesce(p_shop_in_shop_stores, '')), 200);
+  v_baemin text := lower(left(btrim(coalesce(p_baemin_id, '')), 40));
+  v_coupang text := lower(left(btrim(coalesce(p_coupang_id, '')), 40));
+  v_prev public.review_auto_settings%rowtype;
+  v_status text;
+  v_row public.review_auto_settings%rowtype;
+begin
+  select * into v_acc
+  from public.accounts
+  where token = coalesce(p_token, '')
+  limit 1;
+
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'error', 'invalid_token');
+  end if;
+
+  v_info := public.account_subscription_info(v_acc.user_id, v_acc.subscription_expires_at);
+
+  if not (v_info->>'active')::boolean then
+    return jsonb_build_object(
+      'ok', false,
+      'error', 'subscription_required',
+      'active', false,
+      'expires_date', v_info->'expires_date',
+      'days_left', v_info->'days_left'
+    );
+  end if;
+
+  if v_tone not in ('warm', 'polite', 'brief') then
+    v_tone := 'warm';
+  end if;
+
+  select * into v_prev
+  from public.review_auto_settings
+  where owner_id = v_acc.user_id
+  limit 1;
+
+  if v_baemin = '' and v_coupang = '' then
+    v_status := 'unlinked';
+  elsif v_prev.owner_id is not null
+        and v_prev.connection_status = 'active'
+        and v_prev.baemin_id = v_baemin
+        and v_prev.coupang_id = v_coupang then
+    v_status := 'active';
+  else
+    v_status := 'pending';
+  end if;
+
+  insert into public.review_auto_settings (
+    owner_id, enabled, tone, reply_complaints, store_names,
+    baemin_id, coupang_id, is_shop_in_shop, shop_in_shop_stores, connection_status, updated_at
+  )
+  values (
+    v_acc.user_id, coalesce(p_enabled, false), v_tone, coalesce(p_reply_complaints, true), v_stores,
+    v_baemin, v_coupang, coalesce(p_is_shop_in_shop, false), v_shop_stores, v_status, now()
+  )
+  on conflict (owner_id) do update
+  set enabled = excluded.enabled,
+      tone = excluded.tone,
+      reply_complaints = excluded.reply_complaints,
+      store_names = excluded.store_names,
+      baemin_id = excluded.baemin_id,
+      coupang_id = excluded.coupang_id,
+      is_shop_in_shop = excluded.is_shop_in_shop,
+      shop_in_shop_stores = excluded.shop_in_shop_stores,
+      connection_status = excluded.connection_status,
+      updated_at = now()
+  returning * into v_row;
+
+  return jsonb_build_object(
+    'ok', true,
+    'user_id', v_acc.user_id,
+    'active', true,
+    'expires_date', v_info->'expires_date',
+    'days_left', v_info->'days_left',
+    'settings', jsonb_build_object(
+      'owner_id', v_row.owner_id,
+      'enabled', v_row.enabled,
+      'tone', v_row.tone,
+      'reply_complaints', v_row.reply_complaints,
+      'store_names', v_row.store_names,
+      'baemin_id', v_row.baemin_id,
+      'coupang_id', v_row.coupang_id,
+      'is_shop_in_shop', v_row.is_shop_in_shop,
+      'shop_in_shop_stores', v_row.shop_in_shop_stores,
+      'connection_status', v_row.connection_status,
+      'updated_at', v_row.updated_at,
+      'exists', true
+    )
+  );
+end;
+$$;
+
 revoke all on function public.register_account(text, text, text, text, text) from public;
 revoke all on function public.get_account_salt(text) from public;
 revoke all on function public.login_account(text, text) from public;
@@ -1438,7 +1788,12 @@ revoke all on function public.delete_post_as(bigint, text) from public;
 revoke all on function public.update_post_as(bigint, text, text, text) from public;
 revoke all on function public.delete_comment_as(bigint, text) from public;
 revoke all on function public.get_dashboard_snapshot(text) from public;
+revoke all on function public.account_subscription_info(text, timestamptz) from public, anon, authenticated;
+revoke all on function public.set_account_subscription_as_admin(text, text, timestamptz, text) from public;
 revoke all on function public.list_accounts_as_admin(text) from public;
+revoke all on function public.get_my_subscription(text) from public;
+revoke all on function public.get_review_auto_settings_as(text) from public;
+revoke all on function public.save_review_auto_settings_as(text, boolean, text, boolean, text, text, text, boolean, text) from public;
 revoke all on function public.set_account_role_as_admin(text, text, text) from public;
 revoke all on function public.get_my_role(text) from public;
 revoke all on function public.delete_account_as_admin(text, text) from public;
@@ -1461,7 +1816,11 @@ grant execute on function public.delete_post_as(bigint, text) to anon, authentic
 grant execute on function public.update_post_as(bigint, text, text, text) to anon, authenticated;
 grant execute on function public.delete_comment_as(bigint, text) to anon, authenticated;
 grant execute on function public.get_dashboard_snapshot(text) to anon, authenticated;
+grant execute on function public.set_account_subscription_as_admin(text, text, timestamptz, text) to anon, authenticated;
 grant execute on function public.list_accounts_as_admin(text) to anon, authenticated;
+grant execute on function public.get_my_subscription(text) to anon, authenticated;
+grant execute on function public.get_review_auto_settings_as(text) to anon, authenticated;
+grant execute on function public.save_review_auto_settings_as(text, boolean, text, boolean, text, text, text, boolean, text) to anon, authenticated;
 grant execute on function public.set_account_role_as_admin(text, text, text) to anon, authenticated;
 grant execute on function public.get_my_role(text) to anon, authenticated;
 grant execute on function public.delete_account_as_admin(text, text) to anon, authenticated;
