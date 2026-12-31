@@ -246,6 +246,16 @@ body:not(.bt-mobile) .bt-topbar {
 .bt-crumbs .sep-arrow { font-style: normal; color: var(--faint); }
 .bt-crumbs .crumb-group { color: var(--muted); }
 .bt-crumbs strong { color: var(--ink); font-weight: 700; }
+/* v2.15.2 빵부스러기 그룹 · 현재 게시판 이름도 클릭 가능 (목록으로 복귀) */
+.bt-crumb-link {
+  border: 0; background: none; padding: 2px 4px; margin: -2px -4px;
+  font: inherit; color: var(--muted); cursor: pointer;
+  border-radius: 6px; white-space: nowrap; max-width: 180px;
+  overflow: hidden; text-overflow: ellipsis; line-height: 1.3;
+}
+.bt-crumb-link:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
+.bt-crumb-link:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+.bt-crumb-link.bt-crumb-current { color: var(--ink); font-weight: 700; }
 .bt-topbar-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 .bt-topbar-actions .icon-btn { width: 36px; height: 36px; border-radius: 11px; }
 .bt-topbar-actions .bt-mt-write {
@@ -700,6 +710,34 @@ body.bt-mobile .post-card.is-notice {
   font-size: 10.5px; font-weight: 800; color: var(--gold);
   white-space: nowrap;
 }
+/* v2.15.2 목록 인라인 📌 공지 체크박스 — 최고 관리자(원 글 작성자도 최고 관리자) 전용 */
+.notice-toggle {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 22px; padding: 0 7px 0 5px; margin: 0;
+  border: 1px solid var(--line); border-radius: 999px;
+  background: var(--surface-2); color: var(--muted);
+  font-size: 10.5px; font-weight: 800; line-height: 1; white-space: nowrap;
+  cursor: pointer; user-select: none; -webkit-user-select: none;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.notice-toggle:hover { border-color: color-mix(in srgb, var(--gold) 55%, var(--line)); color: var(--ink); }
+.notice-toggle:focus-within { outline: 2px solid var(--brand); outline-offset: 1px; }
+.notice-toggle.is-on {
+  border-color: color-mix(in srgb, var(--gold) 55%, var(--line));
+  background: var(--amber-soft); color: var(--gold);
+}
+.notice-toggle.is-busy { opacity: 0.55; pointer-events: none; }
+.notice-toggle-box {
+  width: 13px; height: 13px; margin: 0; flex: 0 0 auto;
+  accent-color: var(--gold); cursor: pointer;
+}
+.notice-toggle-box:disabled { cursor: wait; }
+.notice-toggle-text { pointer-events: none; }
+.bt-row .notice-toggle { height: 20px; padding: 0 6px 0 4px; font-size: 10px; margin-top: 2px; }
+.bt-row .notice-toggle-box { width: 12px; height: 12px; }
+body.bt-mobile .notice-toggle { height: 26px; padding: 0 9px 0 6px; font-size: 11px; }
+body.bt-mobile .notice-toggle-box { width: 15px; height: 15px; }
+:root[data-theme="light"] .notice-toggle { background: #F7F5F0; }
 body.bt-mobile .card-title { font-size: 15px; }
 
 /* 모바일: 상세 화면 */

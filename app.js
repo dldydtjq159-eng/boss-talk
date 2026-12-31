@@ -3511,6 +3511,7 @@
     resourcing: false,
     commenting: false,
     liking: new Set(),
+    noticeToggling: new Set(),
     composeFile: null,
     resourceFile: null,
     pendingAction: null,
@@ -7524,6 +7525,8 @@
     const topLeft = div('card-top-left');
     topLeft.append(catBadge(post.category));
     if (noticeInfo.pinned) topLeft.append(span('pin-line', '📌 상단 고정'));
+    const noticeToggle = buildNoticeToggle(post, 'card');
+    if (noticeToggle) topLeft.append(noticeToggle);
     top.append(topLeft, timeEl(post.created_at));
 
     const title = document.createElement('h2');
@@ -8489,6 +8492,103 @@
     return wrap;
   }
 
+  /* ===================== v2.15.2 목록 인라인 📌 공지 체크박스 =====================
+     · 최고 관리자(dldydtjq159)가 로그인했고 원 글 작성자도 최고 관리자인 글에만
+       목록(PC 테이블 행 · 모바일 카드 · 이미지 갤러리 카드)에 작은 `📌 공지` 체크박스를 보여 줍니다.
+     · 체크 ON  → 제목 앞에 `[공지] ` 접두어를 붙여 update_post_as 로 저장 → 목록 맨 위 `📌 상단 고정`으로 이동
+     · 체크 OFF → 접두어를 떼고 저장 → 일반 목록 위치로 복귀
+     · DB 스키마 변경 없음(v2.15.0 공지 접두어 규칙 그대로). 일반/VIP 회원·비회원·부관리자에게는 미노출. */
+  function canQuickToggleNotice(post) {
+    if (!post) return false;
+    if (!state.session || currentRole() !== 'admin' || !isOwnerUser()) return false;
+    return normalizeUserId(post.author_id) === ADMIN_ID;
+  }
+
+  function buildNoticeToggle(post, variant) {
+    if (!canQuickToggleNotice(post)) return null;
+    const pinned = noticeInfoOf(post).pinned;
+    const label = document.createElement('label');
+    label.className = 'notice-toggle notice-toggle--' + (variant || 'card') + (pinned ? ' is-on' : '');
+    const stop = (event) => event.stopPropagation();
+    ['click', 'keydown', 'pointerdown'].forEach((ev) => label.addEventListener(ev, stop));
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.className = 'notice-toggle-box';
+    box.checked = pinned;
+    box.dataset.noticeToggle = String(post.id);
+    const titleText = noticeInfoOf(post).title || '글';
+    box.setAttribute('aria-label', pinned ? `‘${titleText}’ 공지 고정 해제` : `‘${titleText}’ 공지로 상단 고정`);
+    box.title = pinned ? '공지 고정 해제' : '공지로 상단 고정';
+    ['click', 'keydown', 'pointerdown'].forEach((ev) => box.addEventListener(ev, stop));
+    box.addEventListener('change', () => toggleNoticePinned(post, box));
+    label.append(box, span('notice-toggle-text', '📌 공지'));
+    return label;
+  }
+
+  async function toggleNoticePinned(post, box) {
+    const prevPinned = noticeInfoOf(post).pinned;
+    if (!canQuickToggleNotice(post) || state.noticeToggling.has(post.id) || !ensureActiveSession()) {
+      box.checked = prevPinned;
+      return;
+    }
+    const id = post.id;
+    const wantPinned = Boolean(box.checked);
+    const rawTitle = String(post.title || '');
+    const clean = rawTitle.replace(NOTICE_PREFIX_RE, '').trim();
+    if (!clean) {
+      box.checked = prevPinned;
+      toast('제목이 없어 공지를 바꿀 수 없어요.', 'error');
+      return;
+    }
+    if (wantPinned && charLength(clean) > 75) {
+      box.checked = false;
+      toast('제목이 75자를 넘어 공지로 고정할 수 없어요. 제목을 줄인 뒤 다시 시도해 주세요.', 'error');
+      return;
+    }
+    const bodyText = String(post.body || '');
+    if (!bodyText.trim()) {
+      box.checked = prevPinned;
+      toast('본문이 비어 있어 공지를 바꿀 수 없어요.', 'error');
+      return;
+    }
+    const nextTitle = wantPinned ? `[공지] ${clean}` : clean;
+    state.noticeToggling.add(id);
+    box.disabled = true;
+    const wrapEl = box.closest('.notice-toggle');
+    if (wrapEl) wrapEl.classList.add('is-busy');
+    let succeeded = false;
+    try {
+      const res = await api.updatePost(id, { title: nextTitle, body: bodyText }, state.session);
+      if (!res || !res.ok) {
+        const err = new Error((res && res.reason) || 'unknown');
+        err.reason = (res && res.reason) || 'unknown';
+        throw err;
+      }
+      const savedTitle = String(res.title != null ? res.title : nextTitle);
+      state.posts = state.posts.map((p) => (p.id === id ? Object.assign({}, p, { title: savedTitle }) : p));
+      if (state.detail && state.detail.post && state.detail.post.id === id) state.detail.post.title = savedTitle;
+      state.noticeToggling.delete(id);
+      succeeded = true;
+      renderFeed({ animate: false });
+      toast(wantPinned ? '📌 공지로 상단 고정했어요' : '공지 고정을 해제했어요');
+      if (wantPinned) window.scrollTo({ top: 0, behavior: 'smooth' });
+      await refreshPosts({ silent: true });
+      const fresh = document.querySelector(`#feedList [data-notice-toggle="${id}"]`);
+      if (fresh && !fresh.disabled) fresh.focus({ preventScroll: true });
+    } catch (err) {
+      state.noticeToggling.delete(id);
+      if (succeeded) { console.error('[사장님 톡] 공지 저장 후 화면 갱신 오류', err); return; }
+      console.error('[사장님 톡] 공지 설정 실패', err);
+      const reason = err && err.reason;
+      box.checked = prevPinned;
+      box.disabled = false;
+      if (wrapEl) wrapEl.classList.remove('is-busy');
+      if (reason === 'invalid_title') toast('제목이 75자를 넘어 공지로 고정할 수 없어요. 제목을 줄인 뒤 다시 시도해 주세요.', 'error');
+      else if (reason === 'forbidden') toast('이 글은 공지로 바꿀 권한이 없어요.', 'error');
+      else toast('공지 설정에 실패했어요. 잠시 후 다시 시도해 주세요.', 'error');
+    }
+  }
+
   function buildPostCard(post, index, animate) {
     const noticeInfo = noticeInfoOf(post);
     const images = postImagesOf(post);
@@ -8523,6 +8623,8 @@
     if (noticeInfo.pinned) topLeft.append(span('pin-line', '📌 상단 고정'));
     const permBadges = buildPermBadges(post, 'perm-badges--card');
     if (permBadges) topLeft.append(permBadges);
+    const noticeToggle = buildNoticeToggle(post, 'card');
+    if (noticeToggle) topLeft.append(noticeToggle);
     top.append(topLeft, timeEl(post.created_at));
 
     // 이미지가 있으면 글을 누르지 않아도 목록에서 바로 크게 보입니다
@@ -9116,9 +9218,17 @@
       toast('현재 등급에서는 볼 수 없는 메뉴예요', 'error');
       return;
     }
+    // v2.15.2: 글 상세를 보던 중이면 같은 게시판이든 다른 게시판이든 먼저 상세를 닫고 목록으로 나옵니다
+    const fromDetail = closeDetailForMenu();
     const leavingGroup = cat === '전체' && Boolean(state.navGroup);
     const groupOutside = Boolean(state.navGroup) && cat !== '전체' && !groupCategoryList(state.navGroup).includes(cat);
     if (state.category === cat && !leavingGroup && !groupOutside) {
+      if (fromDetail) {
+        // v2.15.2: 상세에서 같은 메뉴를 다시 눌러도 early-return 하지 않고 목록을 새로 그려 맨 위로 이동합니다
+        renderChips();
+        renderFeed({ animate: false });
+        window.scrollTo(0, 0);
+      }
       // 이미 보고 있는 '리뷰 자동 답글' 탭을 다시 누르면 구독 상태를 새로 확인합니다
       // (미구독·만료 회원이면 오픈카톡 팝업을 다시 띄웁니다)
       if (cat === REVIEW_AUTO_TAB && state.session) {
@@ -9136,6 +9246,7 @@
     }
     renderChips();
     renderFeed();
+    if (fromDetail) window.scrollTo(0, 0);
     if (cat === REVIEW_AUTO_TAB && state.session) loadReviewAutoTab({ showPopup: true });
     if (cat === TRASH_TAB) loadTrash();
   }
@@ -9709,8 +9820,16 @@
     if (!groups.some((g) => g.key === key)) return;
     // 접혀 있던 그룹 이름을 누르면 먼저 펴서 메뉴가 보이게 합니다
     if (sbGroupCollapsed(key)) setGroupCollapsed(key, false);
+    // v2.15.2: 글 상세를 보던 중 그룹 이름을 눌러도 상세를 닫고 묶음 목록으로 나옵니다
+    const fromDetail = closeDetailForMenu();
     if (state.navGroup === key && state.category === '전체') {
-      renderSidebarNav();
+      if (fromDetail) {
+        renderChips();
+        renderFeed({ animate: false });
+        window.scrollTo(0, 0);
+      } else {
+        renderSidebarNav();
+      }
       return;
     }
     state.navGroup = key;
@@ -9846,6 +9965,14 @@
     return '게시판';
   }
 
+  // v2.15.2 빵부스러기 그룹 이름 → 사이드바 묶음 키 (selectGroup 이동용 · 관리자 도구는 묶음 필터가 없어 null)
+  function sidebarGroupKeyOf(cat) {
+    if (cat === '전체' || cat === TRASH_TAB) return null;
+    if (NAV_OPS_KEYS.includes(cat)) return 'ops';
+    if (NAV_MONEY_KEYS.includes(cat)) return 'money';
+    return 'boards';
+  }
+
   function updatePageHead() {
     const head = $('btPageHead');
     if (!head) return;
@@ -9876,28 +10003,44 @@
     homeBtn.type = 'button';
     homeBtn.className = 'bt-crumb-home';
     homeBtn.textContent = '홈';
+    homeBtn.title = '메인으로';
     homeBtn.addEventListener('click', goHomeMain);
     box.append(homeBtn);
     if (currentRole() === 'guest') return;
     const cat = state.category;
     const sepEl = () => { const s = document.createElement('i'); s.className = 'sep-arrow'; s.textContent = '›'; return s; };
+    // v2.15.2: 빵부스러기의 그룹 이름 · 현재 게시판 이름도 버튼으로 만들어 누르면 목록으로 복귀합니다
+    const crumbBtn = (cls, text, title, onClick) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = cls;
+      b.textContent = text;
+      if (title) b.title = title;
+      b.addEventListener('click', onClick);
+      return b;
+    };
     if (cat === '전체') {
       box.append(sepEl());
-      const cur = document.createElement('strong');
       const gk = activeNavGroup();
-      cur.textContent = gk ? GROUP_META[gk].label : labelOf('전체');
-      box.append(cur);
+      if (gk) {
+        box.append(crumbBtn('bt-crumb-link bt-crumb-current', GROUP_META[gk].label, `${GROUP_META[gk].label} 묶음 목록 보기`, () => selectGroup(gk)));
+      } else {
+        box.append(crumbBtn('bt-crumb-link bt-crumb-current', labelOf('전체'), '전체 글 목록 보기', () => selectCategory('전체')));
+      }
       return;
     }
     const grp = sidebarGroupLabelOf(cat);
     if (grp) {
       box.append(sepEl());
-      box.append(span('crumb-group', grp));
+      const grpKey = sidebarGroupKeyOf(cat);
+      if (grpKey && GROUP_META[grpKey]) {
+        box.append(crumbBtn('bt-crumb-link crumb-group', grp, `${grp} 묶음 목록 보기`, () => selectGroup(grpKey)));
+      } else {
+        box.append(span('crumb-group', grp));
+      }
     }
     box.append(sepEl());
-    const cur = document.createElement('strong');
-    cur.textContent = labelOf(cat);
-    box.append(cur);
+    box.append(crumbBtn('bt-crumb-link bt-crumb-current', labelOf(cat), `${labelOf(cat)} 목록 보기`, () => selectCategory(cat)));
   }
 
   function updateSidebarUser() {
@@ -9998,6 +10141,8 @@
     if (info.pinned) badgeCell.append(span('note-line', '📌 상단 고정'));
     const permBadges = buildPermBadges(post, 'perm-badges--row');
     if (permBadges) badgeCell.append(permBadges);
+    const noticeToggle = buildNoticeToggle(post, 'row');
+    if (noticeToggle) badgeCell.append(noticeToggle);
 
     const main = div('cell-main');
     const title = document.createElement('h3');
@@ -10390,6 +10535,32 @@
     state.returnFocusPostId = null;
     if (focusId != null) highlightReturnPost(focusId);
     else window.scrollTo(0, state.feedScrollY || 0);
+  }
+
+  /* ===================== v2.15.2 상세 보기 → 메뉴 클릭 시 목록 복귀 =====================
+     · 글 상세(#detailView)를 보던 중 사이드바 · 모바일 그룹 시트 · 칩 · 빵부스러기 등
+       목록 메뉴를 누르면 같은 게시판이든 다른 게시판이든 상세를 닫고 해당 목록으로 전환 + 맨 위로 스크롤합니다.
+     · '목록으로' · '목록 보기' · 브라우저 뒤로가기의 방금 본 글 강조 스크롤과는 별개입니다. */
+  function isDetailViewOpen() {
+    const dv = $('detailView');
+    return Boolean((dv && !dv.hidden) || state.currentPostId != null || document.body.classList.contains('view-detail'));
+  }
+
+  function closeDetailForMenu() {
+    if (!isDetailViewOpen()) return false;
+    state.returnFocusPostId = null;
+    state.feedScrollY = 0;
+    if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+    showFeedView();
+    // showFeedView 가 early-return 하는 예외 상태까지 방어
+    document.body.classList.remove('view-detail');
+    const dv = $('detailView');
+    if (dv) dv.hidden = true;
+    const fv = $('feedView');
+    if (fv) fv.hidden = false;
+    state.currentPostId = null;
+    state.detail = null;
+    return true;
   }
 
   /* 상단 브랜드(김경영 요리연구소) · 대문 제목 클릭 → 현재 등급의 메인 화면으로
@@ -14175,7 +14346,7 @@
     updateLayout: () => updateLayoutMode({ force: true }),
     mobileGroups: () => mobileNavGroups(currentRole()).map((g) => ({ key: g.key, label: g.label, items: countNavNodes(g.items) })),
     sidebarGroups: () => sidebarNavGroups(currentRole()).map((g) => ({ key: g.key, label: g.label, items: countNavNodes(g.items) })),
-    version: '2.15.1'
+    version: '2.15.2'
   };
 
   init().catch((err) => {
