@@ -2247,3 +2247,25 @@ body.bt-mobile .home-store-toggle { min-height: 38px; }
 body.bt-mobile .home-store-check { width: 46px; height: 28px; }
 body.bt-mobile .home-store-check::after { width: 20px; height: 20px; margin-top: -10px; left: 3px; }
 body.bt-mobile .home-store-check:checked::after { left: 21px; }
+
+
+/* =========================================================
+   v2.22.0 — 📝 긴 글 접기·더보기 (PC 테이블 행) · 🏠 홈 카드 꾸미기 블록
+   ========================================================= */
+body:not(.bt-mobile) .bt-row--slim.has-long-excerpt .row-excerpt {
+  display: -webkit-box !important;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: normal;
+}
+body:not(.bt-mobile) .bt-row--slim.has-long-excerpt.is-expanded .row-excerpt {
+  display: block !important;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.bt-row .row-more { margin-top: 2px; }
+.bt-row .row-more-btn { font-size: 11.5px; padding: 2px 4px; }
+#homeFeedBlock { display: block; min-width: 0; }

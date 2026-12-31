@@ -5823,3 +5823,151 @@ body.bt-mobile .detail-topbar-actions { flex-wrap: wrap; row-gap: 6px; justify-c
 .main-sales-est-note { margin: 8px 2px 0; font-size: 11px; line-height: 1.5; color: var(--muted); font-weight: 600; word-break: keep-all; overflow-wrap: anywhere; }
 .main-sales-est-note[hidden] { display: none !important; }
 .main-sales.is-collapsed .main-sales-est-note { display: none !important; }
+
+
+/* =========================================================
+   v2.22.0 — 😊 이모지 리액션 · 📎 댓글 사진 · 🔒 비밀 댓글 · ✏️ 댓글 수정 ·
+   📝 긴 글 접기/더보기 · 🏠 홈 카드 꾸미기
+   ========================================================= */
+/* 😊 글 이모지 리액션 */
+.post-actions { flex-wrap: wrap; row-gap: 8px; }
+.post-actions .reaction-bar { order: 3; flex: 1 0 100%; }
+.reaction-bar { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.reaction-btn {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 32px; padding: 0 10px;
+  border: 1px solid var(--line); border-radius: 999px;
+  background: transparent; color: var(--ink-2);
+  font: inherit; font-size: 13px; font-weight: 700; line-height: 1;
+  cursor: pointer; transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease, transform 0.1s ease;
+}
+.reaction-btn:hover { border-color: var(--line-strong); background: var(--surface-2); color: var(--ink); }
+.reaction-btn:active { transform: scale(0.95); }
+.reaction-btn.active { border-color: color-mix(in srgb, var(--brand) 42%, var(--line)); background: var(--brand-soft); color: var(--brand-ink); }
+.reaction-ic { font-size: 15px; line-height: 1; }
+.reaction-count { font-size: 12px; font-variant-numeric: tabular-nums; min-width: 8px; text-align: center; }
+
+/* 📎 댓글 사진 · 🔒 비밀 댓글 · ✏️ 댓글 수정 */
+.comment-tools { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+.comment-attach-box { flex: 1 1 170px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.comment-attach-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.comment-attach-add { cursor: pointer; user-select: none; }
+.comment-attach-add.is-disabled { opacity: 0.45; pointer-events: none; }
+.comment-attach-count { font-size: 11.5px; color: var(--muted); font-weight: 600; white-space: nowrap; }
+.comment-attach-list { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.comment-attach-list:empty { display: none; }
+.comment-attach-cell { position: relative; width: 56px; height: 56px; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); background: var(--surface-2); flex: 0 0 auto; }
+.comment-attach-cell img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.comment-attach-remove { position: absolute; top: 2px; right: 2px; width: 20px; height: 20px; border-radius: 50%; border: none; background: rgba(0, 0, 0, 0.66); color: #FFFFFF; font-size: 13px; line-height: 1; display: grid; place-items: center; cursor: pointer; padding: 0; }
+.comment-attach-error { margin: 0; }
+.comment-attach-error:empty { display: none; }
+.comment-private-check {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 30px; padding: 0 10px;
+  border: 1px solid var(--line); border-radius: 999px;
+  background: transparent; color: var(--ink-2);
+  font-size: 12px; font-weight: 700; cursor: pointer; user-select: none; white-space: nowrap; flex: 0 0 auto;
+}
+.comment-private-check input { width: 15px; height: 15px; margin: 0; accent-color: var(--brand); }
+.comment-private-check.is-on { border-color: color-mix(in srgb, var(--brand) 42%, var(--line)); background: var(--brand-soft); color: var(--brand-ink); }
+.comment-private-badge { display: inline-flex; align-items: center; height: 19px; padding: 0 7px; border-radius: 999px; font-size: 10.5px; font-weight: 800; background: var(--brand-soft); color: var(--brand-ink); white-space: nowrap; }
+.comment-edited { font-size: 10.5px; color: var(--faint); font-weight: 600; white-space: nowrap; }
+.comment-edit-btn {
+  margin-left: auto; border: none; background: transparent; color: var(--muted);
+  font: inherit; font-size: 11.5px; font-weight: 600; padding: 3px 5px; border-radius: 6px; cursor: pointer;
+}
+.comment-edit-btn:hover { color: var(--ink); background: var(--surface-2); }
+.comment-head .comment-edit-btn + .comment-delete { margin-left: 0; }
+.comment-images { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 7px; }
+.comment-image-btn { width: 76px; height: 76px; padding: 0; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); background: #0B0C0F; cursor: zoom-in; flex: 0 0 auto; }
+.comment-image-btn img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.comment-edit-form { margin-top: 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); padding: 9px; display: flex; flex-direction: column; gap: 7px; }
+.comment-edit-form .comment-form-foot { justify-content: flex-end; }
+.comment-edit-form .comment-writer { margin-right: auto; }
+.comment-edit-textarea { min-height: 70px !important; }
+.comment.comment--masked .comment-body--masked { color: var(--muted); font-weight: 600; }
+.comment.comment--masked .avatar { background: var(--surface-2) !important; color: var(--muted) !important; }
+.comment-reply-form .comment-tools, .comment-edit-form .comment-tools { margin-top: 0; }
+.comment-reply-form .comment-attach-cell, .comment-edit-form .comment-attach-cell { width: 48px; height: 48px; }
+
+/* 📝 긴 글 접기 · 더보기 (모바일/갤러리 카드) */
+.card-body--preview { margin-top: 4px; }
+.card-body--preview.is-clamped { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.card-body--preview.is-expanded { display: block; -webkit-line-clamp: unset; overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; }
+.card-more { margin-top: 2px; }
+.card-more-btn, .row-more-btn {
+  display: inline-flex; align-items: center; gap: 3px;
+  border: none; background: transparent; color: var(--brand);
+  font: inherit; font-size: 12px; font-weight: 800;
+  padding: 3px 4px; border-radius: 6px; cursor: pointer;
+}
+.card-more-btn:hover, .row-more-btn:hover { background: var(--brand-soft); }
+.card-more-btn { min-height: 28px; }
+
+/* 🏠 홈 카드 꾸미기 */
+.home-layout-bar { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; margin: 2px 0 0; }
+.home-layout-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 32px; padding: 0 11px;
+  border: 1px solid var(--line); border-radius: 999px;
+  background: var(--surface); color: var(--ink-2);
+  font: inherit; font-size: 12px; font-weight: 700; cursor: pointer;
+}
+.home-layout-btn:hover { border-color: var(--line-strong); color: var(--ink); background: var(--surface-2); }
+.home-layout-btn[aria-expanded="true"] { border-color: color-mix(in srgb, var(--brand) 42%, var(--line)); background: var(--brand-soft); color: var(--brand-ink); }
+.home-layout-panel {
+  width: 100%; max-width: 420px;
+  background: var(--surface); border: 1px solid var(--line-strong); border-radius: 14px;
+  box-shadow: var(--shadow-md); padding: 10px;
+  display: flex; flex-direction: column; gap: 6px; text-align: left;
+}
+.home-layout-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.home-layout-title { font-size: 13px; font-weight: 800; color: var(--ink); }
+.home-layout-note { margin: 0; font-size: 11px; color: var(--muted); line-height: 1.45; }
+.home-layout-item { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); min-width: 0; }
+.home-layout-item.is-hidden-card { opacity: 0.62; }
+.home-layout-item-name { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 700; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.home-layout-move, .home-layout-hide {
+  width: 30px; height: 30px; flex: 0 0 auto;
+  border-radius: 8px; border: 1px solid var(--line); background: var(--surface);
+  color: var(--ink-2); font: inherit; font-size: 13px; font-weight: 800; cursor: pointer;
+  display: grid; place-items: center; padding: 0;
+}
+.home-layout-move:hover:not(:disabled), .home-layout-hide:hover { border-color: var(--line-strong); color: var(--ink); }
+.home-layout-move:disabled { opacity: 0.32; cursor: default; }
+.home-layout-hide.is-hidden { border-color: color-mix(in srgb, var(--brand) 42%, var(--line)); color: var(--brand-ink); background: var(--brand-soft); }
+.home-layout-lock { font-size: 10.5px; color: var(--faint); font-weight: 700; white-space: nowrap; }
+.home-layout-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 2px; }
+.home-layout-reset {
+  height: 30px; padding: 0 10px; border-radius: 9px;
+  border: 1px solid var(--line); background: transparent; color: var(--ink-2);
+  font: inherit; font-size: 12px; font-weight: 700; cursor: pointer;
+}
+.home-layout-reset:hover { border-color: var(--line-strong); color: var(--ink); }
+.home-card-hidden { display: none !important; }
+@media (max-width: 480px) {
+  .home-layout-panel { max-width: 100%; }
+  .comment-image-btn { width: 68px; height: 68px; }
+}
+
+/* v2.22.0 모바일 슬림 카드(v2.16.0 에서 본문 숨김)에서도 일반 글 본문 미리보기·더보기 표시 */
+body.bt-mobile .post-card--slim .card-body.card-body--preview {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+body.bt-mobile .post-card--slim .card-body.card-body--preview:not(.is-clamped) {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+body.bt-mobile .post-card--slim .card-body.card-body--preview.is-expanded {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

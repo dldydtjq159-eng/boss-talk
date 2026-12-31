@@ -1773,7 +1773,7 @@
   }
 
   window.BOSS_DASHBOARD = {
-    version: '2.21.0',
+    version: '2.22.0',
     setupNotice: SETUP_NOTICE,
     loadingNotice: LOADING_NOTICE,
     expiredNotice: EXPIRED_NOTICE,
@@ -1805,7 +1805,7 @@
       coupang: { rate: estRateOf('coupang'), pct: fmtEstPct(estRateOf('coupang')), default: EST_RATE_DEFAULT.coupang }
     })
   };
-  window.__BOSS_TALK_DASH__ = { version: '2.21.0', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE), mainSummary: () => (document.getElementById('mainSalesSummary') || {}).textContent || '', calendar: () => ({ hasData: Boolean(CAL), days: CAL ? CAL.days.length : 0, today: CAL ? CAL.today : null, ym: CAL_STATE.ym, selected: CAL_STATE.selected }), est: () => ({ baemin: { rate: estRateOf('baemin'), pct: fmtEstPct(estRateOf('baemin')) }, coupang: { rate: estRateOf('coupang'), pct: fmtEstPct(estRateOf('coupang')) } }) };
+  window.__BOSS_TALK_DASH__ = { version: '2.22.0', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE), mainSummary: () => (document.getElementById('mainSalesSummary') || {}).textContent || '', calendar: () => ({ hasData: Boolean(CAL), days: CAL ? CAL.days.length : 0, today: CAL ? CAL.today : null, ym: CAL_STATE.ym, selected: CAL_STATE.selected }), est: () => ({ baemin: { rate: estRateOf('baemin'), pct: fmtEstPct(estRateOf('baemin')) }, coupang: { rate: estRateOf('coupang'), pct: fmtEstPct(estRateOf('coupang')) } }) };
 
   /* 시작 상태: 데이터 로드 전 — 로딩 안내 문구 */
   clearData();

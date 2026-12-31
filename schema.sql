@@ -134,6 +134,13 @@ comment on column public.comments.parent_id is 'v2.20.0 답글의 부모 댓글 
 comment on column public.comments.deleted_at is 'v2.20.0 답글이 남아 있어 자리를 지키는 삭제 댓글 표시 (본문은 ''삭제된 댓글이에요'')';
 create index if not exists comments_parent_id_idx on public.comments (parent_id);
 create index if not exists comments_post_id_idx on public.comments (post_id, created_at);
+-- v2.22.0 📎 댓글 사진 · 🔒 비밀 댓글 · ✏️ 댓글 수정 시각 컬럼
+alter table public.comments add column if not exists images jsonb not null default '[]'::jsonb;
+alter table public.comments add column if not exists is_private boolean not null default false;
+alter table public.comments add column if not exists updated_at timestamptz;
+comment on column public.comments.images is 'v2.22.0 댓글 사진 (최대 3장 · posts.images 와 같은 {name,dataUrl,width,height,thumb} 배열)';
+comment on column public.comments.is_private is 'v2.22.0 비밀 댓글 여부 (작성자 본인 · 원글 작성자 · 관리자만 내용·사진 열람)';
+comment on column public.comments.updated_at is 'v2.22.0 댓글 마지막 수정 시각 (NULL = 수정한 적 없음)';
 
 -- v2.20.0 👍 댓글 좋아요 (계정당 댓글 1개 · RLS: 읽을 수 있는 댓글의 좋아요만 SELECT · 쓰기는 RPC 전용)
 create table if not exists public.comment_likes (
@@ -563,7 +570,7 @@ grant select (id, category, title, body, nickname, author_id, created_at, images
 -- v2.15.0: 글·댓글 생성은 서버 권한 검증 RPC(create_post_as / create_comment_as)로만 (직접 INSERT 권한 회수)
 revoke insert on public.posts from anon, authenticated;
 
-grant select (id, post_id, body, nickname, author_id, created_at, parent_id, deleted_at) on public.comments to anon, authenticated;
+grant select (id, post_id, body, nickname, author_id, created_at, parent_id, deleted_at, images, is_private, updated_at) on public.comments to anon, authenticated;
 revoke insert on public.comments from anon, authenticated;
 
 grant select (post_id, client_id, created_at) on public.post_likes to anon, authenticated;
@@ -959,6 +966,12 @@ as $$
     where c.id = p_comment_id
       and public.post_is_live(c.post_id)
       and public.bt_post_id_readable(c.post_id)
+      and (
+        c.is_private is not true
+        or public.bt_request_role() = 'admin'
+        or c.author_id = public.bt_request_user_id()
+        or public.bt_post_author_id(c.post_id) = public.bt_request_user_id()
+      )
   );
 $$;
 grant execute on function public.bt_comment_readable(bigint) to anon, authenticated;
@@ -992,6 +1005,12 @@ create policy "comments_select_anon"
   using (
     public.post_is_live(post_id)
     and public.bt_post_id_readable(post_id)
+    and (
+      is_private is not true
+      or public.bt_request_role() = 'admin'
+      or author_id = public.bt_request_user_id()
+      or public.bt_post_author_id(post_id) = public.bt_request_user_id()
+    )
   );
 
 -- 댓글 INSERT 정책 제거 (GRANT 도 회수 — create_comment_as RPC 가 comment_role 검증)
@@ -3748,12 +3767,15 @@ $$;
 -- ---------------------------------------------------------
 -- 7) RPC — 댓글 작성 (글/게시판 comment_role 검증 · 미달 시 comment_forbidden)
 -- ---------------------------------------------------------
-drop function if exists public.create_comment_as(text, bigint, text, bigint);
+drop function if exists public.create_comment_as(text, bigint, text);
+drop function if exists public.create_comment_as(text, bigint, text, bigint, jsonb, boolean);
 create or replace function public.create_comment_as(
   p_token text,
   p_post_id bigint,
   p_body text,
-  p_parent_id bigint default null
+  p_parent_id bigint default null,
+  p_images jsonb default '[]'::jsonb,
+  p_is_private boolean default false
 )
 returns jsonb
 language plpgsql
@@ -3768,6 +3790,8 @@ declare
   v_row public.comments%rowtype;
   v_parent public.comments%rowtype;
   v_parent_id bigint := null;
+  v_images jsonb := '[]'::jsonb;
+  v_is_private boolean := coalesce(p_is_private, false);
 begin
   select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
   if not found then
@@ -3800,6 +3824,13 @@ begin
     return jsonb_build_object('ok', false, 'reason', 'invalid_body');
   end if;
 
+  -- 📎 댓글 사진: 최대 3장 · dataUrl 이미지만 (bt_clean_images)
+  begin
+    v_images := public.bt_clean_images(coalesce(p_images, '[]'::jsonb), 3);
+  exception when others then
+    return jsonb_build_object('ok', false, 'reason', sqlerrm);
+  end;
+
   -- 💬 대댓글: 같은 글의 살아 있는 댓글에만 · 답글의 답글은 그 부모(최상위 댓글)에 붙임
   if p_parent_id is not null then
     select * into v_parent from public.comments where id = p_parent_id;
@@ -3808,17 +3839,30 @@ begin
        or v_parent.deleted_at is not null then
       return jsonb_build_object('ok', false, 'reason', 'invalid_parent');
     end if;
+    -- 🔒 비밀 댓글: 내용을 볼 수 없는 댓글에는 답글을 달 수 없음
+    if v_parent.is_private is true
+       and v_acc.role <> 'admin'
+       and v_parent.author_id is distinct from v_acc.user_id
+       and v_post.author_id is distinct from v_acc.user_id then
+      return jsonb_build_object('ok', false, 'reason', 'invalid_parent');
+    end if;
     if v_parent.parent_id is not null then
       select * into v_parent from public.comments where id = v_parent.parent_id;
       if not found or v_parent.deleted_at is not null then
+        return jsonb_build_object('ok', false, 'reason', 'invalid_parent');
+      end if;
+      if v_parent.is_private is true
+         and v_acc.role <> 'admin'
+         and v_parent.author_id is distinct from v_acc.user_id
+         and v_post.author_id is distinct from v_acc.user_id then
         return jsonb_build_object('ok', false, 'reason', 'invalid_parent');
       end if;
     end if;
     v_parent_id := v_parent.id;
   end if;
 
-  insert into public.comments (post_id, body, nickname, author_id, parent_id)
-  values (p_post_id, v_body, v_acc.nickname, v_acc.user_id, v_parent_id)
+  insert into public.comments (post_id, body, nickname, author_id, parent_id, images, is_private)
+  values (p_post_id, v_body, v_acc.nickname, v_acc.user_id, v_parent_id, v_images, v_is_private)
   returning * into v_row;
 
   return jsonb_build_object(
@@ -3830,8 +3874,11 @@ begin
       'nickname', v_row.nickname,
       'author_id', v_row.author_id,
       'created_at', v_row.created_at,
+      'updated_at', v_row.updated_at,
       'parent_id', v_row.parent_id,
-      'deleted_at', v_row.deleted_at
+      'deleted_at', v_row.deleted_at,
+      'is_private', v_row.is_private,
+      'images', coalesce(v_row.images, '[]'::jsonb)
     )
   );
 end;
@@ -4275,6 +4322,7 @@ declare
   v_comment public.comments%rowtype;
   v_post public.posts%rowtype;
   v_parent_author text := null;
+  v_comment_private boolean := false;
   v_mentions text[];
   v_deliveries jsonb := '[]'::jsonb;
   v_ids bigint[] := array[]::bigint[];
@@ -4311,6 +4359,7 @@ begin
   if not found then
     return jsonb_build_object('ok', false, 'reason', 'not_found');
   end if;
+  v_comment_private := coalesce(v_comment.is_private, false);
 
   if v_comment.parent_id is not null then
     select c.author_id into v_parent_author from public.comments c where c.id = v_comment.parent_id;
@@ -4333,8 +4382,15 @@ begin
         or a.user_id = coalesce(v_parent_author, '')
         or (
           v_post.is_private is not true
+          and v_comment_private is not true
           and lower(a.nickname) = any (select lower(x) from unnest(v_mentions) as x)
         )
+      )
+      -- 🔒 비밀 댓글은 내용을 볼 수 있는 원글 작성자·관리자에게만 알림을 보냅니다
+      and (
+        v_comment_private is not true
+        or a.user_id = v_post.author_id
+        or a.role = 'admin'
       )
     order by 1
   loop
@@ -4360,7 +4416,7 @@ begin
         'post_title', coalesce(nullif(btrim(regexp_replace(coalesce(v_post.title, ''), '^[[:space:]]*\[공지\][[:space:]]*', '')), ''), '사장님 톡 글'),
         'comment_id', v_comment.id,
         'comment_nickname', v_comment.nickname,
-        'comment_body', left(v_comment.body, 300),
+        'comment_body', left(case when v_comment_private then '🔒 비밀 댓글이에요' else v_comment.body end, 300),
         'subscriptions', v_subs
       ));
       v_ids := v_ids || v_sub_ids;
@@ -4488,13 +4544,13 @@ $$;
 revoke all on function public.increment_post_view(bigint) from public;
 grant execute on function public.increment_post_view(bigint) to anon, authenticated;
 revoke all on function public.create_post_as(text, text, text, text, jsonb, text, text, text, text, boolean) from public;
-revoke all on function public.create_comment_as(text, bigint, text, bigint) from public;
+revoke all on function public.create_comment_as(text, bigint, text, bigint, jsonb, boolean) from public;
 revoke all on function public.add_board_as_admin(text, text, text, boolean, text, text, integer, boolean, text, text, text) from public;
 revoke all on function public.update_board_as_admin(text, text, text, boolean, text, integer, boolean, text, text, text) from public;
 revoke all on function public.save_site_settings_as_admin(text, text, text, text, text, text) from public;
 
 grant execute on function public.create_post_as(text, text, text, text, jsonb, text, text, text, text, boolean) to anon, authenticated;
-grant execute on function public.create_comment_as(text, bigint, text, bigint) to anon, authenticated;
+grant execute on function public.create_comment_as(text, bigint, text, bigint, jsonb, boolean) to anon, authenticated;
 grant execute on function public.add_board_as_admin(text, text, text, boolean, text, text, integer, boolean, text, text, text) to anon, authenticated;
 grant execute on function public.update_board_as_admin(text, text, text, boolean, text, integer, boolean, text, text, text) to anon, authenticated;
 grant execute on function public.get_site_settings() to anon, authenticated;
@@ -4585,6 +4641,13 @@ begin
      or public.bt_role_rank(v_acc.role) < public.bt_role_rank(coalesce(v_post.read_role, public.bt_board_read_role(v_post.category))) then
     return jsonb_build_object('ok', false, 'reason', 'not_found');
   end if;
+  -- 🔒 비밀 댓글: 댓글 작성자·원글 작성자·관리자만
+  if v_comment.is_private is true
+     and v_acc.role <> 'admin'
+     and v_comment.author_id is distinct from v_acc.user_id
+     and v_post.author_id is distinct from v_acc.user_id then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
 
   if exists (select 1 from public.comment_likes where comment_id = p_comment_id and account_id = v_acc.user_id) then
     delete from public.comment_likes where comment_id = p_comment_id and account_id = v_acc.user_id;
@@ -4602,5 +4665,302 @@ $$;
 
 grant execute on function public.list_post_edits_as(text, bigint) to anon, authenticated;
 grant execute on function public.toggle_comment_like_as(text, bigint) to anon, authenticated;
+
+
+-- =========================================================
+-- 6) v2.22.0 😊 글 이모지 리액션 · 📎 댓글 사진 · 🔒 비밀 댓글 · ✏️ 댓글 수정
+-- ---------------------------------------------------------
+-- · post_reactions: 계정당 글·이모지 1개 (허용 👏 🔥 😂 👍) · RLS 읽기 · 쓰기는 toggle_post_reaction_as RPC 전용
+-- · comments.images(사진 최대 3장) · comments.is_private(비밀 댓글) · comments.updated_at(수정 시각)
+-- · 🔒 비밀 댓글은 댓글 작성자·원글 작성자·관리자만 SELECT (RLS) · 다른 회원에게는 list_comments_as 가 마스킹
+-- =========================================================
+create table if not exists public.post_reactions (
+  post_id bigint not null references public.posts(id) on delete cascade,
+  account_id text not null check (char_length(account_id) between 1 and 20),
+  emoji text not null check (emoji in ('👏', '🔥', '😂', '👍')),
+  created_at timestamptz not null default now(),
+  primary key (post_id, account_id, emoji)
+);
+comment on table public.post_reactions is 'v2.22.0 글 이모지 리액션 (계정당 글·이모지 1개 · 허용 👏🔥😂👍 · RLS 읽기 · 쓰기는 toggle_post_reaction_as RPC 전용)';
+create index if not exists post_reactions_post_id_idx on public.post_reactions (post_id);
+alter table public.post_reactions enable row level security;
+revoke all on public.post_reactions from anon, authenticated;
+grant select on public.post_reactions to anon, authenticated;
+drop policy if exists "post_reactions_select_anon" on public.post_reactions;
+create policy "post_reactions_select_anon"
+  on public.post_reactions for select
+  to anon, authenticated
+  using (public.post_is_live(post_id) and public.bt_post_id_readable(post_id));
+
+alter table public.comments add column if not exists images jsonb not null default '[]'::jsonb;
+alter table public.comments add column if not exists is_private boolean not null default false;
+alter table public.comments add column if not exists updated_at timestamptz;
+comment on column public.comments.images is 'v2.22.0 댓글 사진 (최대 3장 · posts.images 와 같은 {name,dataUrl,width,height,thumb} 배열)';
+comment on column public.comments.is_private is 'v2.22.0 비밀 댓글 여부 (작성자 본인 · 원글 작성자 · 관리자만 내용·사진 열람)';
+comment on column public.comments.updated_at is 'v2.22.0 댓글 마지막 수정 시각 (NULL = 수정한 적 없음)';
+
+create or replace function public.toggle_post_reaction_as(
+  p_token text,
+  p_post_id bigint,
+  p_emoji text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_post public.posts%rowtype;
+  v_emoji text := btrim(coalesce(p_emoji, ''));
+  v_active boolean := false;
+  v_counts jsonb := '{}'::jsonb;
+  v_rec record;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if v_emoji not in ('👏', '🔥', '😂', '👍') then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_emoji');
+  end if;
+  if p_post_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  select * into v_post from public.posts where id = p_post_id and deleted_at is null;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  -- 🔒 비밀글·읽기 등급: 글을 읽을 수 없는 계정은 리액션도 남길 수 없음 (존재 여부도 숨김)
+  if (v_post.is_private is true and v_acc.role <> 'admin' and v_post.author_id is distinct from v_acc.user_id)
+     or public.bt_role_rank(v_acc.role) < public.bt_role_rank(coalesce(v_post.read_role, public.bt_board_read_role(v_post.category))) then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  if exists (
+    select 1 from public.post_reactions
+    where post_id = p_post_id and account_id = v_acc.user_id and emoji = v_emoji
+  ) then
+    delete from public.post_reactions
+    where post_id = p_post_id and account_id = v_acc.user_id and emoji = v_emoji;
+  else
+    insert into public.post_reactions (post_id, account_id, emoji)
+    values (p_post_id, v_acc.user_id, v_emoji)
+    on conflict (post_id, account_id, emoji) do nothing;
+  end if;
+
+  v_active := exists (
+    select 1 from public.post_reactions
+    where post_id = p_post_id and account_id = v_acc.user_id and emoji = v_emoji
+  );
+  for v_rec in
+    select emoji, count(*)::int as cnt
+    from public.post_reactions
+    where post_id = p_post_id
+    group by emoji
+  loop
+    v_counts := v_counts || jsonb_build_object(v_rec.emoji, v_rec.cnt);
+  end loop;
+  return jsonb_build_object(
+    'ok', true,
+    'post_id', p_post_id,
+    'emoji', v_emoji,
+    'active', v_active,
+    'count', coalesce((v_counts ->> v_emoji)::int, 0),
+    'counts', v_counts
+  );
+end;
+$$;
+
+revoke all on function public.toggle_post_reaction_as(text, bigint, text) from public;
+grant execute on function public.toggle_post_reaction_as(text, bigint, text) to anon, authenticated;
+
+create or replace function public.update_comment_as(
+  p_token text,
+  p_comment_id bigint,
+  p_body text,
+  p_images jsonb default null,
+  p_is_private boolean default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_comment public.comments%rowtype;
+  v_post public.posts%rowtype;
+  v_body text := btrim(coalesce(p_body, ''));
+  v_images jsonb;
+  v_is_private boolean;
+  v_row public.comments%rowtype;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if p_comment_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  select * into v_comment from public.comments where id = p_comment_id;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  select * into v_post from public.posts where id = v_comment.post_id and deleted_at is null;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  -- 작성자 본인 또는 관리자(admin)만 수정 가능
+  if not (v_acc.role = 'admin' or v_comment.author_id = v_acc.user_id) then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+  if v_comment.deleted_at is not null then
+    return jsonb_build_object('ok', false, 'reason', 'deleted');
+  end if;
+  if char_length(v_body) < 1 or char_length(v_body) > 500 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_body');
+  end if;
+
+  v_images := coalesce(v_comment.images, '[]'::jsonb);
+  if p_images is not null then
+    begin
+      v_images := public.bt_clean_images(p_images, 3);
+    exception when others then
+      return jsonb_build_object('ok', false, 'reason', sqlerrm);
+    end;
+  end if;
+  v_is_private := coalesce(p_is_private, v_comment.is_private, false);
+
+  update public.comments
+     set body = v_body,
+         images = v_images,
+         is_private = v_is_private,
+         updated_at = now()
+   where id = p_comment_id
+  returning * into v_row;
+
+  return jsonb_build_object(
+    'ok', true,
+    'comment', jsonb_build_object(
+      'id', v_row.id,
+      'post_id', v_row.post_id,
+      'body', v_row.body,
+      'nickname', v_row.nickname,
+      'author_id', v_row.author_id,
+      'created_at', v_row.created_at,
+      'updated_at', v_row.updated_at,
+      'parent_id', v_row.parent_id,
+      'deleted_at', v_row.deleted_at,
+      'is_private', v_row.is_private,
+      'images', coalesce(v_row.images, '[]'::jsonb)
+    )
+  );
+end;
+$$;
+
+revoke all on function public.update_comment_as(text, bigint, text, jsonb, boolean) from public;
+grant execute on function public.update_comment_as(text, bigint, text, jsonb, boolean) to anon, authenticated;
+
+create or replace function public.list_comments_as(p_token text, p_post_id bigint)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_post public.posts%rowtype;
+  v_comments jsonb := '[]'::jsonb;
+  v_rec record;
+  v_can boolean;
+  v_is_priv boolean;
+begin
+  if p_post_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  select * into v_post from public.posts where id = p_post_id and deleted_at is null;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  -- 🔒 비밀글: 작성자 본인·관리자만
+  if v_post.is_private is true
+     and coalesce(v_acc.role, '') <> 'admin'
+     and v_post.author_id is distinct from v_acc.user_id then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  if public.bt_role_rank(coalesce(v_acc.role, 'guest')) <
+     public.bt_role_rank(coalesce(v_post.read_role, public.bt_board_read_role(v_post.category))) then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  for v_rec in
+    select c.id, c.post_id, c.body, c.nickname, c.author_id, c.created_at, c.updated_at,
+           c.parent_id, c.deleted_at, c.is_private, c.images,
+           (select count(*)::int from public.comment_likes l where l.comment_id = c.id) as like_count,
+           exists (
+             select 1 from public.comment_likes l
+             where l.comment_id = c.id and l.account_id = coalesce(v_acc.user_id, '')
+           ) as liked
+    from public.comments c
+    where c.post_id = p_post_id
+    order by c.created_at asc, c.id asc
+  loop
+    v_is_priv := coalesce(v_rec.is_private, false);
+    v_can := (not v_is_priv)
+      or coalesce(v_acc.role, '') = 'admin'
+      or v_rec.author_id = v_acc.user_id
+      or v_post.author_id = v_acc.user_id;
+    -- 삭제 표시 댓글은 기존처럼 '삭제된 댓글이에요' 자리만 보여 줍니다 (비밀 여부와 무관)
+    if v_rec.deleted_at is not null then
+      v_can := true;
+    end if;
+
+    if v_can then
+      v_comments := v_comments || jsonb_build_array(jsonb_build_object(
+        'id', v_rec.id,
+        'post_id', v_rec.post_id,
+        'body', v_rec.body,
+        'nickname', v_rec.nickname,
+        'author_id', v_rec.author_id,
+        'created_at', v_rec.created_at,
+        'updated_at', v_rec.updated_at,
+        'parent_id', v_rec.parent_id,
+        'deleted_at', v_rec.deleted_at,
+        'is_private', v_is_priv,
+        'masked', false,
+        'images', coalesce(v_rec.images, '[]'::jsonb),
+        'like_count', v_rec.like_count,
+        'liked', coalesce(v_rec.liked, false)
+      ));
+    else
+      v_comments := v_comments || jsonb_build_array(jsonb_build_object(
+        'id', v_rec.id,
+        'post_id', v_rec.post_id,
+        'body', '',
+        'nickname', '',
+        'author_id', '',
+        'created_at', v_rec.created_at,
+        'updated_at', null,
+        'parent_id', v_rec.parent_id,
+        'deleted_at', null,
+        'is_private', true,
+        'masked', true,
+        'images', '[]'::jsonb,
+        'like_count', 0,
+        'liked', false
+      ));
+    end if;
+  end loop;
+
+  return jsonb_build_object('ok', true, 'post_id', p_post_id, 'comments', v_comments, 'count', jsonb_array_length(v_comments));
+end;
+$$;
+
+revoke all on function public.list_comments_as(text, bigint) from public;
+grant execute on function public.list_comments_as(text, bigint) to anon, authenticated;
+
 
 notify pgrst, 'reload schema';
