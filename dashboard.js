@@ -1658,7 +1658,7 @@
   }
 
   window.BOSS_DASHBOARD = {
-    version: '2.19.0',
+    version: '2.20.0',
     setupNotice: SETUP_NOTICE,
     loadingNotice: LOADING_NOTICE,
     expiredNotice: EXPIRED_NOTICE,
@@ -1682,7 +1682,7 @@
     setSalesCalendar,
     hasSalesCalendar: () => Boolean(CAL)
   };
-  window.__BOSS_TALK_DASH__ = { version: '2.19.0', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE), mainSummary: () => (document.getElementById('mainSalesSummary') || {}).textContent || '', calendar: () => ({ hasData: Boolean(CAL), days: CAL ? CAL.days.length : 0, today: CAL ? CAL.today : null, ym: CAL_STATE.ym, selected: CAL_STATE.selected }) };
+  window.__BOSS_TALK_DASH__ = { version: '2.20.0', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE), mainSummary: () => (document.getElementById('mainSalesSummary') || {}).textContent || '', calendar: () => ({ hasData: Boolean(CAL), days: CAL ? CAL.days.length : 0, today: CAL ? CAL.today : null, ym: CAL_STATE.ym, selected: CAL_STATE.selected }) };
 
   /* 시작 상태: 데이터 로드 전 — 로딩 안내 문구 */
   clearData();

@@ -49,7 +49,7 @@
 
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
   // v2.16.0 새 버전 자동 알림 배너 — 이 스크립트가 실행 중인 버전과 배포된 index.html 의 버전을 비교합니다
-  const APP_VERSION = '2.19.0';
+  const APP_VERSION = '2.20.0';
 
   /* ===================== 게시판(카테고리) =====================
      · 고정 시스템 탭: 전체 / 원가율 계산 / 매장 ON·OFF / 배민 / 쿠팡 / 자료실 (삭제 불가)
@@ -520,6 +520,7 @@
     reviewAuto: 'bossTalk.reviewAuto.v1',
     sidebarCollapsed: 'bossTalk.sbCollapsed.v1',
     sidebarGroupsCollapsed: 'bossTalk.sbGroupsCollapsed.v1',
+    sidebarSubCollapsed: 'bossTalk.sbSubCollapsed.v1',
     adminSecurity: 'bossTalk.adminSecurity.v1',
     mainSalesCollapsed: 'bossTalk.mainSalesCollapsed.v1',
     seenCommentsPrefix: 'bossTalk.seenComments.v1.',
@@ -702,11 +703,21 @@
   }
 
   // 글 열람 권한: 개별 글 read_role(없으면 게시판 read_role) 이상 + 게시판 접근 가능
+  // v2.20.0 🔒 비밀글 — 작성자 본인과 관리자(admin)만 볼 수 있습니다
+  function canViewPrivatePost(post, roleInput) {
+    if (!post || !post.is_private) return true;
+    const role = roleInput || currentRole();
+    if (role === 'admin') return true;
+    const me = state.session ? normalizeUserId(state.session.userId) : '';
+    return Boolean(me) && normalizeUserId(post.author_id) === me;
+  }
+
   function canViewPost(post, roleInput) {
     if (!post) return false;
     const role = roleInput || currentRole();
     if (role === 'admin') return true;
     if (role === 'guest') return false;
+    if (!canViewPrivatePost(post, role)) return false;
     if (roleRankOf(role) < roleRankOf(effectiveReadRole(post))) return false;
     return canAccessCategory(normalizeCategory(post.category || ''), role);
   }
@@ -1486,7 +1497,12 @@
       return seeded;
     },
     read() {
-      return JSON.parse(JSON.stringify(this._readRaw()));
+      const d = JSON.parse(JSON.stringify(this._readRaw()));
+      // v2.20.0: 예전 저장값에도 수정 이력·댓글 좋아요 배열을 준비
+      if (!Array.isArray(d.post_edits)) d.post_edits = [];
+      if (!Array.isArray(d.comment_likes)) d.comment_likes = [];
+      if (!Number.isFinite(Number(d.nextEditId))) d.nextEditId = d.post_edits.reduce((m, e) => Math.max(m, Number(e.id) || 0), 0) + 1;
+      return d;
     },
     write(data) {
       if (this.memory) { this.memory = data; return; }
@@ -1688,6 +1704,7 @@
           comment_role: validRole(p.comment_role, false),
           link_url: sanitizeLinkUrl(p.link_url) || null,
           link_label: sanitizeLinkUrl(p.link_url) ? (String(p.link_label || '').trim() || null) : null,
+          is_private: Boolean(p.is_private),
           likeCount: likeCounts.get(p.id) || 0,
           commentCount: commentCounts.get(p.id) || 0,
           viewCount: Number(p.view_count) || 0,
@@ -1716,16 +1733,21 @@
         comment_role: validRole(p.comment_role, false),
         link_url: sanitizeLinkUrl(p.link_url) || null,
         link_label: sanitizeLinkUrl(p.link_url) ? (String(p.link_label || '').trim() || null) : null,
+        is_private: Boolean(p.is_private),
         viewCount: Number(p.view_count) || 0,
         file: previewFileToClient(db.files.find((f) => f.post_id === id))
       };
       const likes = db.likes.filter((l) => l.post_id === id);
       mapped.likeCount = likes.length;
       mapped.liked = likes.some((l) => l.client_id === clientId);
+      // v2.20.0 🔒 비밀글: 작성자·관리자가 아니면 서버(RLS)처럼 '없는 글'로
+      if (mapped.is_private && !canViewPost(mapped, role)) return null;
       if (!canViewPost(mapped, role)) {
         mapped.commentCount = 0;
         return { post: mapped, comments: [] };
       }
+      const commentLikes = Array.isArray(db.comment_likes) ? db.comment_likes : [];
+      const myId = state.session ? normalizeUserId(state.session.userId) : '';
       const comments = db.comments
         .filter((c) => c.post_id === id)
         .sort((a, b) => (new Date(a.created_at) - new Date(b.created_at)) || (a.id - b.id))
@@ -1735,7 +1757,11 @@
           body: c.body,
           nickname: c.nickname,
           author_id: c.author_id || '',
-          created_at: c.created_at
+          created_at: c.created_at,
+          parent_id: c.parent_id || null,
+          deleted_at: c.deleted_at || null,
+          likeCount: commentLikes.filter((l) => l.comment_id === c.id).length,
+          liked: Boolean(myId) && commentLikes.some((l) => l.comment_id === c.id && normalizeUserId(l.account_id) === myId)
         }));
       mapped.commentCount = comments.length;
       return { post: mapped, comments };
@@ -1771,7 +1797,8 @@
           body: c.body,
           nickname: c.nickname,
           author_id: c.author_id || '',
-          created_at: c.created_at
+          created_at: c.created_at,
+          parent_id: c.parent_id || null
         }))
         .sort((a, b) => (new Date(b.created_at) - new Date(a.created_at)) || (b.id - a.id));
     },
@@ -1795,7 +1822,8 @@
           body: c.body,
           nickname: c.nickname,
           author_id: c.author_id || '',
-          created_at: c.created_at
+          created_at: c.created_at,
+          parent_id: c.parent_id || null
         }))
         .sort((a, b) => (new Date(b.created_at) - new Date(a.created_at)) || (b.id - a.id));
     },
@@ -1858,7 +1886,8 @@
         read_role: readRole,
         comment_role: commentRole,
         link_url: linkUrl,
-        link_label: linkLabel
+        link_label: linkLabel,
+        is_private: Boolean(input.is_private)
       };
       db.posts.push(post);
       let fileRecord = null;
@@ -1888,6 +1917,7 @@
         comment_role: post.comment_role,
         link_url: post.link_url,
         link_label: post.link_label,
+        is_private: Boolean(post.is_private),
         likeCount: 0,
         commentCount: 0,
         viewCount: 0,
@@ -1960,6 +1990,21 @@
         linkLabel = lb || null;
       }
 
+      // v2.20.0 🔒 비밀글 (undefined = 유지)
+      if (input.is_private !== undefined) post.is_private = Boolean(input.is_private);
+      // v2.20.0 🗂️ 수정 이력 — 제목·본문이 실제로 바뀔 때만 수정 전 내용을 남깁니다
+      if (finalTitle !== post.title || vBody !== post.body) {
+        if (!Array.isArray(db.post_edits)) db.post_edits = [];
+        db.post_edits.push({
+          id: db.nextEditId ? db.nextEditId++ : (db.post_edits.length + 1),
+          post_id: post.id,
+          title: post.title,
+          body: post.body,
+          edited_by: session.userId || '',
+          edited_by_nickname: session.nickname || session.userId || '',
+          created_at: new Date().toISOString()
+        });
+      }
       post.title = finalTitle;
       post.body = vBody;
       post.images = images;
@@ -1979,7 +2024,8 @@
         read_role: post.read_role || null,
         comment_role: post.comment_role || null,
         link_url: post.link_url || null,
-        link_label: post.link_label || null
+        link_label: post.link_label || null,
+        is_private: Boolean(post.is_private)
       };
     },
 
@@ -2090,13 +2136,27 @@
       if (roleRankOf(role) < roleRankOf(need)) throw apiError('comment_forbidden', { requiredRole: need });
       const body = String(input.body || '').trim();
       if (!body || body.length > 500) throw apiError('invalid_body');
+      // v2.20.0 💬 대댓글: 같은 글의 살아 있는 댓글에만 · 답글의 답글은 최상위 부모 댓글에 붙임
+      let parentId = null;
+      if (input.parent_id != null) {
+        const parent = db.comments.find((c) => c.id === Number(input.parent_id));
+        if (!parent || parent.post_id !== input.post_id || parent.deleted_at) throw apiError('invalid_parent');
+        let root = parent;
+        if (root.parent_id) {
+          root = db.comments.find((c) => c.id === root.parent_id);
+          if (!root || root.deleted_at) throw apiError('invalid_parent');
+        }
+        parentId = root.id;
+      }
       const comment = {
         id: db.nextCommentId++,
         post_id: input.post_id,
         body,
         nickname: session.nickname || session.userId,
         author_id: session.userId,
-        created_at: new Date().toISOString()
+        created_at: new Date().toISOString(),
+        parent_id: parentId,
+        deleted_at: null
       };
       db.comments.push(comment);
       previewDb.write(db);
@@ -2106,7 +2166,11 @@
         body: comment.body,
         nickname: comment.nickname,
         author_id: comment.author_id,
-        created_at: comment.created_at
+        created_at: comment.created_at,
+        parent_id: comment.parent_id,
+        deleted_at: null,
+        likeCount: 0,
+        liked: false
       };
     },
 
@@ -2116,9 +2180,81 @@
       if (!comment) return { ok: false, reason: 'not_found' };
       const allowed = session && (session.role === 'admin' || session.userId === comment.author_id);
       if (!allowed) return { ok: false, reason: 'forbidden' };
-      db.comments = db.comments.filter((c) => c.id !== id);
+      const kids = db.comments.filter((c) => c.parent_id === id).length;
+      if (kids > 0) {
+        // 답글이 남아 있으면 자리만 남기고 '삭제된 댓글이에요' 표시
+        comment.body = '삭제된 댓글이에요';
+        comment.deleted_at = comment.deleted_at || new Date().toISOString();
+        if (Array.isArray(db.comment_likes)) db.comment_likes = db.comment_likes.filter((l) => l.comment_id !== id);
+      } else {
+        db.comments = db.comments.filter((c) => c.id !== id);
+        if (Array.isArray(db.comment_likes)) db.comment_likes = db.comment_likes.filter((l) => l.comment_id !== id);
+        if (comment.parent_id) {
+          const parent = db.comments.find((c) => c.id === comment.parent_id);
+          if (parent && parent.deleted_at && !db.comments.some((c) => c.parent_id === parent.id)) {
+            db.comments = db.comments.filter((c) => c.id !== parent.id);
+          }
+        }
+      }
       previewDb.write(db);
       return { ok: true };
+    },
+
+    // v2.20.0 👍 댓글 좋아요 (미리보기 — 계정당 댓글 1개 · 다시 누르면 취소)
+    async toggleCommentLike(commentId) {
+      const session = state.session;
+      if (!session || !session.userId) return { ok: false, reason: 'invalid_token' };
+      const db = previewDb.read();
+      if (!Array.isArray(db.comment_likes)) db.comment_likes = [];
+      const comment = db.comments.find((c) => c.id === Number(commentId));
+      if (!comment || comment.deleted_at) return { ok: false, reason: 'not_found' };
+      const post = db.posts.find((p) => p.id === comment.post_id && !p.deleted_at);
+      if (!post) return { ok: false, reason: 'not_found' };
+      const mapped = { category: normalizeCategory(post.category), read_role: validRole(post.read_role, true), is_private: Boolean(post.is_private), author_id: post.author_id || '' };
+      if (!canViewPost(mapped, currentRole())) return { ok: false, reason: 'not_found' };
+      const idx = db.comment_likes.findIndex((l) => l.comment_id === comment.id && normalizeUserId(l.account_id) === normalizeUserId(session.userId));
+      if (idx >= 0) db.comment_likes.splice(idx, 1);
+      else db.comment_likes.push({ comment_id: comment.id, account_id: session.userId, created_at: new Date().toISOString() });
+      previewDb.write(db);
+      const likes = db.comment_likes.filter((l) => l.comment_id === comment.id);
+      return { ok: true, comment_id: comment.id, liked: likes.some((l) => normalizeUserId(l.account_id) === normalizeUserId(session.userId)), count: likes.length };
+    },
+
+    // v2.20.0 🗂️ 수정 이력 (미리보기 — 작성자·관리자만)
+    async listPostEdits(postId, session) {
+      if (!session || !session.userId) return { ok: false, reason: 'invalid_token' };
+      const db = previewDb.read();
+      const post = db.posts.find((p) => p.id === Number(postId) && !p.deleted_at);
+      if (!post) return { ok: false, reason: 'not_found' };
+      if (!(session.role === 'admin' || post.author_id === session.userId)) return { ok: false, reason: 'forbidden' };
+      const edits = (Array.isArray(db.post_edits) ? db.post_edits : [])
+        .filter((e) => e.post_id === post.id)
+        .sort((a, b) => (new Date(b.created_at) - new Date(a.created_at)) || (b.id - a.id))
+        .map((e) => ({ id: e.id, title: e.title, body: e.body, edited_by: e.edited_by || '', edited_by_nickname: e.edited_by_nickname || '', created_at: e.created_at }));
+      return { ok: true, post_id: post.id, edits, count: edits.length };
+    },
+
+    // v2.20.0 💬 내 댓글에 달린 답글 (알림용 · 미리보기)
+    async listRepliesToMe(userId) {
+      const me = normalizeUserId(userId || '');
+      if (!me) return [];
+      const db = previewDb.read();
+      const role = currentRole();
+      const allowed = new Set(db.posts.filter((p) => !p.deleted_at && canViewPost({
+        category: normalizeCategory(p.category),
+        read_role: validRole(p.read_role, true),
+        is_private: Boolean(p.is_private),
+        author_id: p.author_id || ''
+      }, role)).map((p) => p.id));
+      const byId = new Map(db.comments.map((c) => [c.id, c]));
+      return db.comments
+        .filter((c) => c.parent_id && allowed.has(c.post_id) && normalizeUserId(c.author_id) !== me)
+        .filter((c) => {
+          const parent = byId.get(c.parent_id);
+          return parent && normalizeUserId(parent.author_id) === me;
+        })
+        .map((c) => ({ id: c.id, post_id: c.post_id, body: c.body, nickname: c.nickname, author_id: c.author_id || '', created_at: c.created_at, parent_id: c.parent_id }))
+        .sort((a, b) => (new Date(b.created_at) - new Date(a.created_at)) || (b.id - a.id));
     },
 
     async toggleLike(postId, clientId) {
@@ -2955,7 +3091,7 @@
   const supabaseApi = {
     async listPosts(clientId) {
       const posts = await sbRequest(
-        '/rest/v1/posts?select=id,category,title,body,nickname,author_id,created_at,images,read_role,comment_role,link_url,link_label,view_count,comments(count),post_likes(count),files(id,file_name,mime_type,size_bytes,storage_path,created_at)&order=created_at.desc&limit=200'
+        '/rest/v1/posts?select=id,category,title,body,nickname,author_id,created_at,images,read_role,comment_role,link_url,link_label,view_count,is_private,comments(count),post_likes(count),files(id,file_name,mime_type,size_bytes,storage_path,created_at)&order=created_at.desc&limit=200'
       );
       const mine = await sbRequest(
         `/rest/v1/post_likes?select=post_id&client_id=eq.${encodeURIComponent(clientId)}&limit=1000`
@@ -2974,6 +3110,7 @@
         comment_role: validRole(p.comment_role, false),
         link_url: sanitizeLinkUrl(p.link_url) || null,
         link_label: sanitizeLinkUrl(p.link_url) ? (String(p.link_label || '').trim() || null) : null,
+        is_private: Boolean(p.is_private),
         likeCount: embeddedCount(p.post_likes),
         commentCount: embeddedCount(p.comments),
         viewCount: Number(p.view_count) || 0,
@@ -2984,17 +3121,29 @@
 
     async getPost(id, clientId) {
       const rows = await sbRequest(
-        `/rest/v1/posts?id=eq.${id}&select=id,category,title,body,nickname,author_id,created_at,images,read_role,comment_role,link_url,link_label,view_count,post_likes(count),files(id,file_name,mime_type,size_bytes,storage_path,created_at)&limit=1`
+        `/rest/v1/posts?id=eq.${id}&select=id,category,title,body,nickname,author_id,created_at,images,read_role,comment_role,link_url,link_label,view_count,is_private,post_likes(count),files(id,file_name,mime_type,size_bytes,storage_path,created_at)&limit=1`
       );
       if (!rows || !rows.length) return null;
       const p = rows[0];
       const comments = await sbRequest(
-        `/rest/v1/comments?post_id=eq.${id}&select=id,post_id,body,nickname,author_id,created_at&order=created_at.asc&limit=500`
+        `/rest/v1/comments?post_id=eq.${id}&select=id,post_id,body,nickname,author_id,created_at,parent_id,deleted_at,comment_likes(count)&order=created_at.asc&limit=500`
       );
       const likedRows = await sbRequest(
         `/rest/v1/post_likes?post_id=eq.${id}&client_id=eq.${encodeURIComponent(clientId)}&select=post_id&limit=1`
       );
       const list = comments || [];
+      // v2.20.0 👍 댓글 좋아요 — 내가 누른 댓글 id (로그인 계정 기준)
+      let likedCommentIds = new Set();
+      const myId = state.session && state.session.userId ? String(state.session.userId) : '';
+      if (myId && list.length) {
+        try {
+          const ids = list.slice(0, 200).map((c) => Number(c.id)).filter((n) => Number.isFinite(n));
+          const mine = await sbRequest(
+            `/rest/v1/comment_likes?account_id=eq.${encodeURIComponent(myId)}&comment_id=in.(${ids.join(',')})&select=comment_id&limit=500`
+          );
+          likedCommentIds = new Set((mine || []).map((r) => Number(r.comment_id)));
+        } catch (e) { /* 댓글 좋아요 조회 실패는 상세 열람을 막지 않음 */ }
+      }
       return {
         post: {
           id: p.id,
@@ -3009,6 +3158,7 @@
           comment_role: validRole(p.comment_role, false),
           link_url: sanitizeLinkUrl(p.link_url) || null,
           link_label: sanitizeLinkUrl(p.link_url) ? (String(p.link_label || '').trim() || null) : null,
+          is_private: Boolean(p.is_private),
           likeCount: embeddedCount(p.post_likes),
           commentCount: list.length,
           viewCount: Number(p.view_count) || 0,
@@ -3021,7 +3171,11 @@
           body: c.body,
           nickname: c.nickname,
           author_id: c.author_id || '',
-          created_at: c.created_at
+          created_at: c.created_at,
+          parent_id: c.parent_id || null,
+          deleted_at: c.deleted_at || null,
+          likeCount: embeddedCount(c.comment_likes),
+          liked: likedCommentIds.has(Number(c.id))
         }))
       };
     },
@@ -3046,7 +3200,7 @@
       if (!nick) return [];
       const pat = encodeURIComponent(`*@${nick}*`);
       const rows = await sbRequest(
-        `/rest/v1/comments?body=ilike.${pat}&select=id,post_id,body,nickname,author_id,created_at&order=created_at.desc&limit=100`
+        `/rest/v1/comments?body=ilike.${pat}&select=id,post_id,body,nickname,author_id,created_at,parent_id&order=created_at.desc&limit=100`
       );
       return (rows || []).map((c) => ({
         id: c.id,
@@ -3054,8 +3208,29 @@
         body: c.body,
         nickname: c.nickname,
         author_id: c.author_id || '',
-        created_at: c.created_at
+        created_at: c.created_at,
+        parent_id: c.parent_id || null
       }));
+    },
+
+    // v2.20.0 💬 내 댓글에 달린 답글 (알림용 · RLS 상 내가 볼 수 있는 글의 댓글만 내려옴)
+    async listRepliesToMe(userId) {
+      const me = String(userId || '').trim();
+      if (!me) return [];
+      const rows = await sbRequest(
+        `/rest/v1/comments?parent_id=not.is.null&select=id,post_id,body,nickname,author_id,created_at,parent_id,parent:comments!parent_id(author_id)&order=created_at.desc&limit=200`
+      );
+      return (rows || [])
+        .filter((c) => c.parent && String(c.parent.author_id || '') === me && String(c.author_id || '') !== me)
+        .map((c) => ({
+          id: c.id,
+          post_id: c.post_id,
+          body: c.body,
+          nickname: c.nickname,
+          author_id: c.author_id || '',
+          created_at: c.created_at,
+          parent_id: c.parent_id || null
+        }));
     },
 
     // v2.16.0 알림: 내 글들에 달린 댓글을 한 번에 모아옵니다 (RLS 상 내가 볼 수 있는 글의 댓글만 내려옴)
@@ -3064,7 +3239,7 @@
         .map((x) => Number(x)).filter((n) => Number.isFinite(n)).slice(0, 80);
       if (!ids.length) return [];
       const rows = await sbRequest(
-        `/rest/v1/comments?post_id=in.(${ids.join(',')})&select=id,post_id,body,nickname,author_id,created_at&order=created_at.desc&limit=300`
+        `/rest/v1/comments?post_id=in.(${ids.join(',')})&select=id,post_id,body,nickname,author_id,created_at,parent_id&order=created_at.desc&limit=300`
       );
       return (rows || []).map((c) => ({
         id: c.id,
@@ -3072,7 +3247,8 @@
         body: c.body,
         nickname: c.nickname,
         author_id: c.author_id || '',
-        created_at: c.created_at
+        created_at: c.created_at,
+        parent_id: c.parent_id || null
       }));
     },
 
@@ -3103,7 +3279,8 @@
             p_read_role: input.read_role ? String(input.read_role) : null,
             p_comment_role: input.comment_role ? String(input.comment_role) : null,
             p_link_url: input.link_url ? String(input.link_url) : null,
-            p_link_label: input.link_label ? String(input.link_label) : null
+            p_link_label: input.link_label ? String(input.link_label) : null,
+            p_is_private: Boolean(input.is_private)
           }
         });
       } catch (err) {
@@ -3146,6 +3323,7 @@
         comment_role: validRole(row.comment_role, false),
         link_url: sanitizeLinkUrl(row.link_url) || null,
         link_label: sanitizeLinkUrl(row.link_url) ? (String(row.link_label || '').trim() || null) : null,
+        is_private: Boolean(row.is_private),
         likeCount: 0,
         commentCount: 0,
         viewCount: 0,
@@ -3256,6 +3434,7 @@
       } else if (input.link_label !== undefined) {
         payload.p_link_label = input.link_label == null ? '' : String(input.link_label);
       }
+      if (input.is_private !== undefined) payload.p_is_private = Boolean(input.is_private);
       let data;
       try {
         data = await sbRequest('/rest/v1/rpc/update_post_as', {
@@ -3281,7 +3460,7 @@
         data = await sbRequest('/rest/v1/rpc/create_comment_as', {
           method: 'POST',
           prefer: 'return=representation',
-          body: { p_token: sess.token, p_post_id: input.post_id, p_body: input.body }
+          body: { p_token: sess.token, p_post_id: input.post_id, p_body: input.body, p_parent_id: input.parent_id == null ? null : Number(input.parent_id) }
         });
       } catch (err) {
         if (isSchemaMissingError(err)) throw apiError('db_setup');
@@ -3291,7 +3470,41 @@
       if (!obj || obj.ok !== true || !obj.comment) {
         throw apiError((obj && obj.reason) || 'unknown', { requiredRole: obj && obj.required_role });
       }
-      return obj.comment;
+      return Object.assign({ parent_id: null, deleted_at: null, likeCount: 0, liked: false }, obj.comment);
+    },
+
+    // v2.20.0 👍 댓글 좋아요 토글 (계정당 1개 · 다시 누르면 취소)
+    async toggleCommentLike(commentId) {
+      const sess = state.session;
+      if (!sess || !sess.token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/toggle_comment_like_as', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: { p_token: sess.token, p_comment_id: Number(commentId) }
+        });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        if (isSchemaMissingError(err)) return { ok: false, reason: 'db_setup' };
+        throw err;
+      }
+    },
+
+    // v2.20.0 🗂️ 수정 이력 조회 (작성자·관리자만)
+    async listPostEdits(postId, session) {
+      const token = session && session.token;
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/list_post_edits_as', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: { p_token: token, p_post_id: Number(postId) }
+        });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        if (isSchemaMissingError(err)) return { ok: false, reason: 'db_setup' };
+        throw err;
+      }
     },
 
     async deleteComment(id, session) {
@@ -3856,6 +4069,7 @@
     renamingKey: null,
     renamingBusy: false,
     boardSettingsKey: null,
+    boardSubCollapsed: new Set(),
     boardAddType: 'general',
     sessionRemember: true,
     sessionAutoExpired: false,
@@ -3864,6 +4078,9 @@
     lastViewedPostId: null,
     returnFocusPostId: null,
     detail: null,
+    replyTarget: null,
+    commentLiking: new Set(),
+    editHistoryOpen: false,
     composeCategory: '자유',
     resourceCategory: '자유',
     composeImages: [],
@@ -6858,6 +7075,7 @@
     };
     const typeSel = buildTypeSelect('boardSettingsType', board.board_type, `${label} 게시판 유형`);
     const maxField = buildMaxImagesField('boardSettingsMaxImages', board.max_images);
+    const maxFieldLab = field('최대 이미지 개수 (1~20장)', maxField);
     const readSel = buildRoleSelect('boardSettingsReadRole', board.read_role, BT_READ_ROLES, `${label} 읽기 가능 등급`);
     const writeSel = buildRoleSelect('boardSettingsWriteRole', board.write_role, BT_WRITE_ROLES, `${label} 글쓰기 가능 등급`);
     const commentSel = buildRoleSelect('boardSettingsCommentRole', board.comment_role, BT_WRITE_ROLES, `${label} 댓글쓰기 가능 등급`);
@@ -6875,19 +7093,29 @@
     filesSmall.textContent = '자료실 유형이면 항상 켜져요';
     filesLab.append(filesBox, filesText, filesSmall);
 
+    maxFieldLab.id = 'boardSettingsMaxImagesField';
+    maxFieldLab.classList.add('board-field-max-images');
     grid.append(
       field('게시판 유형', typeSel),
-      field('최대 이미지 개수 (1~20장)', maxField),
+      maxFieldLab,
       field('읽기 가능 등급', readSel),
       field('글쓰기 가능 등급', writeSel),
       field('댓글쓰기 가능 등급', commentSel),
       filesLab
     );
+    // v2.20.0 최대 이미지 개수 칸은 '이미지 갤러리' 유형일 때만 보이고, 다른 유형을 고르면 숨깁니다 (저장값은 유지)
+    const syncSettingsMaxField = () => {
+      const show = normalizeBoardType(typeSel.value) === 'image';
+      maxFieldLab.hidden = !show;
+      maxFieldLab.style.display = show ? '' : 'none';
+    };
     typeSel.addEventListener('change', () => {
       if (typeSel.value === 'files') { filesBox.checked = true; filesBox.disabled = true; }
       else filesBox.disabled = false;
+      syncSettingsMaxField();
     });
     if (typeSel.value === 'files') filesBox.disabled = true;
+    syncSettingsMaxField();
 
     const foot = div('board-settings-foot');
     const err = document.createElement('p');
@@ -7002,6 +7230,13 @@
   }
 
   /* ----- 새 게시판 추가 폼: 유형 카드 · 이미지 개수 · 등급 ----- */
+  // v2.20.0 최대 이미지 개수 칸은 '이미지 갤러리'(image) 유형일 때만 보입니다 (숨겨도 저장값은 5 유지)
+  function syncBoardAddMaxImagesVisibility() {
+    const show = normalizeBoardType(state.boardAddType) === 'image';
+    const input = $('boardMaxImagesInput');
+    const lab = input ? input.closest('.board-field') : null;
+    if (lab) { lab.hidden = !show; lab.style.display = show ? '' : 'none'; }
+  }
   function renderBoardAddTypePicker() {
     const box = $('boardTypePicker');
     if (!box) return;
@@ -7029,10 +7264,12 @@
           if (t.value === 'files') { allow.checked = true; allow.disabled = true; }
           else allow.disabled = Boolean(state.boardFallback);
         }
+        syncBoardAddMaxImagesVisibility();
         $('boardAddError').textContent = '';
       });
       box.append(btn);
     });
+    syncBoardAddMaxImagesVisibility();
   }
   function collectBoardAddSettings() {
     const maxRaw = Number(($('boardMaxImagesInput') || {}).value);
@@ -7251,6 +7488,19 @@
     return topLevelBoards();
   }
 
+  // v2.20.0 게시판 관리 목록에서도 상위 게시판의 하위 메뉴 행을 접고 펼 수 있습니다
+  function boardHiddenBySubCollapse(board) {
+    let p = parentNameOf(board);
+    let guard = 0;
+    while (p && guard < 12) {
+      if (state.boardSubCollapsed && state.boardSubCollapsed.has(p)) return true;
+      const pb = boardByName(p);
+      p = pb ? parentNameOf(pb) : null;
+      guard += 1;
+    }
+    return false;
+  }
+
   function buildBoardRow(board, index, total) {
     if (state.renamingKey === board.name) return buildBoardRenameRow(board.name, labelOf(board.name));
     if (state.boardSettingsKey === board.name) return buildBoardSettingsRow(board);
@@ -7265,6 +7515,25 @@
     const kids = childrenOf(board.name);
     const info = div('board-row-info');
     const nameRow = div('board-row-name');
+    if (kids.length) {
+      const subCollapsed = state.boardSubCollapsed.has(board.name);
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'board-child-toggle';
+      toggle.dataset.boardSubToggle = board.name;
+      toggle.setAttribute('aria-expanded', String(!subCollapsed));
+      toggle.setAttribute('aria-label', `${label} 하위 메뉴 ${subCollapsed ? '펴기' : '접기'}`);
+      toggle.title = subCollapsed ? '하위 메뉴 펴기' : '하위 메뉴 접기';
+      toggle.textContent = subCollapsed ? '▸' : '▾';
+      toggle.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (state.boardSubCollapsed.has(board.name)) state.boardSubCollapsed.delete(board.name);
+        else state.boardSubCollapsed.add(board.name);
+        renderBoardList();
+      });
+      nameRow.append(toggle);
+    }
     if (parentName) nameRow.append(span('board-row-parent-tag', `↳ ${labelOf(parentName)}`));
     nameRow.append(span('board-row-title', label));
     if (state.tabLabels[board.name]) nameRow.append(span('board-row-default', `기본 ${board.name}`));
@@ -7382,11 +7651,13 @@
       li.textContent = '게시판이 없어요. 아래에서 새 게시판을 추가해 보세요.';
       list.append(li);
     } else {
-      orderedBoards().forEach((board) => {
-        const siblings = siblingBoards(board);
-        const idx = siblings.findIndex((b) => b.name === board.name);
-        list.append(buildBoardRow(board, idx, siblings.length));
-      });
+      orderedBoards()
+        .filter((b) => !boardHiddenBySubCollapse(b) || b.name === state.boardSettingsKey || b.name === state.renamingKey)
+        .forEach((board) => {
+          const siblings = siblingBoards(board);
+          const idx = siblings.findIndex((b) => b.name === board.name);
+          list.append(buildBoardRow(board, idx, siblings.length));
+        });
     }
 
     const hint = $('boardCountHint');
@@ -8375,6 +8646,8 @@
     const topLeft = div('card-top-left');
     topLeft.append(catBadge(post.category));
     if (noticeInfo.pinned) topLeft.append(span('pin-line', '📌 상단 고정'));
+    const privateBadge = buildPrivateBadge(post);
+    if (privateBadge) topLeft.append(privateBadge);
     const noticeToggle = buildNoticeToggle(post, 'card');
     if (noticeToggle) topLeft.append(noticeToggle);
     top.append(topLeft, timeEl(post.created_at));
@@ -8832,6 +9105,7 @@
       && (!editingPost || normalizeUserId(editingPost.author_id) === ADMIN_ID);
     if (recipePinRow) recipePinRow.hidden = !canRecipePin;
     if (recipePinBox) recipePinBox.checked = Boolean(canRecipePin && editNotice.pinned);
+    if ($('recipePrivateBox')) $('recipePrivateBox').checked = Boolean(editingPost && editingPost.is_private);
     $('recipeTitle').value = editingPost ? String(editNotice.title || '').slice(0, 80) : '';
     $('recipeBase').value = parsed ? parsed.recipe.base : '';
     if ($('recipeSalePrice')) $('recipeSalePrice').value = parsed && parsed.recipe.salePrice ? String(parsed.recipe.salePrice) : '';
@@ -8938,7 +9212,7 @@
 
     try {
       if (editingPost) {
-        const res = await api.updatePost(editingPost.id, { title: recipeFinalTitle, body }, state.session);
+        const res = await api.updatePost(editingPost.id, { title: recipeFinalTitle, body, is_private: Boolean($('recipePrivateBox') && $('recipePrivateBox').checked) }, state.session);
         if (!res || res.ok !== true) {
           const reason = res && res.reason;
           if (reason === 'forbidden') toast('작성자만 수정할 수 있어요.', 'error');
@@ -8956,10 +9230,12 @@
         if (state.detail && state.detail.post && state.detail.post.id === editingPost.id) {
           state.detail.post.title = savedTitle;
           state.detail.post.body = savedBody;
+          if (res.is_private !== undefined) state.detail.post.is_private = Boolean(res.is_private);
           document.title = `${savedTitle} · 김경영 요리연구소`;
           const info = state.posts.find((p) => p.id === editingPost.id);
           if (info) state.detail.post.likeCount = info.likeCount;
           renderDetail({ keepScroll: true, keepDraft: true });
+          if (typeof api.listPostEdits === 'function') loadPostEdits(editingPost.id);
         }
         closeRecipeCompose();
         renderFeed({ animate: false });
@@ -8974,7 +9250,8 @@
         body,
         nickname: state.session.nickname,
         author_id: state.session.userId,
-        file: pickedToApiFile(state.recipeFile)
+        file: pickedToApiFile(state.recipeFile),
+        is_private: Boolean($('recipePrivateBox') && $('recipePrivateBox').checked)
       });
 
       state.posts = [created, ...state.posts.filter((p) => p.id !== created.id)];
@@ -9510,6 +9787,14 @@
     return wrap;
   }
 
+  // v2.20.0 🔒 비밀글 배지 (작성자 본인·관리자만 보는 글)
+  function buildPrivateBadge(post, cls) {
+    if (!post || !post.is_private) return null;
+    const s = span('private-badge' + (cls ? ' ' + cls : ''), '🔒 비밀글');
+    s.title = '비밀글 — 작성자 본인과 관리자만 볼 수 있어요';
+    return s;
+  }
+
   function buildPermBadges(post, cls) {
     const badges = postPermBadges(post);
     if (!badges.length) return null;
@@ -9654,6 +9939,8 @@
     const topLeft = div('card-top-left');
     topLeft.append(catBadge(post.category));
     if (noticeInfo.pinned) topLeft.append(span('pin-line', '📌 상단 고정'));
+    const privateBadge = buildPrivateBadge(post);
+    if (privateBadge) topLeft.append(privateBadge);
     const permBadges = buildPermBadges(post, 'perm-badges--card');
     if (permBadges) topLeft.append(permBadges);
     const noticeToggle = buildNoticeToggle(post, 'card');
@@ -10474,7 +10761,7 @@
   const NAV_HANDLED_SET = new Set(FIXED_TABS.concat([COMBINED_TAB, REVIEW_AUTO_TAB]));
   const NAV_OPS_KEYS = ['매장 ON·OFF', REVIEW_AUTO_TAB];
   const NAV_MONEY_KEYS = [COMBINED_TAB, '배민', '쿠팡', '원가율 계산'];
-  const navUi = { sheetKey: null, collapsedGroups: null };
+  const navUi = { sheetKey: null, collapsedGroups: null, subCollapsed: null };
 
   /* ===================== v2.14.5 PC 사이드바 그룹 접기·펴기 =====================
      · 그룹 헤더 오른쪽의 화살표 버튼(36×36)을 누르면 필터 이동 없이 그 그룹만 접고 펴며,
@@ -10850,6 +11137,85 @@
     return btn;
   }
 
+  /* ===================== v2.20.0 PC 사이드바 하위 메뉴 접기·펴기 =====================
+     · 하위 메뉴가 있는 항목 오른쪽에 화살표 토글을 두고, 접힌 상태는 localStorage 에 기억합니다.
+     · 지금 선택된 게시판이 하위에 있으면 그 부모는 항상 펼쳐 둡니다. */
+  function readStoredSubCollapsed() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(LS.sidebarSubCollapsed) || '[]');
+      if (Array.isArray(raw)) return new Set(raw.map(String));
+    } catch (e) { /* 무시 */ }
+    return new Set();
+  }
+  function ensureSubCollapsed() {
+    if (!navUi.subCollapsed) navUi.subCollapsed = readStoredSubCollapsed();
+    return navUi.subCollapsed;
+  }
+  function sbSubCollapsed(key) {
+    return ensureSubCollapsed().has(String(key));
+  }
+  function persistSubCollapsed() {
+    try { localStorage.setItem(LS.sidebarSubCollapsed, JSON.stringify(Array.from(ensureSubCollapsed()))); } catch (e) { /* 무시 */ }
+  }
+  function applySbSubDom(key, collapsed) {
+    Array.from(document.querySelectorAll('#sbNav .sb-node'))
+      .filter((el) => el.dataset.sbNode === String(key))
+      .forEach((wrap) => {
+        wrap.classList.toggle('is-sub-collapsed', collapsed);
+        const chev = wrap.querySelector('.sb-sub-chevron');
+        if (chev) {
+          const label = chev.dataset.subLabel || '';
+          const verb = collapsed ? '펴기' : '접기';
+          chev.setAttribute('aria-expanded', String(!collapsed));
+          chev.setAttribute('aria-label', `${label} 하위 메뉴 ${verb}`);
+          chev.title = `${label} 하위 메뉴 ${verb}`;
+        }
+      });
+  }
+  function setSbSubCollapsed(key, collapsed) {
+    const set = ensureSubCollapsed();
+    if (collapsed) set.add(String(key)); else set.delete(String(key));
+    persistSubCollapsed();
+    applySbSubDom(key, collapsed);
+  }
+  function buildSidebarNodeTree(node, depth) {
+    const kids = node.children || [];
+    const wrap = div('sb-node' + (depth > 0 ? ' sb-node--child' : ''));
+    wrap.dataset.sbNode = node.key;
+    const row = div('sb-node-row');
+    row.append(buildSidebarNode(node, depth));
+    let collapsed = false;
+    if (kids.length) {
+      const activeChild = kids.some(nodeHasActive);
+      collapsed = !activeChild && sbSubCollapsed(node.key);
+      const chev = document.createElement('button');
+      chev.type = 'button';
+      chev.className = 'sb-sub-chevron';
+      chev.dataset.subChevron = node.key;
+      chev.dataset.subLabel = node.label;
+      chev.setAttribute('aria-expanded', String(!collapsed));
+      const verb = collapsed ? '펴기' : '접기';
+      chev.setAttribute('aria-label', `${node.label} 하위 메뉴 ${verb}`);
+      chev.title = `${node.label} 하위 메뉴 ${verb}`;
+      chev.innerHTML = SB_CHEVRON_SVG;
+      chev.addEventListener('click', (event) => {
+        event.stopPropagation();
+        const nowCollapsed = wrap.classList.contains('is-sub-collapsed');
+        setSbSubCollapsed(node.key, !nowCollapsed);
+      });
+      row.append(chev);
+    }
+    wrap.append(row);
+    if (kids.length) {
+      const box = div('sb-children');
+      box.dataset.sbChildren = node.key;
+      kids.forEach((c) => box.append(buildSidebarNodeTree(c, depth + 1)));
+      wrap.append(box);
+      if (collapsed) wrap.classList.add('is-sub-collapsed');
+    }
+    return wrap;
+  }
+
   function renderSidebarNav() {
     const nav = $('sbNav');
     if (!nav) return;
@@ -10862,8 +11228,7 @@
     const filterKey = (state.navGroup && GROUP_META[state.navGroup] && groups.some((g) => g.key === state.navGroup))
       ? state.navGroup : null;
     const walk = (parent, node, depth) => {
-      parent.append(buildSidebarNode(node, depth));
-      (node.children || []).forEach((c) => walk(parent, c, depth + 1));
+      parent.append(buildSidebarNodeTree(node, depth));
     };
     let allBtnAdded = false;
     const addAllBtnOnce = () => {
@@ -11215,6 +11580,8 @@
     const badgeCell = div('cell-badge');
     badgeCell.append(catBadge(post.category));
     if (info.pinned) badgeCell.append(span('note-line', '📌 상단 고정'));
+    const privateBadge = buildPrivateBadge(post);
+    if (privateBadge) badgeCell.append(privateBadge);
     const permBadges = buildPermBadges(post, 'perm-badges--row');
     if (permBadges) badgeCell.append(permBadges);
     const noticeToggle = buildNoticeToggle(post, 'row');
@@ -11843,7 +12210,8 @@
       try { canFileShare = Boolean(navigator.canShare({ files: [file] })); } catch (e) { canFileShare = false; }
       if (canFileShare) {
         try {
-          await navigator.share({ files: [file], title: `${title} · 사장님 톡`, text, url });
+          // v2.20.0 (이용섭님 요청) — 링크 말고 이미지만 보냅니다: 파일 외의 title/text/url 은 넘기지 않아요
+          await navigator.share({ files: [file] });
           return;
         } catch (err) {
           if (err && err.name === 'AbortError') return; // 사용자가 공유 시트를 닫은 경우
@@ -12065,10 +12433,13 @@
     state.notifBusy = true;
     try {
       // v2.17.0: 내 글의 새 댓글 + 내 닉네임(@멘션)이 들어간 댓글을 함께 모아 알림으로 표시
-      const [rows, mentions] = await Promise.all([
+      const [rows, mentions, replies] = await Promise.all([
         myIds.length ? api.listCommentsForPosts(myIds) : Promise.resolve([]),
         (myNick && typeof api.listMentionComments === 'function')
           ? api.listMentionComments(myNick).catch(() => [])
+          : Promise.resolve([]),
+        (typeof api.listRepliesToMe === 'function')
+          ? api.listRepliesToMe(state.session.userId).catch(() => [])
           : Promise.resolve([])
       ]);
       if (!state.session || normalizeUserId(state.session.userId) === '') return;
@@ -12082,6 +12453,12 @@
         if (!bodyMentionsNickname(c.body, myNick)) return;
         const prev = merged.get(Number(c.id));
         merged.set(Number(c.id), Object.assign({}, prev || c, { mention: true }));
+      });
+      // v2.20.0 💬 내 댓글에 달린 답글도 알림으로
+      (Array.isArray(replies) ? replies : []).forEach((c) => {
+        if (!isOtherUsersComment(c)) return;
+        const prev = merged.get(Number(c.id));
+        merged.set(Number(c.id), Object.assign({}, prev || c, { reply: true }));
       });
       state.notifComments = Array.from(merged.values())
         .sort((a, b) => (new Date(b.created_at) - new Date(a.created_at)) || (Number(b.id) - Number(a.id)));
@@ -12139,7 +12516,7 @@
       const seen = state.notifSeen.has(Number(c.id));
       const item = document.createElement('button');
       item.type = 'button';
-      item.className = 'notif-item' + (seen ? '' : ' is-unseen') + (c.mention ? ' notif-item--mention' : '');
+      item.className = 'notif-item' + (seen ? '' : ' is-unseen') + (c.mention ? ' notif-item--mention' : '') + (c.reply ? ' notif-item--reply' : '');
       item.dataset.notifComment = String(c.id);
       item.dataset.notifPost = String(c.post_id);
       if (c.mention) item.dataset.notifMention = '1';
@@ -12147,6 +12524,7 @@
       if (!seen) top.append(span('notif-dot'));
       top.append(span('notif-item-author', c.nickname || '회원'));
       if (c.mention) top.append(span('notif-mention-tag', '@멘션'));
+      if (c.reply) top.append(span('notif-reply-tag', '↳ 답글'));
       top.append(timeEl(c.created_at));
       const title = div('notif-item-title', `📄 ${noticeInfoOf(post).title || '글'}`);
       const body = div('notif-item-body', notifPreviewText(c.body));
@@ -12708,6 +13086,8 @@
     state.currentPostId = id;
     state.detail = null;
     state.recipeScale = 1;
+    state.replyTarget = null;
+    state.editHistoryOpen = false;
     document.body.classList.add('view-detail');
     $('feedView').hidden = true;
     $('detailView').hidden = false;
@@ -12744,6 +13124,8 @@
       document.title = `${data.post.title} · 김경영 요리연구소`;
       renderDetail();
       syncPostDom(data.post);
+      // v2.20.0 🗂️ 수정 이력 — 작성자·관리자에게만 조용히 불러와 버튼을 추가합니다
+      if (canDelete(data.post) && typeof api.listPostEdits === 'function') loadPostEdits(id);
       // v2.17.0: 조회수 1 증가 (같은 세션·같은 글은 1회만)
       recordPostView(id);
       // v2.16.0: 이 글을 열어 읽으면 그 글의 새 댓글은 확인한 것으로 처리 + 알림에서 온 댓글 위치로 스크롤
@@ -12812,18 +13194,24 @@
     return box;
   }
 
-  function buildCommentNode(comment) {
-    const item = div('comment');
+  function buildCommentNode(comment, opts) {
+    const o = opts || {};
+    const isReply = Boolean(comment.parent_id) || Boolean(o.isReply);
+    const deleted = Boolean(comment.deleted_at);
+    const item = div('comment' + (isReply ? ' comment--reply' : '') + (deleted ? ' comment--deleted' : ''));
     item.dataset.commentId = String(comment.id);
-    item.append(avatarEl(comment.nickname, 30));
+    if (comment.parent_id) item.dataset.commentParent = String(comment.parent_id);
+    item.append(avatarEl(deleted ? '삭제' : comment.nickname, isReply ? 26 : 30));
 
     const main = div('comment-main');
     const head = div('comment-head');
-    head.append(span('comment-author', comment.nickname));
-    if (comment.author_id === ADMIN_ID) head.append(span('author-badge', '관리자'));
+    if (!deleted) {
+      head.append(span('comment-author', comment.nickname));
+      if (comment.author_id === ADMIN_ID) head.append(span('author-badge', '관리자'));
+    }
     head.append(timeEl(comment.created_at));
 
-    if (canDelete(comment)) {
+    if (!deleted && canDelete(comment)) {
       const del = document.createElement('button');
       del.type = 'button';
       del.className = 'comment-delete';
@@ -12833,11 +13221,247 @@
       head.append(del);
     }
 
-    // v2.17.0: 댓글 본문의 @닉네임 강조 표시
-    const body = renderCommentBody(comment.body);
-    main.append(head, body);
+    main.append(head);
+    if (deleted) {
+      main.append(div('comment-body comment-body--deleted', '삭제된 댓글이에요'));
+    } else {
+      // v2.17.0: 댓글 본문의 @닉네임 강조 표시
+      const body = renderCommentBody(comment.body);
+      main.append(body);
+
+      // v2.20.0 👍 댓글 좋아요 · 💬 답글 버튼
+      const actions = div('comment-actions');
+      const likeBtn = document.createElement('button');
+      likeBtn.type = 'button';
+      likeBtn.className = 'comment-like' + (comment.liked ? ' liked' : '');
+      likeBtn.dataset.commentLike = String(comment.id);
+      likeBtn.setAttribute('aria-pressed', String(Boolean(comment.liked)));
+      likeBtn.setAttribute('aria-label', `${comment.nickname}님 댓글 좋아요`);
+      likeBtn.title = comment.liked ? '좋아요 취소' : '좋아요';
+      likeBtn.append(span('comment-like-ic', '👍'), span('comment-like-count', String(Number(comment.likeCount) || 0)));
+      likeBtn.addEventListener('click', () => toggleCommentLike(comment));
+      const replyBtn = document.createElement('button');
+      replyBtn.type = 'button';
+      replyBtn.className = 'comment-reply-btn';
+      replyBtn.dataset.commentReply = String(comment.id);
+      replyBtn.textContent = '답글';
+      replyBtn.setAttribute('aria-label', `${comment.nickname}님 댓글에 답글 달기`);
+      replyBtn.addEventListener('click', () => openReplyForm(comment));
+      actions.append(likeBtn, replyBtn);
+      main.append(actions);
+
+      // 답글 입력칸 (이 댓글에 답글을 다는 중일 때)
+      if (state.replyTarget && Number(state.replyTarget.commentId) === Number(comment.id)) {
+        main.append(buildReplyForm(comment));
+      }
+    }
     item.append(main);
     return item;
+  }
+
+  /* ----- v2.20.0 💬 대댓글(답글) 입력칸 ----- */
+  function buildReplyForm(comment) {
+    const form = document.createElement('form');
+    form.className = 'comment-reply-form';
+    form.noValidate = true;
+    const parentId = comment.parent_id || comment.id;
+    const lab = document.createElement('label');
+    lab.className = 'sr-only';
+    lab.htmlFor = 'replyBody';
+    lab.textContent = '답글 내용';
+    const ta = document.createElement('textarea');
+    ta.id = 'replyBody';
+    ta.className = 'input textarea comment-textarea comment-reply-textarea';
+    ta.rows = 2;
+    ta.maxLength = 500;
+    ta.placeholder = `${comment.nickname}님에게 답글을 남겨보세요.`;
+    const foot = div('comment-form-foot');
+    const writer = span('comment-writer', `${state.session ? state.session.nickname : ''} 님으로 작성돼요`);
+    const submit = document.createElement('button');
+    submit.type = 'submit';
+    submit.className = 'btn btn-primary btn-sm comment-reply-submit';
+    submit.textContent = '답글 등록';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'btn btn-quiet btn-sm comment-reply-cancel';
+    cancel.textContent = '취소';
+    foot.append(writer, submit, cancel);
+    const err = document.createElement('p');
+    err.className = 'field-error comment-error';
+    err.setAttribute('role', 'alert');
+    form.append(lab, ta, foot, err);
+    ta.addEventListener('input', () => { ta.classList.remove('invalid'); err.textContent = ''; });
+    ta.addEventListener('keydown', (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); form.requestSubmit(); }
+    });
+    cancel.addEventListener('click', () => {
+      state.replyTarget = null;
+      renderDetail({ keepScroll: true, keepDraft: true });
+    });
+    form.addEventListener('submit', (event) => handleReplySubmit(event, parentId));
+    return form;
+  }
+
+  function openReplyForm(comment) {
+    if (!ensureActiveSession()) return;
+    if (!state.session) { requireLogin(() => openReplyForm(comment)); return; }
+    if (!state.detail || !comment || comment.deleted_at) return;
+    state.replyTarget = { commentId: comment.id, parentId: comment.parent_id || comment.id };
+    renderDetail({ keepScroll: true, keepDraft: true });
+    setTimeout(() => {
+      const ta = document.getElementById('replyBody');
+      if (ta) { try { ta.focus({ preventScroll: false }); } catch (e) { ta.focus(); } }
+    }, 30);
+  }
+
+  /* ----- v2.20.0 👍 댓글 좋아요 토글 ----- */
+  async function toggleCommentLike(comment) {
+    if (!ensureActiveSession()) return;
+    if (!state.session) { requireLogin(() => toggleCommentLike(comment)); return; }
+    if (!comment || comment.deleted_at) return;
+    if (state.commentLiking.has(comment.id)) return;
+    if (typeof api.toggleCommentLike !== 'function') return;
+    state.commentLiking.add(comment.id);
+    try {
+      const res = await api.toggleCommentLike(comment.id);
+      if (!res || !res.ok) {
+        const reason = res && res.reason;
+        if (reason === 'invalid_token') toast('로그인이 만료됐어요. 다시 로그인해 주세요.', 'error');
+        else if (reason === 'db_setup') toast('댓글 좋아요 저장소가 아직 없어요. 잠시 후 다시 시도해 주세요.', 'error');
+        else toast('좋아요를 저장하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+        return;
+      }
+      comment.liked = Boolean(res.liked);
+      comment.likeCount = Number(res.count) || 0;
+      document.querySelectorAll(`.comment-like[data-comment-like="${comment.id}"]`).forEach((btn) => {
+        btn.classList.toggle('liked', comment.liked);
+        btn.setAttribute('aria-pressed', String(comment.liked));
+        btn.title = comment.liked ? '좋아요 취소' : '좋아요';
+        const cnt = btn.querySelector('.comment-like-count');
+        if (cnt) cnt.textContent = String(comment.likeCount);
+      });
+    } catch (err) {
+      console.error('[사장님 톡] 댓글 좋아요 실패', err);
+      toast('좋아요를 저장하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+    } finally {
+      state.commentLiking.delete(comment.id);
+    }
+  }
+
+  /* ----- v2.20.0 💬 답글 등록 ----- */
+  async function handleReplySubmit(event, parentId) {
+    event.preventDefault();
+    if (!ensureActiveSession()) return;
+    if (state.commenting || !state.detail || !state.session) return;
+    const post = state.detail.post;
+    const form = event.currentTarget;
+    const bodyEl = form.querySelector('#replyBody');
+    const errEl = form.querySelector('.comment-error');
+    const submitBtn = form.querySelector('.comment-reply-submit');
+    const body = bodyEl.value.trim();
+    errEl.textContent = '';
+    bodyEl.classList.remove('invalid');
+    if (!body) {
+      errEl.textContent = '답글 내용을 입력해 주세요.';
+      bodyEl.classList.add('invalid');
+      bodyEl.focus();
+      return;
+    }
+    state.commenting = true;
+    submitBtn.disabled = true;
+    submitBtn.textContent = '등록 중';
+    try {
+      const created = await api.createComment({
+        post_id: post.id,
+        body,
+        parent_id: parentId,
+        nickname: state.session.nickname,
+        author_id: state.session.userId
+      });
+      state.detail.comments.push(created);
+      post.commentCount = state.detail.comments.length;
+      state.replyTarget = null;
+      state.commenting = false;
+      syncPostInState(post);
+      renderDetail({ keepScroll: true });
+      syncPostDom(post);
+      toast('답글을 등록했어요');
+      notifyPushForComment(created && created.id);
+      refreshPosts({ silent: true });
+    } catch (err) {
+      console.error('[사장님 톡] 답글 등록 실패', err);
+      state.commenting = false;
+      submitBtn.disabled = false;
+      submitBtn.textContent = '답글 등록';
+      const reason = err && err.reason;
+      if (reason === 'comment_forbidden') errEl.textContent = `${commentForbiddenText(post) || '🔒 댓글을 쓸 수 있는 등급이 아니에요'}`;
+      else if (reason === 'invalid_body') errEl.textContent = '답글 내용을 입력해 주세요.';
+      else if (reason === 'invalid_parent') errEl.textContent = '삭제된 댓글에는 답글을 달 수 없어요. 새로고침 후 다시 시도해 주세요.';
+      else if (reason === 'invalid_token') errEl.textContent = '로그인이 만료됐어요. 다시 로그인해 주세요.';
+      else errEl.textContent = '답글을 등록하지 못했어요. 잠시 후 다시 시도해 주세요.';
+    }
+  }
+
+  /* ----- v2.20.0 🗂️ 수정 이력 (상세 · 작성자·관리자만) ----- */
+  function formatEditDate(value) {
+    const d = value ? new Date(value) : null;
+    if (!d || isNaN(d.getTime())) return '';
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}. ${pad(d.getMonth() + 1)}. ${pad(d.getDate())}. ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  function renderPostEditHistoryButton() {
+    const wrap = document.querySelector('#detailContent .post-full .post-actions');
+    if (!wrap) return;
+    const oldBtn = wrap.querySelector('.edit-history-btn');
+    if (oldBtn) oldBtn.remove();
+    const oldPanel = document.getElementById('postEditsPanel');
+    if (oldPanel) oldPanel.remove();
+    const d = state.detail;
+    if (!d || !Array.isArray(d.edits) || !d.edits.length) return;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-quiet btn-sm edit-history-btn';
+    btn.id = 'postEditsBtn';
+    btn.setAttribute('aria-expanded', String(Boolean(state.editHistoryOpen)));
+    btn.textContent = `🗂️ 수정 이력 ${d.edits.length}`;
+    const panel = div('post-edits-panel');
+    panel.id = 'postEditsPanel';
+    panel.hidden = !state.editHistoryOpen;
+    const h = document.createElement('strong');
+    h.className = 'post-edits-title';
+    h.textContent = `🗂️ 수정 이력 ${d.edits.length}건 — 수정 전 제목·본문`;
+    panel.append(h);
+    d.edits.forEach((e) => {
+      const item = div('post-edit-item');
+      const head = div('post-edit-head');
+      head.append(span('post-edit-time', formatEditDate(e.created_at)));
+      head.append(span('post-edit-by', `${e.edited_by_nickname || e.edited_by || '작성자'} 님이 수정`));
+      const t = div('post-edit-title', e.title || '(제목 없음)');
+      const flat = String(e.body || '').replace(/\s+/g, ' ').trim();
+      const b = div('post-edit-body', flat.length > 160 ? `${flat.slice(0, 160)}…` : flat);
+      item.append(head, t, b);
+      panel.append(item);
+    });
+    btn.addEventListener('click', () => {
+      state.editHistoryOpen = !state.editHistoryOpen;
+      panel.hidden = !state.editHistoryOpen;
+      btn.setAttribute('aria-expanded', String(state.editHistoryOpen));
+    });
+    wrap.append(btn);
+    const article = wrap.closest('.post-full') || wrap.parentElement;
+    article.insertBefore(panel, wrap.nextSibling);
+  }
+  async function loadPostEdits(postId) {
+    if (!state.session || typeof api.listPostEdits !== 'function') return;
+    try {
+      const res = await api.listPostEdits(postId, state.session);
+      if (!res || !res.ok) return;
+      if (!state.detail || Number(state.detail.post.id) !== Number(postId)) return;
+      state.detail.edits = Array.isArray(res.edits) ? res.edits : [];
+      renderPostEditHistoryButton();
+    } catch (err) {
+      console.warn('[사장님 톡] 수정 이력을 불러오지 못했어요', err);
+    }
   }
 
   /* ===================== v2.14.6 이전 글 · 다음 글 (제목 표시) =====================
@@ -13086,6 +13710,8 @@
     const top = div('card-top');
     const topLeft = div('card-top-left');
     topLeft.append(catBadge(post.category));
+    const detailPrivateBadge = buildPrivateBadge(post);
+    if (detailPrivateBadge) topLeft.append(detailPrivateBadge);
     const detailPermBadges = buildPermBadges(post, 'perm-badges--detail');
     if (detailPermBadges) topLeft.append(detailPermBadges);
     top.append(topLeft, timeEl(post.created_at));
@@ -13142,7 +13768,21 @@
     if (!comments.length) {
       list.append(div('comment-empty', '아직 댓글이 없어요. 첫 댓글을 남겨보세요.'));
     } else {
-      comments.forEach((c) => list.append(buildCommentNode(c)));
+      // v2.20.0 💬 대댓글(답글) — 최상위 댓글 아래에 한 단계 들여쓴 답글 목록
+      const byId = new Map(comments.map((c) => [Number(c.id), c]));
+      const kidsOf = new Map();
+      comments.forEach((c) => {
+        if (c.parent_id && byId.has(Number(c.parent_id))) {
+          const pid = Number(c.parent_id);
+          if (!kidsOf.has(pid)) kidsOf.set(pid, []);
+          kidsOf.get(pid).push(c);
+        }
+      });
+      const roots = comments.filter((c) => !c.parent_id || !byId.has(Number(c.parent_id)));
+      roots.forEach((c) => {
+        list.append(buildCommentNode(c));
+        (kidsOf.get(Number(c.id)) || []).forEach((r) => list.append(buildCommentNode(r, { isReply: true })));
+      });
     }
     section.append(list);
 
@@ -13169,6 +13809,7 @@
     $('deletePostBtn').hidden = !canDelete(post);
     $('editPostBtn').hidden = !canDelete(post);
     setCopyLinkVisible(true);
+    renderPostEditHistoryButton();
 
     if (opts.keepScroll) window.scrollTo(0, prevScroll);
     if (opts.focusComment) {
@@ -13206,10 +13847,11 @@
       const created = await api.createComment({
         post_id: post.id,
         body,
+        parent_id: null,
         nickname: state.session.nickname,
         author_id: state.session.userId
       });
-      state.detail.comments.push(created);
+      state.detail.comments.push(Object.assign({ parent_id: null, deleted_at: null, likeCount: 0, liked: false }, created));
       post.commentCount = state.detail.comments.length;
       syncPostInState(post);
       state.commenting = false;
@@ -13330,7 +13972,24 @@
           return;
         }
         if (state.detail) {
-          state.detail.comments = state.detail.comments.filter((c) => c.id !== comment.id);
+          const target = state.detail.comments.find((c) => c.id === comment.id);
+          const hasKids = state.detail.comments.some((c) => Number(c.parent_id) === Number(comment.id));
+          if (target && hasKids) {
+            // v2.20.0 답글이 남아 있으면 자리만 남기고 '삭제된 댓글이에요' 표시
+            target.body = '삭제된 댓글이에요';
+            target.deleted_at = target.deleted_at || new Date().toISOString();
+            target.likeCount = 0;
+            target.liked = false;
+          } else {
+            state.detail.comments = state.detail.comments.filter((c) => c.id !== comment.id);
+            // 남은 답글이 없어진 삭제 표시 부모 댓글은 함께 정리
+            if (target && target.parent_id) {
+              const parent = state.detail.comments.find((c) => c.id === target.parent_id);
+              if (parent && parent.deleted_at && !state.detail.comments.some((c) => Number(c.parent_id) === Number(parent.id))) {
+                state.detail.comments = state.detail.comments.filter((c) => c.id !== parent.id);
+              }
+            }
+          }
           state.detail.post.commentCount = state.detail.comments.length;
           syncPostInState(state.detail.post);
           renderDetail({ keepScroll: true, keepDraft: true });
@@ -14610,6 +15269,7 @@
       linkUrl, linkLabel,
       readRole: state.composeReadRole || '',
       commentRole: state.composeCommentRole || '',
+      isPrivate: Boolean($('postPrivateBox') && $('postPrivateBox').checked),
       recipe,
       savedAt: Date.now(),
       empty
@@ -14692,6 +15352,7 @@
     if ($('composeLinkLabel')) $('composeLinkLabel').value = String(d.linkLabel || '');
     state.composeReadRole = BT_READ_ROLES.includes(d.readRole) ? d.readRole : '';
     state.composeCommentRole = BT_WRITE_ROLES.includes(d.commentRole) ? d.commentRole : '';
+    if ($('postPrivateBox')) $('postPrivateBox').checked = Boolean(d.isPrivate);
     if (state.composeCategory === RECIPE_CATEGORY) {
       const r = d.recipe || {};
       if ($('composeRecipeBase')) $('composeRecipeBase').value = String(r.base || '');
@@ -14728,6 +15389,7 @@
     if ($('composeLinkLabel')) $('composeLinkLabel').value = '';
     state.composeReadRole = '';
     state.composeCommentRole = '';
+    if ($('postPrivateBox')) $('postPrivateBox').checked = false;
     if (state.composeCategory === RECIPE_CATEGORY) resetComposeExtras();
     syncComposeCategoryUI();
     updateCounters();
@@ -14768,6 +15430,7 @@
       state.composeCommentRole = validRole(editPost.comment_role, false) || '';
       $('composeLinkUrl').value = sanitizeLinkUrl(editPost.link_url) || '';
       $('composeLinkLabel').value = String(editPost.link_label || '').slice(0, LINK_LABEL_MAX);
+      if ($('postPrivateBox')) $('postPrivateBox').checked = Boolean(editPost.is_private);
     } else {
       $('postTitle').value = d && d.title ? String(d.title).slice(0, 80) : '';
       $('postBody').value = d && d.body ? String(d.body).slice(0, 5000) : '';
@@ -14776,6 +15439,7 @@
       state.composeCommentRole = '';
       $('composeLinkUrl').value = '';
       $('composeLinkLabel').value = '';
+      if ($('postPrivateBox')) $('postPrivateBox').checked = false;
       if (d && writeCategories().includes(d.category)) {
         state.composeCategory = d.category;
       } else if (state.category !== '전체' && state.category !== '자료실' && writeCategories().includes(state.category)) {
@@ -14935,6 +15599,7 @@
       { name: im.name, dataUrl: im.dataUrl, width: im.width || 0, height: im.height || 0 },
       typeof im.thumb === 'string' && im.thumb ? { thumb: im.thumb } : {}
     ));
+    const isPrivateChecked = Boolean($('postPrivateBox') && $('postPrivateBox').checked);
     const readRolePayload = BT_READ_ROLES.includes(state.composeReadRole) ? state.composeReadRole : null;
     const commentRolePayload = BT_WRITE_ROLES.includes(state.composeCommentRole) ? state.composeCommentRole : null;
     const allowFile = boardAllowFiles(category);
@@ -14949,7 +15614,8 @@
           read_role: readRolePayload,
           comment_role: commentRolePayload,
           link_url: linkUrl || '',
-          link_label: linkUrl ? (linkLabelRaw || '') : ''
+          link_label: linkUrl ? (linkLabelRaw || '') : '',
+          is_private: isPrivateChecked
         }, state.session);
         if (!res || !res.ok) {
           const reason = (res && res.reason) || 'unknown';
@@ -14972,7 +15638,8 @@
           read_role: validRole(res.read_role, true),
           comment_role: validRole(res.comment_role, false),
           link_url: sanitizeLinkUrl(res.link_url) || null,
-          link_label: sanitizeLinkUrl(res.link_url) ? (String(res.link_label || '').trim() || null) : null
+          link_label: sanitizeLinkUrl(res.link_url) ? (String(res.link_label || '').trim() || null) : null,
+          is_private: res.is_private === undefined ? isPrivateChecked : Boolean(res.is_private)
         };
         state.posts = state.posts.map((p) => (p.id === editing.id ? Object.assign({}, p, patch) : p));
         if (state.detail && state.detail.post && state.detail.post.id === editing.id) {
@@ -14986,7 +15653,11 @@
         btn.disabled = false;
         btn.textContent = '등록하기';
         closeCompose();
-        if (state.detail && state.detail.post && state.detail.post.id === editing.id && !$('detailView').hidden) renderDetail();
+        if (state.detail && state.detail.post && state.detail.post.id === editing.id && !$('detailView').hidden) {
+          renderDetail();
+          // v2.20.0 🗂️ 수정 이력 버튼 갱신
+          if (typeof api.listPostEdits === 'function') loadPostEdits(editing.id);
+        }
         renderFeed({ animate: false });
         toast('글을 수정했어요');
         refreshPosts({ silent: true });
@@ -15004,7 +15675,8 @@
         read_role: readRolePayload,
         comment_role: commentRolePayload,
         link_url: linkUrl || null,
-        link_label: linkUrl ? (linkLabelRaw || null) : null
+        link_label: linkUrl ? (linkLabelRaw || null) : null,
+        is_private: isPrivateChecked
       });
 
       // v2.17.0: 등록 완료 → 이 게시판 임시저장 삭제
@@ -15033,6 +15705,7 @@
       $('composeLinkUrl').value = '';
       $('composeLinkLabel').value = '';
       if (pinBox) pinBox.checked = false;
+      if ($('postPrivateBox')) $('postPrivateBox').checked = false;
       state.composeFile = null;
       state.composeImages = [];
       state.composeReadRole = '';
