@@ -660,6 +660,9 @@
   /* ===================== 6. 통합 대시보드 (배민 + 쿠팡, 매출·정산 탭) ===================== */
   const COMBINED_ROOT_ID = 'combinedDashCard';
   let COMBINED_LABEL = '매출·정산';
+  // v2.19.0 🗓️ 매출 달력 — 관리자 RPC get_sales_calendar_as 가 돌려준 최근 62일 sales_daily
+  let CAL = null; // { today:'YYYY-MM-DD', days:[{date, baeminAmount, baeminOrders, coupangAmount, coupangOrders, totalAmount, totalOrders}] }
+  const CAL_STATE = { ym: null, selected: null };
 
   function mdRange(q) {
     return `${md(q.from)}~${md(q.to)}`;
@@ -1000,6 +1003,243 @@
     return block;
   }
 
+  /* ===================== 7. v2.19.0 🗓️ 매출 달력 =====================
+     · 데이터: Supabase sales_daily (영업일 10:00 경계 하루 1행) — 관리자 RPC get_sales_calendar_as 최근 62일
+     · 월 이동(◀ ▶ · 오늘) · 칸에는 그날 합계(배민+쿠팡) 만원 단위 축약 + 배민/쿠팡 비중 막대
+     · 칸을 누르면 "배민 N건 ○○원 · 쿠팡 N건 ○○원" 요약 · 오늘 표시 · 기록 없는 날은 비움 */
+  const CAL_WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
+
+  function fmtCalShort(v) {
+    const n = Number(v || 0);
+    if (n <= 0) return '0';
+    if (n >= 100000000) return `${(Math.round(n / 10000000) / 10).toString().replace(/\.0$/, '')}억`;
+    if (n >= 1000000) return `${Math.round(n / 10000).toLocaleString('ko-KR')}만`;
+    return `${(Math.round(n / 1000) / 10).toString().replace(/\.0$/, '')}만`;
+  }
+
+  function calAddYm(ym, delta) {
+    const parts = String(ym || '').split('-').map(Number);
+    const idx = parts[0] * 12 + (parts[1] - 1) + delta;
+    const y = Math.floor(idx / 12);
+    const m = (idx % 12) + 1;
+    return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}`;
+  }
+
+  function calDayMap() {
+    const map = new Map();
+    if (CAL) CAL.days.forEach((d) => map.set(d.date, d));
+    return map;
+  }
+
+  function refreshSalesCalendarBlock() {
+    const cur = document.getElementById('salesCalendarBlock');
+    if (!cur || !CAL) return;
+    cur.replaceWith(buildSalesCalendar());
+  }
+
+  function setSalesCalendar(payload) {
+    if (!payload || payload.ok !== true || !Array.isArray(payload.days)) {
+      CAL = null;
+      CAL_STATE.ym = null;
+      CAL_STATE.selected = null;
+    } else {
+      const days = payload.days.map((d) => {
+        const date = String((d && d.date) || '');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+        const ba = Math.max(0, Number(d.baemin_amount) || 0);
+        const bo = Math.max(0, Number(d.baemin_orders) || 0);
+        const ca = Math.max(0, Number(d.coupang_amount) || 0);
+        const co = Math.max(0, Number(d.coupang_orders) || 0);
+        return { date, baeminAmount: ba, baeminOrders: bo, coupangAmount: ca, coupangOrders: co, totalAmount: ba + ca, totalOrders: bo + co };
+      }).filter(Boolean).sort((a, b) => a.date.localeCompare(b.date));
+      const today = /^\d{4}-\d{2}-\d{2}$/.test(String(payload.today || '')) ? String(payload.today) : kstTodayYmd();
+      CAL = { today, days };
+      const map = calDayMap();
+      if (!CAL_STATE.ym || CAL_STATE.ym > today.slice(0, 7)) CAL_STATE.ym = today.slice(0, 7);
+      const minYm = days.length ? days[0].date.slice(0, 7) : null;
+      if (minYm && CAL_STATE.ym < minYm) CAL_STATE.ym = minYm;
+      if (!CAL_STATE.selected || !map.has(CAL_STATE.selected)) {
+        if (map.has(today)) CAL_STATE.selected = today;
+        else {
+          const inMonth = days.filter((d) => d.date.startsWith(CAL_STATE.ym + '-'));
+          const pool = inMonth.length ? inMonth : days;
+          CAL_STATE.selected = pool.length ? pool[pool.length - 1].date : null;
+        }
+      }
+    }
+    if (DATA) renderCombined();
+    return CAL !== null;
+  }
+
+  function buildSalesCalendar() {
+    const map = calDayMap();
+    const today = CAL.today;
+    const maxYm = today.slice(0, 7);
+    const minYm = CAL.days.length ? CAL.days[0].date.slice(0, 7) : null;
+    let ym = CAL_STATE.ym || maxYm;
+    if (ym > maxYm) ym = maxYm;
+    if (minYm && ym < minYm) ym = minYm;
+    CAL_STATE.ym = ym;
+
+    const parts = ym.split('-').map(Number);
+    const yy = parts[0];
+    const mm = parts[1];
+
+    const block = el('section', 'dash-block dash-block--calendar');
+    block.id = 'salesCalendarBlock';
+    block.append(blockHead('매출 달력', '오픈~마감 영업일 기준 · 배민 + 쿠팡 합계 누적'));
+
+    // 월 이동 헤더
+    const nav = el('div', 'sales-cal-nav');
+    const prev = el('button', 'sales-cal-nav-btn');
+    prev.type = 'button';
+    prev.id = 'salesCalPrev';
+    prev.setAttribute('aria-label', '이전 달');
+    prev.textContent = '◀';
+    prev.disabled = Boolean(minYm && ym <= minYm);
+    prev.addEventListener('click', () => {
+      if (prev.disabled) return;
+      CAL_STATE.ym = calAddYm(ym, -1);
+      refreshSalesCalendarBlock();
+    });
+    const label = el('strong', 'sales-cal-month');
+    label.id = 'salesCalLabel';
+    label.textContent = `${yy}년 ${mm}월`;
+    const next = el('button', 'sales-cal-nav-btn');
+    next.type = 'button';
+    next.id = 'salesCalNext';
+    next.setAttribute('aria-label', '다음 달');
+    next.textContent = '▶';
+    next.disabled = ym >= maxYm;
+    next.addEventListener('click', () => {
+      if (next.disabled) return;
+      CAL_STATE.ym = calAddYm(ym, 1);
+      refreshSalesCalendarBlock();
+    });
+    const todayBtn = el('button', 'sales-cal-today-btn', '오늘');
+    todayBtn.type = 'button';
+    todayBtn.id = 'salesCalTodayBtn';
+    todayBtn.hidden = ym === maxYm;
+    todayBtn.addEventListener('click', () => {
+      CAL_STATE.ym = maxYm;
+      CAL_STATE.selected = today;
+      refreshSalesCalendarBlock();
+    });
+    nav.append(prev, label, next, todayBtn);
+    block.append(nav);
+
+    // 이 달 합계 (기록이 있는 날만)
+    const monthPrefix = `${ym}-`;
+    let mTotal = 0;
+    let mOrders = 0;
+    let mDays = 0;
+    CAL.days.forEach((d) => {
+      if (!d.date.startsWith(monthPrefix)) return;
+      mTotal += d.totalAmount;
+      mOrders += d.totalOrders;
+      mDays += 1;
+    });
+    const sum = el('div', 'sales-cal-sum');
+    sum.id = 'salesCalMonthSum';
+    if (mDays) {
+      sum.append(document.createTextNode('이 달 합계 '), el('strong', null, fmtWon(mTotal)), el('span', null, ` · ${fmtNum(mOrders)}건 · ${mDays}일`));
+    } else {
+      sum.append(document.createTextNode('이 달은 기록된 매출이 없어요'));
+    }
+    block.append(sum);
+
+    // 요일 헤더 + 날짜 칸
+    const grid = el('div', 'sales-cal-grid');
+    grid.setAttribute('role', 'grid');
+    grid.setAttribute('aria-label', `${yy}년 ${mm}월 매출 달력`);
+    CAL_WEEKDAYS.forEach((w, i) => {
+      const h = el('span', 'sales-cal-wd' + (i === 0 ? ' is-sun' : i === 6 ? ' is-sat' : ''), w);
+      h.setAttribute('role', 'columnheader');
+      grid.append(h);
+    });
+
+    const firstWd = new Date(Date.UTC(yy, mm - 1, 1)).getUTCDay();
+    const lastDay = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+    for (let i = 0; i < firstWd; i++) {
+      const blank = el('span', 'sales-cal-cell is-blank');
+      blank.setAttribute('aria-hidden', 'true');
+      grid.append(blank);
+    }
+    for (let day = 1; day <= lastDay; day++) {
+      const dateStr = `${ym}-${String(day).padStart(2, '0')}`;
+      const rec = map.get(dateStr);
+      const wd = new Date(Date.UTC(yy, mm - 1, day)).getUTCDay();
+      const cls = ['sales-cal-cell', rec ? 'has-data' : 'no-data'];
+      if (dateStr === today) cls.push('is-today');
+      if (dateStr === CAL_STATE.selected) cls.push('is-selected');
+      if (dateStr > today) cls.push('is-future');
+      const cell = el(rec ? 'button' : 'div', cls.join(' '));
+      if (rec) {
+        cell.type = 'button';
+        cell.dataset.date = dateStr;
+        cell.setAttribute('aria-pressed', dateStr === CAL_STATE.selected ? 'true' : 'false');
+        cell.setAttribute('aria-label', `${mm}월 ${day}일 ${CAL_WEEKDAYS[wd]}요일 ${fmtWon(rec.totalAmount)} ${fmtNum(rec.totalOrders)}건`);
+        cell.addEventListener('click', () => {
+          CAL_STATE.selected = dateStr;
+          refreshSalesCalendarBlock();
+        });
+      } else {
+        cell.setAttribute('aria-disabled', 'true');
+      }
+      cell.append(el('span', 'sales-cal-day', String(day)));
+      if (rec) {
+        cell.append(el('span', 'sales-cal-amt' + (rec.totalAmount <= 0 ? ' is-zero' : ''), fmtCalShort(rec.totalAmount)));
+        const bar = el('span', 'sales-cal-bar');
+        bar.setAttribute('aria-hidden', 'true');
+        if (rec.totalAmount > 0) {
+          const bw = Math.max(4, Math.round((rec.baeminAmount / rec.totalAmount) * 100));
+          const sb = el('i', 'is-baemin');
+          sb.style.width = `${bw}%`;
+          bar.append(sb);
+          if (rec.coupangAmount > 0) {
+            const sc = el('i', 'is-coupang');
+            sc.style.width = `${Math.max(0, 100 - bw)}%`;
+            bar.append(sc);
+          }
+        } else {
+          bar.classList.add('is-empty');
+        }
+        cell.append(bar);
+      }
+      grid.append(cell);
+    }
+    block.append(grid);
+
+    // 선택한 날짜 요약
+    const detail = el('div', 'sales-cal-detail');
+    detail.id = 'salesCalDetail';
+    const sel = CAL_STATE.selected;
+    if (!sel) {
+      detail.append(el('p', 'sales-cal-hint', '날짜를 누르면 그날 매출이 여기에 보여요.'));
+    } else {
+      const sp = ymdParts(sel) || { y: yy, m: mm, d: 0 };
+      const wd = new Date(Date.UTC(sp.y, sp.m - 1, sp.d)).getUTCDay();
+      const head = el('div', 'sales-cal-detail-head');
+      head.append(el('strong', null, `${sp.m}월 ${sp.d}일 (${CAL_WEEKDAYS[wd]})`));
+      detail.append(head);
+      const rec = map.get(sel);
+      if (rec) {
+        const line = el('p', 'sales-cal-detail-line');
+        line.id = 'salesCalDetailLine';
+        line.textContent = `배민 ${fmtNum(rec.baeminOrders)}건 ${fmtWon(rec.baeminAmount)} · 쿠팡 ${fmtNum(rec.coupangOrders)}건 ${fmtWon(rec.coupangAmount)}`;
+        detail.append(line);
+        const tot = el('p', 'sales-cal-detail-total');
+        tot.append(document.createTextNode('합계 '), el('strong', null, `${fmtNum(rec.totalOrders)}건 ${fmtWon(rec.totalAmount)}`));
+        detail.append(tot);
+      } else {
+        detail.append(el('p', 'sales-cal-hint', '이 날은 기록된 매출이 없어요.'));
+      }
+    }
+    block.append(detail);
+    block.append(el('p', 'dash-mini-note', '날짜 경계는 매일 오전 10시예요. 다음날 오전 10시 이전(심야·연장) 주문은 전날 영업일에 합산하고, 칸 금액은 배민+쿠팡 합계(참고용)예요.'));
+    return block;
+  }
+
   function renderCombined() {
     const root = document.getElementById(COMBINED_ROOT_ID);
     if (!root) return;
@@ -1031,6 +1271,7 @@
     if (schedBlock) root.append(schedBlock);
     root.append(buildCombinedChart(days, b.daily7, c.daily7));
     root.append(buildCombinedDays(b, c, days));
+    if (CAL) root.append(buildSalesCalendar());
 
     const foot = el('div', 'dash-foot');
     [
@@ -1278,6 +1519,9 @@
 
   function clearData() {
     DATA = null;
+    CAL = null;
+    CAL_STATE.ym = null;
+    CAL_STATE.selected = null;
     showNotice(LOADING_NOTICE);
   }
 
@@ -1414,7 +1658,7 @@
   }
 
   window.BOSS_DASHBOARD = {
-    version: '2.18.0',
+    version: '2.19.0',
     setupNotice: SETUP_NOTICE,
     loadingNotice: LOADING_NOTICE,
     expiredNotice: EXPIRED_NOTICE,
@@ -1433,9 +1677,12 @@
     payoutDdayText,
     payoutShortMd,
     kstTodayYmd,
-    ddayFromToday
+    ddayFromToday,
+    // v2.19.0 🗓️ 매출 달력
+    setSalesCalendar,
+    hasSalesCalendar: () => Boolean(CAL)
   };
-  window.__BOSS_TALK_DASH__ = { version: '2.18.0', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE), mainSummary: () => (document.getElementById('mainSalesSummary') || {}).textContent || '' };
+  window.__BOSS_TALK_DASH__ = { version: '2.19.0', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE), mainSummary: () => (document.getElementById('mainSalesSummary') || {}).textContent || '', calendar: () => ({ hasData: Boolean(CAL), days: CAL ? CAL.days.length : 0, today: CAL ? CAL.today : null, ym: CAL_STATE.ym, selected: CAL_STATE.selected }) };
 
   /* 시작 상태: 데이터 로드 전 — 로딩 안내 문구 */
   clearData();

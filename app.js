@@ -49,7 +49,7 @@
 
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
   // v2.16.0 새 버전 자동 알림 배너 — 이 스크립트가 실행 중인 버전과 배포된 index.html 의 버전을 비교합니다
-  const APP_VERSION = '2.18.0';
+  const APP_VERSION = '2.19.0';
 
   /* ===================== 게시판(카테고리) =====================
      · 고정 시스템 탭: 전체 / 원가율 계산 / 매장 ON·OFF / 배민 / 쿠팡 / 자료실 (삭제 불가)
@@ -3491,6 +3491,23 @@
       return (data && typeof data === 'object' && !Array.isArray(data)) ? data : null;
     },
 
+    // v2.19.0 🗓️ 매출 달력 — 관리자 토큰으로 최근 62일 sales_daily 조회 (SECURITY DEFINER RPC)
+    async getSalesCalendar(token) {
+      if (!token) return null;
+      try {
+        const data = await sbRequest('/rest/v1/rpc/get_sales_calendar_as', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: { p_token: token }
+        });
+        return (data && typeof data === 'object' && !Array.isArray(data)) ? data : null;
+      } catch (err) {
+        if (isSchemaMissingError(err)) return null;
+        console.warn('[사장님 톡] 매출 달력 데이터를 불러오지 못했어요', err);
+        return null;
+      }
+    },
+
     // 로그인 토큰의 현재 등급만 조회 (admin / vip / member) — RPC 미적용 시 ok:false
     async getMyRole(token) {
       if (!token) return { ok: false, role: null };
@@ -3823,6 +3840,7 @@
     dashboardData: null,
     dashboardStatus: 'idle',
     dashboardToken: null,
+    salesCalendar: null,
     roleAccounts: null,
     roleLoading: false,
     roleError: '',
@@ -10057,7 +10075,26 @@
     state.dashboardData = null;
     state.dashboardStatus = 'idle';
     state.dashboardToken = null;
+    state.salesCalendar = null;
     if (window.BOSS_DASHBOARD) window.BOSS_DASHBOARD.clearData();
+  }
+
+  // v2.19.0 🗓️ 매출 달력 — 스냅샷 다음에 관리자 토큰으로 최근 62일 sales_daily 를 받아 dashboard.js 에 넘깁니다.
+  //   · RPC 미적용·실패 시 null → 대시보드의 매출 달력 블록은 숨겨집니다.
+  async function loadSalesCalendar(token, seq) {
+    let cal = null;
+    try {
+      cal = await api.getSalesCalendar(token);
+    } catch (err) {
+      console.warn('[사장님 톡] 매출 달력 데이터를 불러오지 못했어요', err);
+      cal = null;
+    }
+    if (seq !== undefined && seq !== dashRequestSeq) return;
+    if (!token || state.dashboardToken !== token || !isAdminUser()) return;
+    state.salesCalendar = (cal && cal.ok === true && Array.isArray(cal.days)) ? cal : null;
+    if (window.BOSS_DASHBOARD && typeof window.BOSS_DASHBOARD.setSalesCalendar === 'function') {
+      window.BOSS_DASHBOARD.setSalesCalendar(state.salesCalendar);
+    }
   }
 
   async function loadDashboardData(force) {
@@ -10105,12 +10142,14 @@
         state.dashboardData = data;
         state.dashboardStatus = 'ready';
         if (window.BOSS_DASHBOARD) window.BOSS_DASHBOARD.setData(data);
+        await loadSalesCalendar(token, seq);
         return;
       }
 
       // null 반환: 토큰 만료·무효이거나, 토큰은 유효하지만 대시보드 스냅샷이 아직 없을 때
       // → 최고 관리자 포함 모든 계정에서 list_accounts_as_admin 으로 토큰 유효성을 확인
       state.dashboardData = null;
+      state.salesCalendar = null;
       let accounts = null;
       try {
         accounts = await api.listAccountsAsAdmin(token);
@@ -10141,6 +10180,7 @@
     } catch (err) {
       if (seq !== dashRequestSeq) return;
       state.dashboardData = null;
+      state.salesCalendar = null;
       if (isSchemaMissingError(err)) {
         state.dashboardStatus = 'setup';
         if (window.BOSS_DASHBOARD) window.BOSS_DASHBOARD.showNotice(window.BOSS_DASHBOARD.setupNotice);
@@ -11518,26 +11558,303 @@
     return body;
   }
 
-  /* ===================== v2.17.0 🔗 카카오톡·문자 공유 (Web Share API + 링크 복사 폴백) ===================== */
+  /* ===================== v2.19.0 🖼️ 이미지로 공유 (canvas 카드 PNG + Web Share files) =====================
+     · 🖼️ 이미지로 공유 버튼 → 이 글을 1080px 폭 카드 이미지로 직접 그려(canvas · 외부 라이브러리 없음)
+       navigator.share({ files:[File(png)], title, text }) 로 보내 카톡 등에 이미지가 함께 가게 합니다.
+     · navigator.canShare({files}) 미지원(데스크톱 등)이거나 이미지 생성 실패 → 기존처럼 링크 복사 + 토스트.
+     · 글 사진은 dataUrl(base64) 이라 canvas taint 가 없습니다. http(s) 이미지가 오면 fetch → blob →
+       createImageBitmap 으로 읽고, CORS 로 막히면 사진 없이 텍스트 카드로 그립니다. */
+  const SHARE_FONT_STACK = "'Noto Sans KR','Noto Sans CJK KR','Apple SD Gothic Neo','Malgun Gothic','Nanum Gothic',sans-serif";
+  function shareCardFont(weight, px) { return `${weight} ${px}px ${SHARE_FONT_STACK}`; }
+
+  function shareCardDisplayUrl(id) {
+    const host = String(location.hostname || '').toLowerCase();
+    if (host === 'xn--pr3b17m6vb.com' || host === '역북점.com') return `https://역북점.com/#post/${id}`;
+    return postShareUrl(id);
+  }
+
+  function shareRoundRectPath(ctx, x, y, w, h, r) {
+    const rr = Math.max(0, Math.min(r, w / 2, h / 2));
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.lineTo(x + w - rr, y);
+    ctx.arcTo(x + w, y, x + w, y + rr, rr);
+    ctx.lineTo(x + w, y + h - rr);
+    ctx.arcTo(x + w, y + h, x + w - rr, y + h, rr);
+    ctx.lineTo(x + rr, y + h);
+    ctx.arcTo(x, y + h, x, y + h - rr, rr);
+    ctx.lineTo(x, y + rr);
+    ctx.arcTo(x, y, x + rr, y, rr);
+    ctx.closePath();
+  }
+
+  // 캔버스 줄바꿈 — 공백 기준으로 접고, 한 단어가 너비를 넘으면 글자 단위로 자릅니다. maxLines 를 넘으면 마지막 줄에 …
+  function wrapShareText(ctx, text, maxWidth, maxLines) {
+    const src = String(text || '').replace(/\r\n?/g, '\n');
+    const lines = [];
+    src.split('\n').forEach((para) => {
+      const raw = para.replace(/[ \t]+/g, ' ').trim();
+      if (!raw) return;
+      let line = '';
+      raw.split(' ').forEach((word) => {
+        const candidate = line ? `${line} ${word}` : word;
+        if (ctx.measureText(candidate).width <= maxWidth) { line = candidate; return; }
+        if (line) { lines.push(line); line = ''; }
+        if (ctx.measureText(word).width <= maxWidth) { line = word; return; }
+        let chunk = '';
+        Array.from(word).forEach((ch) => {
+          if (chunk && ctx.measureText(chunk + ch).width > maxWidth) { lines.push(chunk); chunk = ''; }
+          chunk += ch;
+        });
+        line = chunk;
+      });
+      if (line) lines.push(line);
+    });
+    if (lines.length <= maxLines) return { lines, truncated: false };
+    const kept = lines.slice(0, maxLines);
+    let last = kept[maxLines - 1];
+    while (last && ctx.measureText(`${last}…`).width > maxWidth) last = last.slice(0, -1);
+    kept[maxLines - 1] = `${last.replace(/[\s.,!?~]+$/, '')}…`;
+    return { lines: kept, truncated: true };
+  }
+
+  function shareBodyText(post) {
+    let body = String((post && post.body) || '');
+    body = body.replace(/<!--RECIPE_V1:[\s\S]*?-->/g, ' ').replace(/<!--[\s\S]*?-->/g, ' ');
+    return body.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  function shareLoadImageEl(src) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('share_image_load_failed'));
+      img.src = src;
+    });
+  }
+
+  // 글 사진 → 캔버스에 그릴 소스. dataUrl 은 그대로, http(s) 는 fetch(blob) → createImageBitmap 로 CORS taint 회피.
+  async function shareLoadPhoto(im) {
+    if (!im) return null;
+    const src = String(im.dataUrl || im.thumb || '');
+    if (!src) return null;
+    try {
+      if (/^data:image\//i.test(src)) {
+        const img = await shareLoadImageEl(src);
+        return { source: img, width: img.naturalWidth || img.width || 0, height: img.naturalHeight || img.height || 0 };
+      }
+      if (!/^https?:\/\//i.test(src)) return null;
+      const res = await fetch(src, { mode: 'cors', credentials: 'omit' });
+      if (!res.ok) return null;
+      const blob = await res.blob();
+      if (!/^image\//i.test(blob.type || '')) return null;
+      if (typeof createImageBitmap === 'function') {
+        const bmp = await createImageBitmap(blob);
+        return { source: bmp, width: bmp.width || 0, height: bmp.height || 0 };
+      }
+      const url = URL.createObjectURL(blob);
+      const img = await shareLoadImageEl(url);
+      return { source: img, width: img.naturalWidth || 0, height: img.naturalHeight || 0 };
+    } catch (e) {
+      return null; // 사진 없이 텍스트 카드로
+    }
+  }
+
+  async function buildShareCardCanvas(post) {
+    if (!post) return null;
+    try { if (document.fonts && document.fonts.ready) await document.fonts.ready; } catch (e) { /* 무시 */ }
+
+    const images = postImagesOf(post);
+    const photo = images.length ? await shareLoadPhoto(images[0]) : null;
+
+    const W = 1080;
+    const PAD = 64;
+    const innerW = W - PAD * 2;
+    const title = String(noticeInfoOf(post).title || '사장님 톡 글').trim() || '사장님 톡 글';
+    const board = String(post.category || '').trim() || '사장님 톡';
+    const author = String(post.nickname || '').trim() || '회원';
+    const dateText = formatFullDate(post.created_at) || formatDateShort(post.created_at) || '';
+    const url = shareCardDisplayUrl(post.id);
+    const bodyText = shareBodyText(post);
+
+    const measure = document.createElement('canvas').getContext('2d');
+    if (!measure) return null;
+
+    measure.font = shareCardFont(800, 62);
+    const titleWrap = wrapShareText(measure, title, innerW, 3);
+    measure.font = shareCardFont(400, 38);
+    const bodyMaxLines = photo ? 6 : 10;
+    const bodyWrap = bodyText ? wrapShareText(measure, bodyText, innerW, bodyMaxLines) : { lines: [], truncated: false };
+
+    const TITLE_LH = 84;
+    const BODY_LH = 56;
+    const HEADER_H = 76;
+    const META_H = 50;
+    const PHOTO_H = 500;
+    const GAP = 32;
+    const FOOTER_H = 86;
+
+    let H = PAD + HEADER_H + 36 + titleWrap.lines.length * TITLE_LH + 20 + META_H;
+    if (photo) H += GAP + PHOTO_H;
+    if (bodyWrap.lines.length) H += GAP + bodyWrap.lines.length * BODY_LH;
+    H = Math.round(Math.max(920, H + GAP + FOOTER_H + PAD));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    // 배경 (사이트와 같은 다크 + 포인트 주황)
+    const bg = ctx.createLinearGradient(0, 0, W, H);
+    bg.addColorStop(0, '#12151c');
+    bg.addColorStop(0.55, '#0c0f15');
+    bg.addColorStop(1, '#19120b');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+    const glow = ctx.createRadialGradient(W - 40, -80, 30, W - 40, -80, 640);
+    glow.addColorStop(0, 'rgba(255,138,61,0.34)');
+    glow.addColorStop(1, 'rgba(255,138,61,0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, W, 660);
+    ctx.fillStyle = '#FF8A3D';
+    ctx.fillRect(0, 0, W, 10);
+
+    ctx.textBaseline = 'middle';
+    let y = PAD;
+
+    // 헤더: 사이트 이름 + 게시판 배지
+    ctx.textAlign = 'left';
+    ctx.font = shareCardFont(800, 31);
+    ctx.fillStyle = '#FF8A3D';
+    ctx.fillText('김경영 요리연구소 · 사장님 톡', PAD, y + HEADER_H / 2);
+
+    ctx.font = shareCardFont(800, 29);
+    const badgeW = Math.min(innerW * 0.42, Math.max(96, ctx.measureText(board).width + 44));
+    const badgeX = W - PAD - badgeW;
+    shareRoundRectPath(ctx, badgeX, y + (HEADER_H - 54) / 2, badgeW, 54, 27);
+    ctx.fillStyle = '#FF8A3D';
+    ctx.fill();
+    ctx.fillStyle = '#1b1206';
+    ctx.textAlign = 'center';
+    ctx.fillText(board, badgeX + badgeW / 2, y + HEADER_H / 2 + 1, badgeW - 20);
+    ctx.textAlign = 'left';
+
+    y += HEADER_H + 36;
+
+    // 제목
+    ctx.font = shareCardFont(800, 62);
+    ctx.fillStyle = '#f7f9fc';
+    titleWrap.lines.forEach((line, i) => {
+      ctx.fillText(line, PAD, y + i * TITLE_LH + TITLE_LH / 2);
+    });
+    y += titleWrap.lines.length * TITLE_LH + 20;
+
+    // 작성자 · 날짜
+    ctx.font = shareCardFont(500, 31);
+    ctx.fillStyle = '#aeb8c6';
+    ctx.fillText(`${author} · ${dateText}`, PAD, y + META_H / 2);
+    y += META_H;
+
+    // 대표 사진 (첫 장)
+    if (photo && photo.width > 0 && photo.height > 0) {
+      y += GAP;
+      ctx.save();
+      shareRoundRectPath(ctx, PAD, y, innerW, PHOTO_H, 28);
+      ctx.clip();
+      const scale = Math.max(innerW / photo.width, PHOTO_H / photo.height);
+      const dw = photo.width * scale;
+      const dh = photo.height * scale;
+      ctx.drawImage(photo.source, PAD + (innerW - dw) / 2, y + (PHOTO_H - dh) / 2, dw, dh);
+      ctx.restore();
+      y += PHOTO_H;
+    }
+
+    // 본문 앞부분
+    if (bodyWrap.lines.length) {
+      y += GAP;
+      ctx.font = shareCardFont(400, 38);
+      ctx.fillStyle = '#e7ebf1';
+      bodyWrap.lines.forEach((line, i) => {
+        ctx.fillText(line, PAD, y + i * BODY_LH + BODY_LH / 2);
+      });
+      y += bodyWrap.lines.length * BODY_LH;
+    }
+
+    // 하단 글 주소
+    const footY = H - PAD - FOOTER_H;
+    ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(PAD, footY);
+    ctx.lineTo(W - PAD, footY);
+    ctx.stroke();
+    ctx.font = shareCardFont(600, 34);
+    ctx.fillStyle = '#ffb37d';
+    ctx.fillText(url, PAD, footY + FOOTER_H / 2 + 2, innerW);
+
+    canvas.dataset.postId = String(post.id);
+    canvas.dataset.cardHeight = String(H);
+    return canvas;
+  }
+
+  function canvasToPngBlob(canvas) {
+    return new Promise((resolve, reject) => {
+      try {
+        if (typeof canvas.toBlob === 'function') {
+          canvas.toBlob((blob) => { if (blob) resolve(blob); else reject(new Error('to_blob_failed')); }, 'image/png');
+          return;
+        }
+      } catch (e) { /* 아래 dataURL 경로 */ }
+      try {
+        const bin = atob(String(canvas.toDataURL('image/png')).split(',')[1] || '');
+        const arr = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+        resolve(new Blob([arr], { type: 'image/png' }));
+      } catch (e) { reject(e); }
+    });
+  }
+
+  async function buildShareCardFile(post) {
+    const canvas = await buildShareCardCanvas(post);
+    if (!canvas) return null;
+    const blob = await canvasToPngBlob(canvas);
+    return new File([blob], `boss-talk-post-${post.id}.png`, { type: 'image/png' });
+  }
+
   async function shareCurrentPost() {
     const d = state.detail;
     if (!d || !d.post) return;
     const post = d.post;
     const title = noticeInfoOf(post).title || '사장님 톡 글';
     const url = postShareUrl(post.id);
-    const text = `${title} · 김경영 요리연구소 · 사장님 톡`;
-    if (typeof navigator.share === 'function') {
-      try {
-        await navigator.share({ title: `${title} · 사장님 톡`, text, url });
-        return;
-      } catch (err) {
-        if (err && err.name === 'AbortError') return; // 사용자가 공유 시트를 닫은 경우
-        // 그 외 실패는 링크 복사로 대체
+    const text = `${title} · 김경영 요리연구소 · 사장님 톡\n${url}`;
+
+    let file = null;
+    try {
+      file = await buildShareCardFile(post);
+    } catch (e) {
+      console.warn('[사장님 톡] 공유 이미지를 만들지 못했어요', e);
+      file = null;
+    }
+
+    if (file && typeof navigator.share === 'function' && typeof navigator.canShare === 'function') {
+      let canFileShare = false;
+      try { canFileShare = Boolean(navigator.canShare({ files: [file] })); } catch (e) { canFileShare = false; }
+      if (canFileShare) {
+        try {
+          await navigator.share({ files: [file], title: `${title} · 사장님 톡`, text, url });
+          return;
+        } catch (err) {
+          if (err && err.name === 'AbortError') return; // 사용자가 공유 시트를 닫은 경우
+          console.warn('[사장님 톡] 이미지 공유 실패 — 링크 복사로 대체', err);
+        }
       }
     }
+
     try {
       await copyTextToClipboard(url);
-      toast('공유 기능이 없는 브라우저라 링크를 복사했어요! 카톡·문자에 붙여 넣으세요');
+      toast('이 브라우저에서는 이미지 공유가 안 돼서 링크를 복사했어요! 카톡·문자에 붙여 넣으세요');
     } catch (e) {
       console.error('[사장님 톡] 공유 링크 복사 실패', e);
       toast('공유하지 못했어요. 주소를 길게 눌러 복사해 주세요.', 'error');
@@ -16553,6 +16870,18 @@
     saveComposeDraftNow,
     homePayout: () => (window.BOSS_DASHBOARD && state.dashboardData ? window.BOSS_DASHBOARD.nextPayoutInfo(state.dashboardData) : null),
     renderHomeStoreCard, shareCurrentPost,
+    // v2.19.0 테스트·디버그용 핸들 — 공유 카드 canvas 를 그려 PNG dataURL 로 돌려줍니다 (민감 정보 없음)
+    shareCard: async (postId) => {
+      const id = Number(postId);
+      let post = (state.detail && state.detail.post && state.detail.post.id === id) ? state.detail.post : null;
+      if (!post) post = state.posts.find((p) => p.id === id) || null;
+      if (!post) return null;
+      try {
+        const canvas = await buildShareCardCanvas(post);
+        if (!canvas) return null;
+        return { width: canvas.width, height: canvas.height, dataUrl: canvas.toDataURL('image/png') };
+      } catch (e) { return null; }
+    },
     openDetail: (id) => navigateToPost(id),
     notifications: () => ({
       unseen: notifUnseenList().length,

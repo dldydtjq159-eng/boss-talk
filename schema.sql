@@ -5,7 +5,7 @@
 --         이 파일 전체를 붙여넣고 [Run] 한 번 누르면 끝!
 --
 -- 구성
---   1) 테이블: posts / comments / post_likes / files / boards / site_tab_labels / accounts / account_sessions(멀티 기기 로그인 세션) / dashboard_snapshots / store_controls / signup_config / memos / review_auto_settings
+--   1) 테이블: posts / comments / post_likes / files / boards / site_tab_labels / accounts / account_sessions(멀티 기기 로그인 세션) / dashboard_snapshots / store_controls / signup_config / memos / review_auto_settings / push_subscriptions / push_config / sales_daily
 --   2) 인덱스
 --   3) 권한 (비밀번호 해시·토큰 컬럼은 익명에게 노출하지 않음)
 --   4) RLS 정책 (읽기·작성 허용, 삭제는 토큰 확인 RPC로만)
@@ -4255,6 +4255,73 @@ end;
 $$;
 
 -- ---------------------------------------------------------
+-- 11-b) v2.19.0 🗓️ 매출 달력 (sales_daily · get_sales_calendar_as)
+-- ---------------------------------------------------------
+-- 1) 일별 매출 테이블 (RLS 잠금)
+create table if not exists public.sales_daily (
+  date date primary key,
+  baemin_amount integer not null default 0 check (baemin_amount >= 0),
+  baemin_orders integer not null default 0 check (baemin_orders >= 0),
+  coupang_amount integer not null default 0 check (coupang_amount >= 0),
+  coupang_orders integer not null default 0 check (coupang_orders >= 0),
+  updated_at timestamptz not null default now()
+);
+comment on table public.sales_daily is 'v2.19.0 매출 달력 — 영업일(오전 10시 경계) 하루 1행 일별 배민·쿠팡 판매금액·건수 누적 (RLS 잠금 · get_sales_calendar_as 관리자 RPC 로만 조회)';
+revoke all on public.sales_daily from anon, authenticated;
+alter table public.sales_daily enable row level security;
+
+-- 2) 관리자 매출 달력 조회 RPC (최근 62일)
+create or replace function public.get_sales_calendar_as(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_role text;
+  v_today date := (now() at time zone 'Asia/Seoul')::date;
+  v_days jsonb;
+begin
+  select role into v_role
+  from public.resolve_account_by_token(p_token)
+  limit 1;
+
+  if v_role is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if v_role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  select coalesce(jsonb_agg(
+    jsonb_build_object(
+      'date', to_char(d.date, 'YYYY-MM-DD'),
+      'baemin_amount', d.baemin_amount,
+      'baemin_orders', d.baemin_orders,
+      'coupang_amount', d.coupang_amount,
+      'coupang_orders', d.coupang_orders,
+      'total_amount', d.baemin_amount + d.coupang_amount,
+      'total_orders', d.baemin_orders + d.coupang_orders,
+      'updated_at', d.updated_at
+    ) order by d.date
+  ), '[]'::jsonb)
+  into v_days
+  from public.sales_daily d
+  where d.date >= v_today - 62
+    and d.date <= v_today + 1;
+
+  return jsonb_build_object(
+    'ok', true,
+    'today', to_char(v_today, 'YYYY-MM-DD'),
+    'days', v_days
+  );
+end;
+$$;
+
+-- · 초기 일별 매출 시드(2026-12-23~31)는 실제 매출 숫자라 공개 저장소에 넣지 않으며,
+--   관리자 전용 로컬 SQL(boss-talk-v2190-sales-calendar-migration.sql · boss-talk-supabase-setup.sql)로만 적재합니다.
+
+-- ---------------------------------------------------------
 -- 12) 실행 권한
 -- ---------------------------------------------------------
 revoke all on function public.increment_post_view(bigint) from public;
@@ -4278,6 +4345,8 @@ grant execute on function public.delete_push_subscription_as(text, text) to anon
 grant execute on function public.get_my_push_status_as(text) to anon, authenticated;
 grant execute on function public.push_targets_for_comment(text, text, bigint) to anon, authenticated;
 grant execute on function public.push_prune_dead_subscription(text, text, text) to anon, authenticated;
+revoke all on function public.get_sales_calendar_as(text) from public;
+grant execute on function public.get_sales_calendar_as(text) to anon, authenticated;
 
 notify pgrst, 'reload schema';
 
