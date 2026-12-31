@@ -1766,7 +1766,8 @@ body.bt-mobile .post-card--slim .link-shortcut--card { grid-area: link; justify-
 body.bt-mobile #feedList.bt-cards { gap: 6px; }
 
 /* 레시피 슬림: 재료 칩·메모는 숨기고 재료 개수·기준만 한 줄 */
-body.bt-mobile .post-card--slim-recipe { grid-template-areas: "top top" "title foot" "meta meta"; row-gap: 2px; }
+body.bt-mobile .post-card--slim-recipe { grid-template-areas: "top top" "title foot"; row-gap: 2px; }
+body.bt-mobile .post-card--slim-recipe .recipe-card-meta { display: none; }
 body.bt-mobile .post-card--slim-recipe .recipe-card-meta { grid-area: meta; margin: 0; gap: 4px; }
 body.bt-mobile .post-card--slim-recipe .recipe-pill { height: 17px; padding: 0 6px; font-size: 9.5px; }
 body.bt-mobile .post-card--slim-recipe .recipe-card-chips,
