@@ -5995,3 +5995,194 @@ body.bt-mobile .post-card--slim .card-body.card-body--preview.is-expanded {
 .payout-badge.is-deposit-checked > .payout-badge-detail { opacity: 0.5; }
 .payout-badge-checks { flex: 1 0 100%; display: flex; flex-direction: column; gap: 4px; }
 .payout-badge-checks .deposit-check { margin-top: 0; }
+
+
+/* =========================================================
+   v2.24.0 — ⏱️ 알바 출퇴근 · 🛡️ 로그인 기기 · 🎟️ 가입코드 · 👤 회원 관리자 메모 · 📣 전체 공지
+   ========================================================= */
+
+/* ---------- ⏱️ 홈 오늘 출퇴근 카드 ---------- */
+.home-att-card {
+  margin: 14px 0 0;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-sm);
+}
+.home-att-card[hidden] { display: none; }
+.home-att-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.home-att-title-box { min-width: 0; }
+.home-att-title { margin: 0; font-size: 15px; font-weight: 800; letter-spacing: -0.02em; color: var(--ink); }
+.home-att-status { margin: 4px 0 0; font-size: 12.5px; font-weight: 700; color: var(--ink-2); overflow-wrap: anywhere; }
+.home-att-month {
+  display: inline-flex; align-items: center; min-height: 26px; padding: 0 10px;
+  border-radius: 999px; background: var(--amber-soft);
+  border: 1px solid color-mix(in srgb, var(--amber) 26%, transparent);
+  color: var(--amber-ink); font-size: 11.5px; font-weight: 800; white-space: nowrap;
+}
+.home-att-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.home-att-memo { flex: 1 1 160px; min-width: 0; height: 40px; font-size: 12.5px; }
+.home-att-btn { flex: 0 0 auto; min-width: 104px; height: 40px; padding: 0 16px; font-size: 13.5px; border-radius: 12px; font-weight: 800; }
+.home-att-btn.is-working { background: linear-gradient(135deg, #FBBF24, #F97316); color: #1A0B0D; }
+
+/* ---------- ⏱️ 프로필 출퇴근 섹션 ---------- */
+.acct-att { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.acct-att-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.acct-att-memo { flex: 1 1 130px; min-width: 0; height: 42px; font-size: 12.5px; }
+.acct-att-btn { flex: 0 0 auto; min-width: 104px; height: 42px; padding: 0 16px; font-size: 13.5px; border-radius: 12px; font-weight: 800; }
+.acct-att-btn.is-working { background: linear-gradient(135deg, #FBBF24, #F97316); color: #1A0B0D; }
+.acct-att-month { margin: 8px 0 0; font-size: 11.5px; font-weight: 800; color: var(--amber-ink); }
+
+/* ---------- 🛡️ 내 로그인 기기 목록 ---------- */
+.session-list { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.session-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 9px 10px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line);
+}
+.session-item.is-current { border-color: color-mix(in srgb, var(--ok) 34%, transparent); }
+.session-main { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 2px; }
+.session-device { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.session-ic { font-size: 13px; }
+.session-name { font-size: 12.5px; font-weight: 800; color: var(--ink); overflow-wrap: anywhere; }
+.session-now {
+  display: inline-flex; align-items: center; height: 19px; padding: 0 7px; border-radius: 999px;
+  background: var(--ok-soft); border: 1px solid color-mix(in srgb, var(--ok) 34%, transparent);
+  color: var(--ok); font-size: 10px; font-weight: 800; white-space: nowrap;
+}
+.session-meta { font-size: 10.5px; color: var(--muted); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.session-act { flex: 0 0 auto; }
+.session-act .btn { height: 32px; padding: 0 10px; font-size: 11.5px; white-space: nowrap; }
+.session-empty { padding: 12px 10px; font-size: 12px; color: var(--muted); text-align: center; border-radius: 12px; background: var(--surface-2); border: 1px dashed var(--line-strong); }
+.session-revoke-others { margin-top: 10px; height: 42px; font-size: 13px; font-weight: 800; border-radius: 12px; }
+
+/* ---------- 회원 관리 탭 (👥 회원 관리 · 🎟️ 가입코드 · 📣 전체 공지) ---------- */
+.role-tabs { display: flex; gap: 6px; margin-top: 12px; flex-wrap: wrap; }
+.role-tab {
+  flex: 1 1 auto; min-width: 0; height: 36px; padding: 0 10px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-2);
+  font-family: inherit; font-size: 12px; font-weight: 800; white-space: nowrap; cursor: pointer;
+}
+.role-tab.is-active { background: var(--chip-active-bg); color: var(--chip-active-ink); border-color: transparent; }
+.role-panel[hidden] { display: none; }
+.role-panel-desc { margin: 10px 0 0; font-size: 12px; line-height: 1.55; color: var(--muted); }
+.role-panel-desc strong { color: var(--ink-2); }
+
+/* ---------- 👤 회원 관리자 메모 · ⏱️ 출퇴근 요약 · 🛡️ 세션 ---------- */
+.role-row-alias {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 999px;
+  background: var(--amber-soft); border: 1px solid color-mix(in srgb, var(--amber) 26%, transparent);
+  color: var(--amber-ink); font-size: 10.5px; font-weight: 800; white-space: nowrap;
+}
+.role-row-admin-note { font-size: 11px; color: var(--ink-2); overflow-wrap: anywhere; }
+.role-admin-wrap { display: flex; flex-direction: column; gap: 6px; }
+.role-admin-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.role-admin-att { font-size: 11px; font-weight: 800; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.role-admin-att.is-working { color: var(--ok); }
+.role-admin-btns { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.role-admin-btn { height: 28px; padding: 0 8px; font-size: 11px; border-radius: 8px; white-space: nowrap; }
+.admin-note-form {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding: 8px; border-radius: 10px; background: var(--surface-3); border: 1px solid var(--line-strong);
+}
+.admin-note-input { height: 32px; font-size: 12px; flex: 1 1 130px; min-width: 0; }
+.admin-note-input.admin-note-alias { flex: 0 1 150px; }
+.admin-note-form .btn { height: 32px; padding: 0 10px; font-size: 11.5px; }
+.admin-att-panel, .admin-sessions-panel {
+  padding: 8px 10px; border-radius: 10px; background: var(--surface-3); border: 1px solid var(--line-strong);
+}
+.admin-att-panel-head, .admin-sessions-title { font-size: 11.5px; font-weight: 800; color: var(--ink); }
+.admin-att-list, .admin-session-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.admin-att-item { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.admin-att-item.is-working .admin-att-when { color: var(--ok); font-weight: 800; }
+.admin-att-when { font-weight: 700; }
+.admin-att-mins { color: var(--amber-ink); font-weight: 800; }
+.admin-att-memo { color: var(--muted); overflow-wrap: anywhere; }
+.admin-att-empty, .admin-att-more, .admin-sessions-empty { margin-top: 5px; font-size: 11px; color: var(--muted); }
+.admin-sessions-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.admin-sessions-head .btn { height: 28px; padding: 0 8px; font-size: 11px; border-radius: 8px; }
+.admin-session-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; font-size: 11px; color: var(--ink-2); }
+.admin-session-text { min-width: 0; flex: 1 1 150px; overflow-wrap: anywhere; }
+.admin-session-item .btn { flex: 0 0 auto; height: 28px; padding: 0 8px; font-size: 11px; border-radius: 8px; }
+
+/* ---------- 🎟️ 가입코드 ---------- */
+.code-form { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.code-form-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.code-form-row .input { flex: 1 1 140px; min-width: 0; height: 36px; font-size: 12px; }
+.code-form-row .btn { flex: 0 0 auto; height: 36px; padding: 0 12px; font-size: 12px; border-radius: 10px; white-space: nowrap; }
+.code-form-row--opts { align-items: flex-end; justify-content: space-between; }
+.code-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: var(--ink-2); cursor: pointer; }
+.code-check input { width: 16px; height: 16px; margin: 0; accent-color: var(--brand); }
+.code-exp-field { display: flex; flex-direction: column; gap: 3px; font-size: 10.5px; color: var(--muted); flex: 1 1 150px; max-width: 230px; min-width: 0; }
+.code-exp-field .input { flex: 0 0 auto; width: 100%; height: 34px; font-size: 11.5px; }
+.code-created {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding: 8px 10px; border-radius: 10px; background: var(--ok-soft);
+  border: 1px solid color-mix(in srgb, var(--ok) 34%, transparent);
+}
+.code-created[hidden] { display: none; }
+.code-created-label { font-size: 11px; color: var(--ink-2); font-weight: 700; }
+.code-created-value { font-size: 16px; font-weight: 900; letter-spacing: 0.08em; color: var(--ok); font-variant-numeric: tabular-nums; }
+.code-created .btn { height: 28px; padding: 0 9px; font-size: 11px; border-radius: 8px; }
+.code-created-note { font-size: 10px; color: var(--muted); flex: 1 1 100%; }
+.code-legacy-note { margin: 8px 0 0; font-size: 11px; color: var(--muted); }
+.code-list, .notice-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.code-item, .notice-item {
+  padding: 9px 10px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line);
+  display: flex; flex-direction: column; gap: 4px;
+}
+.code-item-top { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.code-preview { font-size: 14px; font-weight: 900; letter-spacing: 0.08em; color: var(--ink); font-variant-numeric: tabular-nums; }
+.code-status { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 999px; font-size: 10px; font-weight: 800; white-space: nowrap; }
+.code-status--active { background: var(--ok-soft); color: var(--ok); border: 1px solid color-mix(in srgb, var(--ok) 34%, transparent); }
+.code-status--used { background: var(--brand-soft); color: var(--brand-ink); border: 1px solid color-mix(in srgb, var(--brand) 30%, transparent); }
+.code-status--expired { background: var(--surface-3); color: var(--muted); border: 1px solid var(--line-strong); }
+.code-kind { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 999px; background: var(--amber-soft); color: var(--amber-ink); font-size: 10px; font-weight: 800; white-space: nowrap; }
+.code-memo { font-size: 11.5px; font-weight: 700; color: var(--ink-2); overflow-wrap: anywhere; }
+.code-meta, .code-used { font-size: 10.5px; color: var(--muted); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.code-used { color: var(--ink-2); }
+.code-del { align-self: flex-end; height: 28px; padding: 0 10px; font-size: 11.5px; border-radius: 8px; }
+.code-empty, .notice-empty { padding: 12px 10px; font-size: 12px; color: var(--muted); text-align: center; border-radius: 12px; background: var(--surface-2); border: 1px dashed var(--line-strong); }
+
+/* ---------- 📣 전체 공지 (관리자 설정) ---------- */
+.notice-form { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.notice-body-input { width: 100%; min-height: 76px; height: auto; padding: 9px 11px; font-size: 13px; line-height: 1.5; resize: vertical; font-family: inherit; }
+.notice-form-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.notice-form-row .ss-field { flex: 1 1 150px; min-width: 0; }
+.notice-form-row .input { height: 36px; font-size: 12px; }
+.notice-form-row--role { align-items: flex-end; }
+.notice-active-check { height: 36px; padding: 0 4px; flex: 0 0 auto; }
+.notice-form-actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
+.notice-form-actions .btn { height: 38px; padding: 0 16px; font-size: 13px; border-radius: 10px; font-weight: 800; }
+.notice-item-top { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.notice-status { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 999px; font-size: 10px; font-weight: 800; white-space: nowrap; }
+.notice-status--live { background: var(--ok-soft); color: var(--ok); border: 1px solid color-mix(in srgb, var(--ok) 34%, transparent); }
+.notice-status--scheduled { background: var(--amber-soft); color: var(--amber-ink); border: 1px solid color-mix(in srgb, var(--amber) 26%, transparent); }
+.notice-status--ended, .notice-status--off { background: var(--surface-3); color: var(--muted); border: 1px solid var(--line-strong); }
+.notice-role { font-size: 10.5px; font-weight: 800; color: var(--ink-2); }
+.notice-period { font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.notice-item-body { font-size: 12px; line-height: 1.5; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.notice-item-actions { display: flex; justify-content: flex-end; gap: 4px; }
+.notice-item-actions .btn { height: 28px; padding: 0 10px; font-size: 11.5px; border-radius: 8px; }
+
+/* ---------- 📣 전체 공지 팝업 ---------- */
+.notice-dialog { width: min(420px, 100%); }
+.notice-popup-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.notice-popup-head h2 { margin: 0; }
+.notice-popup-ic { font-size: 20px; line-height: 1; }
+.notice-popup-body {
+  margin: 0; padding: 12px 13px; border-radius: 12px; background: var(--surface-2);
+  border: 1px solid var(--line); font-size: 14px; line-height: 1.6; font-weight: 600;
+  color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 46dvh; overflow-y: auto;
+}
+.notice-popup-period { margin: 8px 0 0; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.notice-dialog .dialog-actions { margin-top: 12px; }
+
+@media (max-width: 480px) {
+  .home-att-card { padding: 12px 13px; }
+  .home-att-btn, .acct-att-btn { min-width: 92px; }
+  .role-tab { font-size: 11.5px; padding: 0 8px; }
+  .admin-note-form .btn { flex: 1 1 auto; }
+  .code-form-row .btn { flex: 1 1 auto; }
+  .notice-form-actions .btn { flex: 1 1 auto; }
+}

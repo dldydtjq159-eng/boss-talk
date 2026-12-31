@@ -26,9 +26,9 @@
 <meta name="description" content="김경영 요리연구소 사장님 톡 — 배달·자영업 사장님 소통방 &amp; 자료실. 매출·정산, 배민, 쿠팡, 식자재, 리뷰 대응·리뷰 자동 답글, 자료 공유까지">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-<link rel="stylesheet" href="style.css?v=2.23.0">
-<link rel="stylesheet" href="store-control.css?v=2.23.0">
-<link rel="stylesheet" href="layout-v2140.css?v=2.23.0">
+<link rel="stylesheet" href="style.css?v=2.24.0">
+<link rel="stylesheet" href="store-control.css?v=2.24.0">
+<link rel="stylesheet" href="layout-v2140.css?v=2.24.0">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2316181D'/%3E%3Crect x='0' y='0' width='8' height='64' fill='%23E23744'/%3E%3Cpath d='M18 20h34a5 5 0 0 1 5 5v17a5 5 0 0 1-5 5H37l-9 8v-8H18a5 5 0 0 1-5-5V25a5 5 0 0 1 5-5z' fill='%23F5C76A'/%3E%3Cpath d='M24 29h22M24 36h14' stroke='%2316181D' stroke-width='3.5' stroke-linecap='round'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -77,7 +77,7 @@
       </button>
     </div>
     <button class="auth-btn sb-login" id="sbLoginBtn" type="button">로그인</button>
-    <span class="sb-ver" id="sbVer">김경영 요리연구소 · 사장님 톡 v2.23.0</span>
+    <span class="sb-ver" id="sbVer">김경영 요리연구소 · 사장님 톡 v2.24.0</span>
   </div>
 </aside>
 
@@ -215,6 +215,21 @@
         <button type="button" class="stat stat--btn" id="heroStatCommentsBtn" aria-label="전체 댓글·글 보기" title="전체 댓글·글 보기"><strong id="statComments">0</strong><span>댓글</span></button>
       </div>
     </div>
+
+    <!-- ================= v2.24.0 ⏱️ 오늘 출퇴근 (로그인 회원 · 홈) ================= -->
+    <section class="home-att-card" id="homeAttendanceCard" hidden aria-label="오늘 출퇴근">
+      <div class="home-att-head">
+        <div class="home-att-title-box">
+          <h2 class="home-att-title">⏱️ 오늘 출퇴근</h2>
+          <p class="home-att-status" id="homeAttStatus" aria-live="polite">출근 기록을 불러오는 중…</p>
+        </div>
+        <div class="home-att-month" id="homeAttMonth">이번 달 —</div>
+      </div>
+      <div class="home-att-row">
+        <input id="homeAttMemo" class="input home-att-memo" type="text" maxlength="100" placeholder="메모(선택) 예: 오전 알바" aria-label="출퇴근 메모(선택)" autocomplete="off">
+        <button type="button" class="btn btn-primary home-att-btn" id="homeAttToggleBtn" data-att-toggle>⏱️ 출근</button>
+      </div>
+    </section>
 
     <!-- ================= v2.17.0 다음 입금 D-day 배지 (관리자 전용) ================= -->
     <div class="home-payout-row" id="homePayoutRow" hidden aria-live="polite">
@@ -750,7 +765,7 @@
     </div>
 
     <footer class="app-footer">
-      <p class="footer-brand">김경영 요리연구소 · 사장님 톡 <span class="footer-version" id="footerVersion">v2.23.0</span></p>
+      <p class="footer-brand">김경영 요리연구소 · 사장님 톡 <span class="footer-version" id="footerVersion">v2.24.0</span></p>
       <p class="footer-preview" id="previewNote" hidden>
         지금은 미리보기 모드예요. 작성한 글·댓글·계정·파일은 이 브라우저에만 저장돼요.
         실제 DB 연결 방법은 <code>README.md</code>를 참고하세요.
@@ -972,6 +987,20 @@
       <span class="acct-status-badge" id="profilePhoneStatus" aria-live="polite">—</span>
     </div>
 
+    <!-- v2.24.0 ⏱️ 출퇴근 체크 (로그인 회원 누구나) -->
+    <section class="acct-att acct-compact" id="profileAttendanceSection" aria-labelledby="profileAttTitle">
+      <div class="acct-sec-head">
+        <h3 class="acct-sec-title" id="profileAttTitle">⏱️ 오늘 출퇴근</h3>
+        <span class="acct-status-badge" id="profileAttBadge" aria-live="polite">—</span>
+      </div>
+      <p class="acct-sec-desc" id="profileAttToday">출근을 누르면 오늘 출근 시각이 기록돼요.</p>
+      <div class="acct-att-row">
+        <input id="profileAttMemo" class="input acct-att-memo" type="text" maxlength="100" placeholder="메모(선택)" aria-label="출퇴근 메모(선택)" autocomplete="off">
+        <button class="btn btn-primary acct-att-btn" id="profileAttToggleBtn" type="button" data-att-toggle>⏱️ 출근</button>
+      </div>
+      <p class="acct-att-month" id="profileAttMonth">이번 달 —</p>
+    </section>
+
     <!-- v2.18.0 📱 휴대폰 알림 (웹 푸시) 설정 -->
     <section class="push-setup acct-compact" id="pushSetupSection" aria-labelledby="pushSetupTitle">
       <div class="acct-sec-head">
@@ -1069,6 +1098,17 @@
         </div>
       </form>
     </section>
+
+    <!-- v2.24.0 🛡️ 로그인 기기 목록 · 강제 로그아웃 -->
+    <section class="acct-sec" id="mySessionsSection" aria-labelledby="mySessionsTitle">
+      <div class="acct-sec-head">
+        <h3 class="acct-sec-title" id="mySessionsTitle">🛡️ 로그인한 기기</h3>
+        <span class="acct-status-badge" id="mySessionsCount" aria-live="polite">—</span>
+      </div>
+      <p class="acct-sec-desc">지금 로그인되어 있는 기기예요. 마음에 들지 않는 기기는 로그아웃시켜 주세요. 현재 기기는 그대로 유지돼요.</p>
+      <ul class="session-list" id="mySessionsList" aria-live="polite"></ul>
+      <button class="btn btn-quiet btn-block session-revoke-others" id="revokeOtherSessionsBtn" type="button">다른 기기 모두 로그아웃</button>
+    </section>
     </div>
 
     <div class="dialog-actions account-actions">
@@ -1093,6 +1133,12 @@
         </button>
       </div>
     </div>
+    <div class="role-tabs" id="roleTabs" role="tablist" aria-label="회원 관리 구역">
+      <button type="button" class="role-tab is-active" data-role-tab="members" role="tab" aria-selected="true" id="roleTabMembers">👥 회원 관리</button>
+      <button type="button" class="role-tab" data-role-tab="codes" role="tab" aria-selected="false" id="roleTabCodes" tabindex="-1">🎟️ 가입코드</button>
+      <button type="button" class="role-tab" data-role-tab="notice" role="tab" aria-selected="false" id="roleTabNotice" tabindex="-1">📣 전체 공지</button>
+    </div>
+    <div class="role-panel" id="rolePanelMembers" data-role-panel="members" role="tabpanel" aria-labelledby="roleTabMembers">
     <div class="role-summary-row">
       <span class="role-summary" id="roleSummary">총 —명 · 관리자 —명 · VIP —명 · 일반 —명</span>
       <input id="roleSearchInput" class="input role-search-input" type="search" placeholder="아이디·닉네임 검색" aria-label="회원 아이디·닉네임 검색" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
@@ -1107,6 +1153,79 @@
       <p class="field-error" id="roleAddError" role="alert"></p>
       <p class="role-hint">아직 가입하지 않은 아이디도 미리 지정할 수 있어요. Supabase 연결 시에는 권한 변경이 서버 DB(<code>accounts.role</code>)에 바로 저장되고, 미리보기 모드에서는 이 브라우저에 저장됩니다.</p>
     </form>
+    </div>
+
+    <!-- v2.24.0 🎟️ 가입코드 일회용 · 만료 설정 -->
+    <div class="role-panel" id="rolePanelCodes" data-role-panel="codes" role="tabpanel" aria-labelledby="roleTabCodes" hidden>
+      <p class="role-panel-desc">새 가입코드를 만들면 <strong>일회용(1회 사용 후 소멸)</strong>·<strong>만료일</strong>을 서버에서 강제해요. 만료·사용된 코드는 회원가입이 거부돼요.</p>
+      <form class="code-form" id="signupCodeForm" novalidate>
+        <div class="code-form-row">
+          <input id="signupCodeInput" class="input" type="text" maxlength="32" placeholder="가입코드 (4~32자 영문·숫자 · 비우면 자동생성)" aria-label="새 가입코드" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <button type="button" class="btn btn-quiet btn-sm" id="signupCodeGenBtn" title="6자리 숫자 코드 자동 생성">🎲 자동</button>
+        </div>
+        <div class="code-form-row code-form-row--opts">
+          <label class="code-check"><input type="checkbox" id="signupCodeOneTime" checked><span>일회용 (1회 사용 후 소멸)</span></label>
+          <label class="code-exp-field" for="signupCodeExpires"><span>만료 일시(선택)</span><input id="signupCodeExpires" class="input" type="datetime-local" aria-label="가입코드 만료 일시(선택)"></label>
+        </div>
+        <div class="code-form-row">
+          <input id="signupCodeMemo" class="input" type="text" maxlength="60" placeholder="메모(선택) 예: 알바생 지인 · 1월 신규" aria-label="가입코드 메모" autocomplete="off">
+          <button class="btn btn-primary" id="signupCodeCreateBtn" type="submit">+ 코드 만들기</button>
+        </div>
+        <p class="field-error" id="signupCodeError" role="alert"></p>
+        <div class="code-created" id="signupCodeCreated" hidden>
+          <span class="code-created-label">새 가입코드</span>
+          <strong class="code-created-value" id="signupCodeCreatedValue"></strong>
+          <button type="button" class="btn btn-quiet btn-sm" id="signupCodeCopyBtn">복사</button>
+          <span class="code-created-note">저장 후에는 다시 표시되지 않아요</span>
+        </div>
+      </form>
+      <p class="code-legacy-note" id="signupCodeLegacyNote">기존 고정 가입코드도 그대로 유효해요. (하위 호환)</p>
+      <ul class="code-list" id="signupCodeList" aria-live="polite"></ul>
+    </div>
+
+    <!-- v2.24.0 📣 전체 공지 -->
+    <div class="role-panel" id="rolePanelNotice" data-role-panel="notice" role="tabpanel" aria-labelledby="roleTabNotice" hidden>
+      <p class="role-panel-desc">로그인한 회원이 앱을 열 때 <strong>한 번</strong> 팝업으로 보여요. <strong>확인</strong>을 누르면 그 기기에서는 다시 뜨지 않아요. 문구·기간을 바꾸면 다시 표시돼요.</p>
+      <form class="notice-form" id="siteNoticeForm" novalidate>
+        <input type="hidden" id="siteNoticeId" value="">
+        <label class="ss-field" for="siteNoticeBody"><span>공지 문구</span><textarea id="siteNoticeBody" class="input notice-body-input" rows="3" maxlength="1000" placeholder="예: 1월 1일 새해 휴무입니다. 주문 전 확인해 주세요!" aria-label="전체 공지 문구"></textarea></label>
+        <div class="notice-form-row">
+          <label class="ss-field" for="siteNoticeStart"><span>시작 일시(비우면 지금)</span><input id="siteNoticeStart" class="input" type="datetime-local" aria-label="공지 시작 일시"></label>
+          <label class="ss-field" for="siteNoticeEnd"><span>종료 일시(비우면 무기한)</span><input id="siteNoticeEnd" class="input" type="datetime-local" aria-label="공지 종료 일시"></label>
+        </div>
+        <div class="notice-form-row notice-form-row--role">
+          <label class="ss-field" for="siteNoticeRole"><span>대상</span>
+            <select id="siteNoticeRole" class="input" aria-label="공지 대상 등급">
+              <option value="member">전체 회원 (일반·VIP·관리자)</option>
+              <option value="vip">VIP 이상</option>
+              <option value="admin">관리자만</option>
+            </select>
+          </label>
+          <label class="code-check notice-active-check"><input type="checkbox" id="siteNoticeActive" checked><span>사용(켬)</span></label>
+        </div>
+        <p class="field-error" id="siteNoticeError" role="alert"></p>
+        <div class="notice-form-actions">
+          <button type="button" class="btn btn-quiet" id="siteNoticeResetBtn">새 공지</button>
+          <button type="submit" class="btn btn-primary" id="siteNoticeSaveBtn">공지 저장</button>
+        </div>
+      </form>
+      <ul class="notice-list" id="siteNoticeList" aria-live="polite"></ul>
+    </div>
+  </div>
+</div>
+
+<!-- ================= v2.24.0 📣 전체 공지 팝업 ================= -->
+<div class="overlay overlay-center" id="noticeOverlay" hidden>
+  <div class="dialog notice-dialog" role="alertdialog" aria-modal="true" aria-labelledby="noticePopupTitle" aria-describedby="noticePopupBody">
+    <div class="notice-popup-head">
+      <span class="notice-popup-ic" aria-hidden="true">📣</span>
+      <h2 id="noticePopupTitle">전체 공지</h2>
+    </div>
+    <p class="notice-popup-body" id="noticePopupBody"></p>
+    <p class="notice-popup-period" id="noticePopupPeriod" hidden></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-primary btn-block" id="noticePopupOk">확인</button>
+    </div>
   </div>
 </div>
 
@@ -1254,7 +1373,7 @@
           </span>
           <span class="file-zone-text"><strong>파일 선택</strong><small>이미지·문서 첨부 · 최대 2MB · 1개</small></span>
         </label>
-        <input id="composeFileInput" class="file-input-hidden" type="file" accept=".jpg,.jpeg,.png,.gif,.webp,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.hwp,.hwpx,.txt,.csv,.zip,image/*,application/pdf">
+        <input id="composeFileInput" class="file-input-hidden" type="file" accept="image/*,application/pdf,.heic,.heif,.jpg,.jpeg,.png,.gif,.webp,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.hwp,.hwpx,.txt,.csv,.zip">
         <div class="file-selected" id="composeFileSelected" hidden></div>
         <p class="field-error" id="postFileError" role="alert"></p>
       </div>
@@ -1335,7 +1454,7 @@
           </span>
           <span class="file-zone-text"><strong>파일 선택</strong><small>사진·문서 첨부 · 최대 10MB · 1개</small></span>
         </label>
-        <input id="recipeFileInput" class="file-input-hidden" type="file" accept=".jpg,.jpeg,.png,.gif,.webp,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.hwp,.hwpx,.txt,.csv,.zip,image/*,application/pdf">
+        <input id="recipeFileInput" class="file-input-hidden" type="file" accept="image/*,application/pdf,.heic,.heif,.jpg,.jpeg,.png,.gif,.webp,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.hwp,.hwpx,.txt,.csv,.zip">
         <div class="file-selected" id="recipeFileSelected" hidden></div>
         <p class="field-error" id="recipeFileError" role="alert"></p>
       </div>
@@ -1365,9 +1484,9 @@
           <span class="file-zone-ic" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
           </span>
-          <span class="file-zone-text"><strong>파일 선택</strong><small>jpg · png · pdf · hwp · xlsx · zip 등 · 최대 2MB</small></span>
+          <span class="file-zone-text"><strong>파일 선택</strong><small>jpg · heic · png · pdf · hwp · xlsx · zip 등 · 최대 2MB (사진은 자동 압축)</small></span>
         </label>
-        <input id="resourceFileInput" class="file-input-hidden" type="file" accept=".jpg,.jpeg,.png,.gif,.webp,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.hwp,.hwpx,.txt,.csv,.zip,image/*,application/pdf">
+        <input id="resourceFileInput" class="file-input-hidden" type="file" accept="image/*,application/pdf,.heic,.heif,.jpg,.jpeg,.png,.gif,.webp,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.hwp,.hwpx,.txt,.csv,.zip">
         <div class="file-selected" id="resourceFileSelected" hidden></div>
         <p class="field-error" id="resourceFileError" role="alert"></p>
       </div>
@@ -1761,10 +1880,10 @@
   </div>
 </div>
 
-<script src="config.js?v=2.23.0"></script>
-<script src="dashboard.js?v=2.23.0"></script>
-<script src="menu-catalog.js?v=2.23.0"></script>
-<script src="store-control.js?v=2.23.0"></script>
-<script src="app.js?v=2.23.0"></script>
+<script src="config.js?v=2.24.0"></script>
+<script src="dashboard.js?v=2.24.0"></script>
+<script src="menu-catalog.js?v=2.24.0"></script>
+<script src="store-control.js?v=2.24.0"></script>
+<script src="app.js?v=2.24.0"></script>
 </body>
 </html>

@@ -49,7 +49,7 @@
 
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
   // v2.16.0 새 버전 자동 알림 배너 — 이 스크립트가 실행 중인 버전과 배포된 index.html 의 버전을 비교합니다
-  const APP_VERSION = '2.23.0';
+  const APP_VERSION = '2.24.0';
 
   /* ===================== 게시판(카테고리) =====================
      · 고정 시스템 탭: 전체 / 원가율 계산 / 매장 ON·OFF / 배민 / 쿠팡 / 자료실 (삭제 불가)
@@ -504,11 +504,13 @@
     return (state && state.tabLabels && state.tabLabels[k]) || k;
   }
 
-  const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp']);
+  // v2.24.0: 아이폰 기본 사진(HEIC/HEIF)도 이미지로 인식·허용합니다
+  const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif']);
+  const HEIC_EXTS = new Set(['heic', 'heif']);
   const SHEET_EXTS = new Set(['xls', 'xlsx', 'csv']);
   const DOC_EXTS = new Set(['pdf', 'doc', 'docx', 'hwp', 'hwpx', 'txt', 'ppt', 'pptx']);
   const ALLOWED_EXTS = new Set([...IMAGE_EXTS, ...SHEET_EXTS, ...DOC_EXTS, 'zip']);
-  const ALLOWED_LABEL = 'jpg·png·pdf·hwp·xlsx·zip 등';
+  const ALLOWED_LABEL = 'jpg·heic·png·pdf·hwp·xlsx·zip 등';
 
   const LS = {
     data: 'bossTalk.preview.v3',
@@ -532,7 +534,11 @@
     composeDrafts: 'bossTalk.composeDrafts.v1',
     fontSize: 'bossTalk.fontSize.v1',
     accentTheme: 'bossTalk.accentTheme.v1',
-    viewedPosts: 'bossTalk.viewedPosts.v1'
+    viewedPosts: 'bossTalk.viewedPosts.v1',
+    // v2.24.0: 출퇴근 · 가입코드 · 전체 공지 (미리보기 모드 저장소)
+    attendance: 'bossTalk.attendance.v1',
+    signupCodes: 'bossTalk.signupCodes.v1',
+    notices: 'bossTalk.notices.v1'
   };
 
   /* ===================== v2.17.0 편의 기능 상수 ===================== */
@@ -902,6 +908,32 @@
   function fileExt(name) {
     const m = /\.([A-Za-z0-9]+)$/.exec(String(name || ''));
     return m ? m[1].toLowerCase() : '';
+  }
+
+  /* v2.24.0 HEIC(아이폰 사진) 도우미 — MIME 이 비어 있어도 확장자로 사진 여부를 판단합니다 */
+  function isImageLikeFile(file) {
+    if (!file) return false;
+    const mime = String(file.type || file.mime || file.mime_type || '').toLowerCase();
+    if (mime.startsWith('image/')) return true;
+    const ext = fileExt(file.name || file.file_name || '');
+    return IMAGE_EXTS.has(ext);
+  }
+  function isHeicLikeFile(file) {
+    if (!file) return false;
+    const mime = String(file.type || '').toLowerCase();
+    const ext = fileExt(file.name || '');
+    return mime === 'image/heic' || mime === 'image/heif' || HEIC_EXTS.has(ext);
+  }
+  function dataUrlToFileObject(dataUrl, name) {
+    const parts = String(dataUrl || '').split(',');
+    const head = parts[0] || '';
+    const mm = /data:([^;]+)/.exec(head);
+    const mime = mm ? mm[1] : 'application/octet-stream';
+    const bin = atob(parts[1] || '');
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    const blob = new Blob([bytes], { type: mime });
+    try { return new File([blob], name, { type: mime }); } catch (e) { blob.name = name; return blob; }
   }
 
   function isImageFile(file) {
@@ -1742,6 +1774,98 @@
     db.likes = db.likes.filter((l) => !expired.has(l.post_id));
     db.files = db.files.filter((f) => !expired.has(f.post_id));
     return expired.size;
+  }
+
+  /* ===================== v2.24.0 미리보기 저장소 — ⏱️ 출퇴근 · 🎟️ 가입코드 · 📣 전체 공지 =====================
+     · Supabase 모드에서는 서버 테이블/RPC 를 쓰고, 미리보기 모드에서는 같은 모양의 데이터를 localStorage 에 둡니다. */
+  const previewAttendance = {
+    read() {
+      try {
+        const raw = localStorage.getItem(LS.attendance);
+        const arr = raw ? JSON.parse(raw) : [];
+        return Array.isArray(arr) ? arr : [];
+      } catch (e) { return []; }
+    },
+    write(list) {
+      try { localStorage.setItem(LS.attendance, JSON.stringify(Array.isArray(list) ? list : [])); } catch (e) { /* 무시 */ }
+    }
+  };
+  const previewSignupCodes = {
+    read() {
+      try {
+        const raw = localStorage.getItem(LS.signupCodes);
+        const arr = raw ? JSON.parse(raw) : [];
+        return Array.isArray(arr) ? arr : [];
+      } catch (e) { return []; }
+    },
+    write(list) {
+      try { localStorage.setItem(LS.signupCodes, JSON.stringify(Array.isArray(list) ? list : [])); } catch (e) { /* 무시 */ }
+    }
+  };
+  const previewNotices = {
+    read() {
+      try {
+        const raw = localStorage.getItem(LS.notices);
+        const arr = raw ? JSON.parse(raw) : [];
+        return Array.isArray(arr) ? arr : [];
+      } catch (e) { return []; }
+    },
+    write(list) {
+      try { localStorage.setItem(LS.notices, JSON.stringify(Array.isArray(list) ? list : [])); } catch (e) { /* 무시 */ }
+    }
+  };
+  function previewMaskCode(code) {
+    const c = String(code || '');
+    if (!c) return '';
+    if (c.length <= 2) return '*'.repeat(c.length);
+    return c.slice(0, 1) + '*'.repeat(Math.max(1, c.length - 2)) + c.slice(-1);
+  }
+  function previewAttNextDayIso(dateStr) {
+    return new Date(`${addDaysToDateStr(dateStr, 1)}T00:00:00+09:00`).toISOString();
+  }
+  function previewAttMinutesOf(rec, today, nowIso) {
+    const inMs = new Date(rec.clockIn).getTime();
+    let outMs;
+    if (rec.clockOut) outMs = new Date(rec.clockOut).getTime();
+    else if (rec.workDate >= today) outMs = new Date(nowIso).getTime();
+    else outMs = new Date(previewAttNextDayIso(rec.workDate)).getTime();
+    return Math.max(0, Math.floor((outMs - inMs) / 60000));
+  }
+  function previewAttRow(rec, today) {
+    const acc = rec.accountId === ADMIN_ID ? { nickname: ADMIN_NICKNAME } : previewAccounts.read().find((a) => a.userId === rec.accountId);
+    const nowIso = new Date().toISOString();
+    return {
+      id: rec.id, account_id: rec.accountId, nickname: (acc && acc.nickname) || rec.accountId,
+      work_date: rec.workDate, clock_in: rec.clockIn, clock_out: rec.clockOut || null,
+      minutes: previewAttMinutesOf(rec, today, nowIso), memo: rec.memo || '', working: !rec.clockOut
+    };
+  }
+  function previewAttSummary(uid, list) {
+    const today = kstTodayStr();
+    const nowIso = new Date().toISOString();
+    const ym = today.slice(0, 7);
+    const mine = list.filter((r) => r.accountId === uid);
+    const todays = mine.filter((r) => r.workDate === today).sort((a, b) => (a.clockIn < b.clockIn ? -1 : 1));
+    const month = mine.filter((r) => String(r.workDate).slice(0, 7) === ym && r.workDate <= today);
+    const daySet = new Set(month.map((r) => r.workDate));
+    const working = todays.some((r) => !r.clockOut);
+    const clockOuts = todays.filter((r) => r.clockOut).map((r) => r.clockOut).sort();
+    const openRec = todays.filter((r) => !r.clockOut).pop();
+    return {
+      today: {
+        date: today,
+        working,
+        clock_in: todays.length ? todays[0].clockIn : null,
+        clock_out: working ? null : (clockOuts.length ? clockOuts[clockOuts.length - 1] : null),
+        minutes: todays.reduce((sum, r) => sum + previewAttMinutesOf(r, today, nowIso), 0),
+        memo: (openRec && openRec.memo) || (todays.length ? (todays[todays.length - 1].memo || '') : '')
+      },
+      month: {
+        year_month: ym,
+        work_days: daySet.size,
+        total_minutes: month.reduce((sum, r) => sum + previewAttMinutesOf(r, today, nowIso), 0)
+      }
+    };
   }
 
   /* ===================== 저장소 어댑터: 미리보기 ===================== */
@@ -2884,13 +3008,24 @@
 
     async registerAccount(input) {
       if (input.userId === ADMIN_ID) return { ok: false, reason: 'duplicate' };
-      // 가입코드 확인 (미리보기 모드: 설정된 솔트 + SHA-256 해시와 비교, 평문 없음)
+      // 가입코드 확인 (미리보기 모드: 기존 고정코드 + v2.24.0 일회용·만료 코드)
       const inviteCode = String(input.inviteCode || '').trim();
-      if (!inviteCode || !INVITE_SALT || !INVITE_CODE_HASH) {
-        return { ok: false, reason: 'invalid_invite_code' };
+      if (!inviteCode) return { ok: false, reason: 'invalid_invite_code' };
+      let legacyOk = false;
+      if (INVITE_SALT && INVITE_CODE_HASH) {
+        const codeHash = await sha256Hex(`${INVITE_SALT}:${inviteCode}`);
+        legacyOk = (codeHash === INVITE_CODE_HASH);
       }
-      const codeHash = await sha256Hex(`${INVITE_SALT}:${inviteCode}`);
-      if (codeHash !== INVITE_CODE_HASH) return { ok: false, reason: 'invalid_invite_code' };
+      let usedCodeId = null;
+      if (!legacyOk) {
+        const codes = previewSignupCodes.read();
+        const nowMs = Date.now();
+        const hit = codes.find((c) => c.code === inviteCode);
+        if (!hit) return { ok: false, reason: 'invalid_invite_code' };
+        if (hit.used_at) return { ok: false, reason: 'invite_code_used' };
+        if (hit.expires_at && new Date(hit.expires_at).getTime() <= nowMs) return { ok: false, reason: 'invite_code_expired' };
+        usedCodeId = hit.id;
+      }
       // 선택형 2차 비밀번호 (미리보기에서도 평문 저장 금지 · 랜덤 솔트 + SHA-256 해시)
       const second = String(input.secondPassword || '').trim();
       let secondSalt = null;
@@ -2928,12 +3063,265 @@
       } catch (e) {
         return { ok: false, reason: 'storage' };
       }
+      if (usedCodeId) {
+        const codes = previewSignupCodes.read();
+        const hit = codes.find((c) => c.id === usedCodeId);
+        if (hit) {
+          hit.used_count = (Number(hit.used_count) || 0) + 1;
+          if (hit.one_time) hit.used_at = new Date().toISOString();
+          if (!hit.used_by_user_id) hit.used_by_user_id = input.userId;
+          previewSignupCodes.write(codes);
+        }
+      }
       return {
         ok: true,
         session: { userId: input.userId, nickname: input.nickname, role: 'member', token },
         has_second_password: Boolean(secondHash),
         phone
       };
+    },
+
+
+    /* ----- v2.24.0 ⏱️ 출퇴근 (미리보기) ----- */
+    async attendanceToggle(session, memo) {
+      const sess = session || state.session;
+      const uid = normalizeUserId(sess && sess.userId);
+      if (!uid) return { ok: false, reason: 'invalid_token' };
+      const today = kstTodayStr();
+      const nowIso = new Date().toISOString();
+      const list = previewAttendance.read();
+      list.forEach((r) => {
+        if (r.accountId === uid && !r.clockOut && r.workDate < today) r.clockOut = previewAttNextDayIso(r.workDate);
+      });
+      const memoClean = String(memo == null ? '' : memo).trim().slice(0, 100);
+      let openIdx = -1;
+      for (let i = 0; i < list.length; i += 1) {
+        if (list[i].accountId === uid && !list[i].clockOut && list[i].workDate === today) openIdx = i;
+      }
+      let action;
+      let rec;
+      if (openIdx >= 0) {
+        rec = list[openIdx];
+        rec.clockOut = nowIso;
+        if (memoClean) rec.memo = memoClean;
+        action = 'out';
+      } else {
+        rec = { id: Date.now(), accountId: uid, workDate: today, clockIn: nowIso, clockOut: null, memo: memoClean };
+        list.push(rec);
+        action = 'in';
+      }
+      previewAttendance.write(list);
+      return Object.assign({ ok: true, action, record: previewAttRow(rec, today) }, previewAttSummary(uid, list));
+    },
+    async listMyAttendance(session, from, to) {
+      const sess = session || state.session;
+      const uid = normalizeUserId(sess && sess.userId);
+      if (!uid) return { ok: false, reason: 'invalid_token' };
+      const today = kstTodayStr();
+      const f = from || `${today.slice(0, 7)}-01`;
+      const t = to || today;
+      const list = previewAttendance.read();
+      const items = list
+        .filter((r) => r.accountId === uid && r.workDate >= f && r.workDate <= t)
+        .sort((a, b) => (a.clockIn < b.clockIn ? 1 : -1))
+        .map((r) => previewAttRow(r, today));
+      return Object.assign({ ok: true, from: f, to: t, items }, previewAttSummary(uid, list));
+    },
+    async listAttendanceAsAdmin(session, from, to, accountId) {
+      const sess = session || state.session;
+      if (!sess || sess.role !== 'admin') return { ok: false, reason: 'forbidden' };
+      const today = kstTodayStr();
+      const f = from || `${today.slice(0, 7)}-01`;
+      const t = to || today;
+      const target = accountId ? normalizeUserId(accountId) : '';
+      const list = previewAttendance.read().filter((r) => r.workDate >= f && r.workDate <= t && (!target || r.accountId === target));
+      const items = list.slice().sort((a, b) => (a.clockIn < b.clockIn ? 1 : -1)).map((r) => previewAttRow(r, today));
+      const map = {};
+      list.forEach((r) => {
+        const key = r.accountId;
+        if (!map[key]) map[key] = { account_id: key, nickname: key === ADMIN_ID ? ADMIN_NICKNAME : ((previewAccounts.read().find((a) => a.userId === key) || {}).nickname || key), _days: new Set(), total_minutes: 0, working: false, last_clock_in: '' };
+        const nowIso = new Date().toISOString();
+        map[key]._days.add(r.workDate);
+        map[key].total_minutes += previewAttMinutesOf(r, today, nowIso);
+        if (!r.clockOut && r.workDate === today) map[key].working = true;
+        if (!map[key].last_clock_in || r.clockIn > map[key].last_clock_in) map[key].last_clock_in = r.clockIn;
+      });
+      const by = Object.values(map).map((m) => ({ account_id: m.account_id, nickname: m.nickname, work_days: m._days.size, total_minutes: m.total_minutes, working: m.working, last_clock_in: m.last_clock_in })).sort((a, b) => (a.last_clock_in < b.last_clock_in ? 1 : -1));
+      return { ok: true, from: f, to: t, today, items, by_account: by };
+    },
+
+    /* ----- v2.24.0 🛡️ 로그인 기기 목록 (미리보기: 이 브라우저 1대) ----- */
+    async listMySessions(session) {
+      const sess = session || state.session;
+      if (!sess || !sess.userId) return { ok: false, reason: 'invalid_token' };
+      const now = new Date();
+      return {
+        ok: true, count: 1,
+        sessions: [{
+          session_id: 'preview-current', user_agent: navigator.userAgent || '',
+          created_at: new Date(now.getTime() - 3600000).toISOString(), last_seen_at: now.toISOString(),
+          expires_at: new Date(now.getTime() + 86400000).toISOString(), is_current: true
+        }]
+      };
+    },
+    async revokeSession(session, sessionId) {
+      if (!session || !session.userId) return { ok: false, reason: 'invalid_token' };
+      if (sessionId === 'preview-current') return { ok: false, reason: 'cannot_revoke_current' };
+      return { ok: false, reason: 'not_found' };
+    },
+    async revokeOtherSessions(session) {
+      if (!session || !session.userId) return { ok: false, reason: 'invalid_token' };
+      return { ok: true, revoked: 0, remaining: 1 };
+    },
+    async listAccountSessionsAsAdmin(session, accountId) {
+      if (!session || session.role !== 'admin') return { ok: false, reason: 'forbidden' };
+      const id = normalizeUserId(accountId);
+      if (!id) return { ok: false, reason: 'not_found' };
+      const now = new Date();
+      return {
+        ok: true, account_id: id, count: 1,
+        sessions: [{
+          session_id: 'preview-' + id, user_agent: navigator.userAgent || '',
+          created_at: new Date(now.getTime() - 7200000).toISOString(), last_seen_at: now.toISOString(),
+          expires_at: new Date(now.getTime() + 86400000).toISOString(), is_current: normalizeUserId(session.userId) === id
+        }]
+      };
+    },
+    async revokeAccountSessionAsAdmin(session, accountId, sessionId) {
+      if (!session || session.role !== 'admin') return { ok: false, reason: 'forbidden' };
+      if (!sessionId) return { ok: false, reason: 'not_found' };
+      return { ok: true, account_id: normalizeUserId(accountId), revoked: 1 };
+    },
+    async revokeAllAccountSessionsAsAdmin(session, accountId) {
+      if (!session || session.role !== 'admin') return { ok: false, reason: 'forbidden' };
+      const id = normalizeUserId(accountId);
+      if (isOwnerId(id)) return { ok: false, reason: 'owner_locked' };
+      if (id === normalizeUserId(session.userId)) return { ok: false, reason: 'cannot_revoke_self' };
+      return { ok: true, account_id: id, revoked: 1 };
+    },
+
+    /* ----- v2.24.0 🎟️ 가입코드 (미리보기) ----- */
+    async listSignupCodesAsAdmin(session) {
+      if (!session || session.role !== 'admin') return { ok: false, reason: 'forbidden' };
+      const nowMs = Date.now();
+      const accs = previewAccounts.read();
+      const items = previewSignupCodes.read().map((c) => {
+        const u = accs.find((a) => a.userId === c.used_by_user_id);
+        return Object.assign({}, c, {
+          used_by_nickname: u ? u.nickname : '',
+          status: c.used_at ? 'used' : (c.expires_at && new Date(c.expires_at).getTime() <= nowMs ? 'expired' : 'active')
+        });
+      }).sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+      return { ok: true, items, legacy_configured: Boolean(INVITE_SALT && INVITE_CODE_HASH) };
+    },
+    async createSignupCodeAsAdmin(session, input) {
+      if (!session || session.role !== 'admin') return { ok: false, reason: 'forbidden' };
+      const code = String((input && input.code) || '').trim();
+      const memo = String((input && input.memo) || '').trim().slice(0, 60);
+      if (!/^[A-Za-z0-9_-]{4,32}$/.test(code)) return { ok: false, reason: 'invalid_code' };
+      const expiresIso = (input && input.expiresAt) || null;
+      if (expiresIso && new Date(expiresIso).getTime() <= Date.now()) return { ok: false, reason: 'invalid_expiry' };
+      if (INVITE_SALT && INVITE_CODE_HASH) {
+        const h = await sha256Hex(`${INVITE_SALT}:${code}`);
+        if (h === INVITE_CODE_HASH) return { ok: false, reason: 'duplicate_code' };
+      }
+      const list = previewSignupCodes.read();
+      if (list.some((c) => c.code === code)) return { ok: false, reason: 'duplicate_code' };
+      const row = {
+        id: previewMemoUuid(), code, preview: previewMaskCode(code), memo,
+        one_time: Boolean(input && input.oneTime), expires_at: expiresIso || null,
+        used_at: null, used_by_user_id: '', used_count: 0,
+        created_by: session.userId, created_at: new Date().toISOString()
+      };
+      list.push(row);
+      previewSignupCodes.write(list);
+      return { ok: true, id: row.id, code: row.code, preview: row.preview, memo: row.memo, one_time: row.one_time, expires_at: row.expires_at, created_at: row.created_at };
+    },
+    async deleteSignupCodeAsAdmin(session, id) {
+      if (!session || session.role !== 'admin') return { ok: false, reason: 'forbidden' };
+      const list = previewSignupCodes.read();
+      const next = list.filter((c) => c.id !== id);
+      if (next.length === list.length) return { ok: false, reason: 'not_found' };
+      previewSignupCodes.write(next);
+      return { ok: true, id };
+    },
+
+    /* ----- v2.24.0 👤 회원 관리자 메모·별명 (미리보기) ----- */
+    async setAccountAdminNoteAsAdmin(session, accountId, note, alias) {
+      if (!session || session.role !== 'admin') return { ok: false, reason: 'forbidden' };
+      const id = normalizeUserId(accountId);
+      const cleanNote = String(note == null ? '' : note).trim();
+      if (cleanNote.length > 120) return { ok: false, reason: 'invalid_note' };
+      const list = previewAccounts.read();
+      const acc = list.find((a) => normalizeUserId(a.userId) === id);
+      if (!acc) return { ok: false, reason: 'not_found' };
+      acc.admin_note = cleanNote;
+      if (alias !== undefined && alias !== null) {
+        const a = String(alias).trim().slice(0, 20);
+        acc.admin_alias = a;
+      }
+      previewAccounts.write(list);
+      return { ok: true, account_id: id, admin_note: acc.admin_note || '', admin_alias: acc.admin_alias || '' };
+    },
+
+    /* ----- v2.24.0 📣 전체 공지 (미리보기) ----- */
+    async getActiveNotice(session) {
+      const sess = session || state.session;
+      if (!sess || !sess.userId) return { ok: false, reason: 'invalid_token' };
+      const role = sess.role === 'admin' || readAdminGrants().includes(normalizeUserId(sess.userId)) ? 'admin' : (sess.role === 'vip' ? 'vip' : 'member');
+      const rank = { guest: 0, member: 1, vip: 2, admin: 3 };
+      const nowMs = Date.now();
+      const list = previewNotices.read()
+        .filter((n) => n.active !== false && new Date(n.starts_at).getTime() <= nowMs
+          && (!n.ends_at || new Date(n.ends_at).getTime() > nowMs)
+          && rank[n.min_role || 'member'] <= rank[role])
+        .sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+      const n = list[0];
+      if (!n) return { ok: true, notice: null };
+      return { ok: true, notice: { id: n.id, body: n.body, starts_at: n.starts_at, ends_at: n.ends_at, min_role: n.min_role, updated_at: n.updated_at } };
+    },
+    async listSiteNoticesAsAdmin(session) {
+      if (!session || session.role !== 'admin') return { ok: false, reason: 'forbidden' };
+      const nowMs = Date.now();
+      const items = previewNotices.read().map((n) => {
+        const started = new Date(n.starts_at).getTime() <= nowMs;
+        const ended = n.ends_at && new Date(n.ends_at).getTime() <= nowMs;
+        return Object.assign({}, n, {
+          status: n.active === false ? 'off' : (ended ? 'ended' : (!started ? 'scheduled' : 'live'))
+        });
+      }).sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+      return { ok: true, items };
+    },
+    async setSiteNoticeAs(session, input) {
+      if (!session || session.role !== 'admin') return { ok: false, reason: 'forbidden' };
+      const body = String((input && input.body) || '').trim();
+      if (body.length < 1 || body.length > 1000) return { ok: false, reason: 'invalid_body' };
+      const minRole = ['member', 'vip', 'admin'].includes(input && input.minRole) ? input.minRole : 'member';
+      const startsIso = (input && input.startsAt) || new Date().toISOString();
+      const endsIso = (input && input.endsAt) || null;
+      if (endsIso && new Date(endsIso).getTime() <= new Date(startsIso).getTime()) return { ok: false, reason: 'invalid_period' };
+      const list = previewNotices.read();
+      const nowIso = new Date().toISOString();
+      let row;
+      if (input && input.id != null && String(input.id) !== '') {
+        row = list.find((n) => String(n.id) === String(input.id));
+        if (!row) return { ok: false, reason: 'not_found' };
+        Object.assign(row, { body, starts_at: startsIso, ends_at: endsIso, min_role: minRole, active: input.active !== false, updated_at: nowIso });
+      } else {
+        const nextId = list.reduce((mx, n) => Math.max(mx, Number(n.id) || 0), 0) + 1;
+        row = { id: nextId, body, starts_at: startsIso, ends_at: endsIso, min_role: minRole, active: input.active !== false, created_by: session.userId, created_at: nowIso, updated_at: nowIso };
+        list.push(row);
+      }
+      previewNotices.write(list);
+      return { ok: true, id: row.id, notice: { id: row.id, body: row.body, starts_at: row.starts_at, ends_at: row.ends_at, min_role: row.min_role, active: row.active, updated_at: row.updated_at } };
+    },
+    async deleteSiteNoticeAsAdmin(session, id) {
+      if (!session || session.role !== 'admin') return { ok: false, reason: 'forbidden' };
+      const list = previewNotices.read();
+      const next = list.filter((n) => String(n.id) !== String(id));
+      if (next.length === list.length) return { ok: false, reason: 'not_found' };
+      previewNotices.write(next);
+      return { ok: true, id };
     },
 
     async deleteAccountAsAdmin(session, targetUserId) {
@@ -3850,7 +4238,7 @@
     async loginAccount(userId, passwordHash) {
       const data = await sbRequest('/rest/v1/rpc/login_account', {
         method: 'POST',
-        body: { p_user_id: userId, p_password_hash: passwordHash }
+        body: { p_user_id: userId, p_password_hash: passwordHash, p_user_agent: navigator.userAgent || null }
       });
       return normalizeRpcSession(data);
     },
@@ -3866,7 +4254,8 @@
           p_password_hash: input.passwordHash,
           p_invite_code: String(input.inviteCode || '').trim(),
           p_second_password: second || null,
-          p_phone: String(input.phone || '').trim() || null
+          p_phone: String(input.phone || '').trim() || null,
+          p_user_agent: navigator.userAgent || null
         }
       });
       return normalizeRpcSession(data);
@@ -3879,7 +4268,8 @@
         prefer: 'return=representation',
         body: {
           p_challenge_token: String(challengeToken || ''),
-          p_second_password: String(secondPassword == null ? '' : secondPassword)
+          p_second_password: String(secondPassword == null ? '' : secondPassword),
+          p_user_agent: navigator.userAgent || null
         }
       });
       return normalizeRpcSession(data);
@@ -3922,6 +4312,188 @@
           prefer: 'return=representation',
           body: { p_token: String(token) }
         });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+
+    /* ----- v2.24.0 ⏱️ 출퇴근 · 🛡️ 기기 세션 · 🎟️ 가입코드 · 👤 회원 관리자 메모 · 📣 전체 공지 ----- */
+    async attendanceToggle(token, memo) {
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const body = { p_token: String(token) };
+        if (memo != null && String(memo).trim()) body.p_memo = String(memo).trim().slice(0, 100);
+        const data = await sbRequest('/rest/v1/rpc/attendance_toggle_as', { method: 'POST', prefer: 'return=representation', body });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+    async listMyAttendance(token, from, to) {
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const body = { p_token: String(token) };
+        if (from) body.p_from = String(from);
+        if (to) body.p_to = String(to);
+        const data = await sbRequest('/rest/v1/rpc/list_my_attendance_as', { method: 'POST', prefer: 'return=representation', body });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+    async listAttendanceAsAdmin(token, from, to, accountId) {
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const body = { p_token: String(token) };
+        if (from) body.p_from = String(from);
+        if (to) body.p_to = String(to);
+        if (accountId) body.p_account_id = String(accountId);
+        const data = await sbRequest('/rest/v1/rpc/list_attendance_as', { method: 'POST', prefer: 'return=representation', body });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+    async listMySessions(token) {
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/list_my_sessions_as', { method: 'POST', prefer: 'return=representation', body: { p_token: String(token) } });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+    async revokeSession(token, sessionId) {
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/revoke_session_as', { method: 'POST', prefer: 'return=representation', body: { p_token: String(token), p_session_id: String(sessionId || '') } });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+    async revokeOtherSessions(token) {
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/revoke_other_sessions_as', { method: 'POST', prefer: 'return=representation', body: { p_token: String(token) } });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+    async listAccountSessionsAsAdmin(token, accountId) {
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/list_account_sessions_as_admin', { method: 'POST', prefer: 'return=representation', body: { p_token: String(token), p_account_id: String(accountId || '') } });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+    async revokeAccountSessionAsAdmin(token, accountId, sessionId) {
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/revoke_account_session_as_admin', { method: 'POST', prefer: 'return=representation', body: { p_token: String(token), p_account_id: String(accountId || ''), p_session_id: String(sessionId || '') } });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+    async revokeAllAccountSessionsAsAdmin(token, accountId) {
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/revoke_all_account_sessions_as_admin', { method: 'POST', prefer: 'return=representation', body: { p_token: String(token), p_account_id: String(accountId || '') } });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+    async listSignupCodesAsAdmin(token) {
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/list_signup_codes_as_admin', { method: 'POST', prefer: 'return=representation', body: { p_token: String(token) } });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+    async createSignupCodeAsAdmin(token, input) {
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const body = {
+          p_token: String(token),
+          p_code: String((input && input.code) || '').trim(),
+          p_memo: String((input && input.memo) || '').trim(),
+          p_one_time: Boolean(input && input.oneTime),
+          p_expires_at: (input && input.expiresAt) || null
+        };
+        const data = await sbRequest('/rest/v1/rpc/create_signup_code_as_admin', { method: 'POST', prefer: 'return=representation', body });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+    async deleteSignupCodeAsAdmin(token, id) {
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/delete_signup_code_as_admin', { method: 'POST', prefer: 'return=representation', body: { p_token: String(token), p_id: id ? String(id) : null } });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+    async setAccountAdminNoteAsAdmin(token, accountId, note, alias) {
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const body = { p_token: String(token), p_account_id: String(accountId || ''), p_note: String(note == null ? '' : note) };
+        if (alias !== undefined) body.p_alias = alias == null ? '' : String(alias);
+        const data = await sbRequest('/rest/v1/rpc/set_account_admin_note_as', { method: 'POST', prefer: 'return=representation', body });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+    async getActiveNotice(token) {
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/get_active_notice_as', { method: 'POST', prefer: 'return=representation', body: { p_token: String(token) } });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+    async listSiteNoticesAsAdmin(token) {
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/list_site_notices_as_admin', { method: 'POST', prefer: 'return=representation', body: { p_token: String(token) } });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+    async setSiteNoticeAs(token, input) {
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const body = {
+          p_token: String(token),
+          p_body: String((input && input.body) || ''),
+          p_starts_at: (input && input.startsAt) || null,
+          p_ends_at: (input && input.endsAt) || null,
+          p_min_role: String((input && input.minRole) || 'member'),
+          p_active: !(input && input.active === false),
+          p_id: (input && input.id != null && String(input.id) !== '') ? Number(input.id) : null
+        };
+        const data = await sbRequest('/rest/v1/rpc/set_site_notice_as', { method: 'POST', prefer: 'return=representation', body });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+    async deleteSiteNoticeAsAdmin(token, id) {
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/delete_site_notice_as_admin', { method: 'POST', prefer: 'return=representation', body: { p_token: String(token), p_id: id != null ? Number(id) : null } });
         return parseRpcObject(data) || { ok: false, reason: 'unknown' };
       } catch (err) {
         return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
@@ -4426,7 +4998,29 @@
     notifBusy: false,
     notifPanelOpen: false,
     pendingCommentFocus: null,
-    updateReady: null
+    updateReady: null,
+    // v2.24.0 ⏱️ 출퇴근 · 🛡️ 로그인 기기 · 🎟️ 가입코드 · 👤 회원 관리자 메모 · 📣 전체 공지
+    attendance: null,
+    attendanceBusy: false,
+    mySessions: null,
+    mySessionsLoading: false,
+    mySessionsError: '',
+    roleTab: 'members',
+    adminAttendance: null,
+    adminAttendanceLoading: false,
+    adminAttendanceError: '',
+    adminNoteEditing: null,
+    adminAttOpen: null,
+    adminSessions: {},
+    signupCodes: null,
+    signupCodesLoading: false,
+    signupCodeError: '',
+    signupCodeCreated: '',
+    siteNotices: null,
+    siteNoticesLoading: false,
+    siteNoticeError: '',
+    noticePopup: null,
+    adminAttendancePromise: null
   };
 
   /* ===================== 세션 =====================
@@ -4562,7 +5156,18 @@
 
   function setSession(session, remember) {
     if (session && typeof remember === 'boolean') state.sessionRemember = remember;
+    const prevUserId = state.session ? normalizeUserId(state.session.userId) : '';
     state.session = session;
+    if (!session || normalizeUserId(session.userId) !== prevUserId) {
+      // v2.24.0 계정이 바뀌거나 로그아웃하면 이전 계정의 출퇴근·기기·회원 목록을 비웁니다
+      state.attendance = null;
+      state.mySessions = null;
+      state.mySessionsError = '';
+      state.roleAccounts = null;
+      state.adminAttendance = null;
+      renderAttendanceWidgets();
+      renderMySessions();
+    }
     persistSession(session);
     updateAuthUI();
     scheduleSessionExpiryTimer();
@@ -4799,6 +5404,9 @@
     hideAllPasswords($('authOverlay'));
     closeOverlay($('authOverlay'));
     toast(message);
+    loadMyAttendance();
+    loadMySessions();
+    setTimeout(() => { try { checkActiveNotice(); } catch (e) { /* 무시 */ } }, 520);
     const pending = state.pendingAction;
     state.pendingAction = null;
     if (typeof pending === 'function') {
@@ -5041,6 +5649,14 @@
           fail('signupInviteCode', 'signupInviteCodeError', INVITE_CODE_ERROR);
           $('signupInviteCode').focus();
           $('signupInviteCode').select();
+        } else if (res && res.reason === 'invite_code_used') {
+          fail('signupInviteCode', 'signupInviteCodeError', '이미 사용한 가입코드예요. 새 가입코드를 받아 주세요.');
+          $('signupInviteCode').focus();
+          $('signupInviteCode').select();
+        } else if (res && res.reason === 'invite_code_expired') {
+          fail('signupInviteCode', 'signupInviteCodeError', '만료된 가입코드예요. 새 가입코드를 받아 주세요.');
+          $('signupInviteCode').focus();
+          $('signupInviteCode').select();
         } else if (res && res.reason === 'duplicate') {
           fail('signupId', 'signupIdError', '이미 사용 중인 아이디예요.');
           $('signupId').focus();
@@ -5102,6 +5718,8 @@
     resetAccountSecurityForms();
     openOverlay($('accountOverlay'));
     loadAccountSecurityStatus();
+    loadMyAttendance();
+    loadMySessions();
     const pushBadge = $('pushStatusBadge');
     if (pushBadge) { pushBadge.textContent = '확인 중…'; pushBadge.className = 'acct-status-badge'; }
     refreshPushUi();
@@ -5677,6 +6295,8 @@
         subscriptionDate: info.expires_date,
         subscriptionDaysLeft: info.days_left,
         phone: acc.phone || '',
+        adminNote: acc.admin_note || '',
+        adminAlias: acc.admin_alias || '',
         reviewConnectionStatus: rev.connection_status || 'unlinked',
         reviewEnabled: Boolean(rev.enabled),
         reviewBaeminId: rev.baemin_id || '',
@@ -5718,6 +6338,8 @@
         subscriptionDaysLeft: (acc.days_left === undefined || acc.days_left === null) ? null : Number(acc.days_left),
         subscriptionIsOwner: Boolean(acc.is_owner),
         phone: acc.phone || '',
+        adminNote: acc.admin_note || '',
+        adminAlias: acc.admin_alias || '',
         reviewConnectionStatus: acc.review_connection_status || 'unlinked',
         reviewEnabled: Boolean(acc.review_enabled),
         reviewBaeminId: acc.review_baemin_id || '',
@@ -5803,6 +6425,11 @@
     const info = div('role-row-info');
     const nameRow = div('role-row-name');
     nameRow.append(span('role-row-nick', row.nickname));
+    if (row.adminAlias) {
+      const aliasBadge = span('role-row-alias', `📝 ${row.adminAlias}`);
+      aliasBadge.title = '관리자 전용 별명 (회원 본인에게는 보이지 않아요)';
+      nameRow.append(aliasBadge);
+    }
     const levelClass = row.level === 'owner' ? ' admin owner' : row.level === 'admin' ? ' admin' : row.level === 'vip' ? ' vip' : ' member';
     const levelText = row.level === 'owner' ? '최고 관리자' : row.level === 'admin' ? '관리자' : row.level === 'vip' ? 'VIP' : '일반';
     const badge = span('role-badge' + levelClass, levelText);
@@ -5814,6 +6441,7 @@
     const dateText = joined ? `가입일 ${joined}` : (row.registered ? '가입일 —' : '아직 가입 전');
     info.append(span('role-row-date', dateText));
     if (row.phone) info.append(span('role-row-phone', `📱 ${formatPhoneDisplay(row.phone)}`));
+    if (row.adminNote) info.append(span('role-row-admin-note', `👤 ${row.adminNote}`));
 
     const actionBox = div('role-row-action');
     const selfId = state.session ? normalizeUserId(state.session.userId) : '';
@@ -5855,7 +6483,7 @@
     }
     const main = div('role-row-main');
     main.append(info, actionBox);
-    li.append(main, buildRoleSubRow(row));
+    li.append(main, buildRoleAdminRow(row), buildRoleSubRow(row));
     return li;
   }
 
@@ -6202,6 +6830,1030 @@
     });
   }
 
+  /* ===================== v2.24.0 ⏱️ 알바 출퇴근 =====================
+     · 로그인 회원 누구나 홈 카드 · 프로필에서 한 번 눌러 출근/퇴근 토글
+     · DB public.attendance + attendance_toggle_as / list_my_attendance_as RPC (미리보기는 localStorage)
+     · 관리자는 회원 관리 화면에서 회원별 이번 달 근무일수·누적 시간·최근 기록 확인 */
+  function fmtAttMinutes(mins) {
+    const m = Math.max(0, Math.round(Number(mins) || 0));
+    if (!m) return '0분';
+    const h = Math.floor(m / 60);
+    const r = m % 60;
+    if (!h) return `${r}분`;
+    return r ? `${h}시간 ${r}분` : `${h}시간`;
+  }
+  function fmtAttClock(value) {
+    if (!value) return '';
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return '';
+    const k = new Date(d.getTime() + 9 * 3600 * 1000);
+    const p = (n) => String(n).padStart(2, '0');
+    return `${p(k.getUTCHours())}:${p(k.getUTCMinutes())}`;
+  }
+  function fmtAttDateShort(value) {
+    if (!value) return '';
+    const raw = String(value);
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw);
+    if (m) return `${Number(m[2])}/${Number(m[3])}`;
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return '';
+    const k = new Date(d.getTime() + 9 * 3600 * 1000);
+    return `${k.getUTCMonth() + 1}/${k.getUTCDate()}`;
+  }
+  function attTodaySummaryText(att) {
+    const today = att && att.today ? att.today : null;
+    if (!today) return '출근 기록을 불러오는 중…';
+    if (today.working) return `🟢 근무 중 · ${fmtAttClock(today.clock_in)} 출근${today.memo ? ` · ${today.memo}` : ''}`;
+    if (today.clock_in) return `오늘 ${fmtAttClock(today.clock_in)} 출근 → ${today.clock_out ? fmtAttClock(today.clock_out) + ' 퇴근' : '퇴근 전'} · ${fmtAttMinutes(today.minutes)}`;
+    return '오늘은 아직 출근 기록이 없어요';
+  }
+  function attMonthText(att) {
+    const mo = att && att.month ? att.month : null;
+    if (!mo) return '이번 달 —';
+    return `이번 달 ${mo.work_days}일 · ${fmtAttMinutes(mo.total_minutes)}`;
+  }
+  function isAttendanceHomeOn() {
+    if (!state.session || currentRole() === 'guest') return false;
+    if (state.category === '전체') return !state.navGroup && !state.authorFilter;
+    // 일반·VIP 회원은 첫 화면(자료실 · 원가율 계산)에서도 출퇴근 카드를 볼 수 있어요
+    return state.category === defaultCategoryForRole(currentRole()) && !state.authorFilter;
+  }
+  function renderAttendanceWidgets() {
+    const att = state.attendance;
+    const working = Boolean(att && att.today && att.today.working);
+    const todayText = attTodaySummaryText(att);
+    const monthText = attMonthText(att);
+    const label = working ? '🌙 퇴근' : '⏱️ 출근';
+    const card = $('homeAttendanceCard');
+    if (card) {
+      card.hidden = !isAttendanceHomeOn();
+      const st = $('homeAttStatus'); if (st) st.textContent = todayText;
+      const mo = $('homeAttMonth'); if (mo) mo.textContent = monthText;
+      const btn = $('homeAttToggleBtn');
+      if (btn) { btn.textContent = label; btn.classList.toggle('is-working', working); btn.disabled = Boolean(state.attendanceBusy); }
+    }
+    const badge = $('profileAttBadge');
+    if (badge) {
+      badge.textContent = working ? '근무 중' : (att && att.today && att.today.clock_in ? '퇴근 완료' : '출근 전');
+      badge.className = 'acct-status-badge' + (working ? ' is-on' : ((att && att.today && att.today.clock_in) ? '' : ' is-off'));
+    }
+    const pToday = $('profileAttToday'); if (pToday) pToday.textContent = todayText;
+    const pMonth = $('profileAttMonth'); if (pMonth) pMonth.textContent = monthText;
+    const pBtn = $('profileAttToggleBtn');
+    if (pBtn) { pBtn.textContent = label; pBtn.classList.toggle('is-working', working); pBtn.disabled = Boolean(state.attendanceBusy); }
+  }
+  function renderHomeAttendance() {
+    const card = $('homeAttendanceCard');
+    if (!card) return;
+    card.hidden = !isAttendanceHomeOn();
+    if (card.hidden) return;
+    renderAttendanceWidgets();
+  }
+  let attendanceRequestSeq = 0;
+  async function loadMyAttendance() {
+    if (!state.session) { state.attendance = null; renderAttendanceWidgets(); return null; }
+    const sess = state.session;
+    const seq = ++attendanceRequestSeq;
+    let res = null;
+    try { res = await api.listMyAttendance(PREVIEW_MODE ? sess : sess.token); }
+    catch (e) { res = null; }
+    if (seq !== attendanceRequestSeq) return null;
+    if (!state.session || state.session.userId !== sess.userId) return null;
+    if (res && res.ok) {
+      state.attendance = { today: res.today || null, month: res.month || null, items: Array.isArray(res.items) ? res.items : [], from: res.from, to: res.to };
+    } else {
+      state.attendance = null;
+    }
+    renderAttendanceWidgets();
+    return state.attendance;
+  }
+  async function toggleAttendance(btn) {
+    if (!ensureActiveSession()) return;
+    if (!state.session) { requireLogin(() => toggleAttendance()); return; }
+    if (state.attendanceBusy) return;
+    const sess = state.session;
+    const profileOpen = $('accountOverlay') && !$('accountOverlay').hidden;
+    const memoEl = profileOpen ? $('profileAttMemo') : $('homeAttMemo');
+    const memo = memoEl ? memoEl.value.trim() : '';
+    state.attendanceBusy = true;
+    renderAttendanceWidgets();
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api.attendanceToggle(PREVIEW_MODE ? sess : sess.token, memo);
+      if (res && res.ok) {
+        const prevItems = (state.attendance && state.attendance.items) || [];
+        const rec = res.record;
+        const items = [rec].concat(prevItems.filter((it) => it.id !== rec.id));
+        state.attendance = { today: res.today || null, month: res.month || null, items };
+        if (memoEl) memoEl.value = '';
+        if (res.action === 'out') {
+          const mins = res.today ? res.today.minutes : 0;
+          toast(`퇴근 기록 완료 · ${fmtAttClock(rec.clock_out)} (오늘 ${fmtAttMinutes(mins)})`);
+        } else {
+          toast(`출근 기록 완료 · ${fmtAttClock(rec.clock_in)}`);
+        }
+      } else if (res && res.reason === 'invalid_token') {
+        handleExpiredSession();
+        return;
+      } else if (res && res.reason === 'db_setup') {
+        toast('출퇴근 기능을 쓰려면 서버 DB 마이그레이션이 필요해요.', 'error');
+      } else {
+        toast('출퇴근 기록을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+      }
+    } catch (err) {
+      console.warn('[사장님 톡] 출퇴근 기록 실패', err);
+      toast('출퇴근 기록을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+    } finally {
+      state.attendanceBusy = false;
+      renderAttendanceWidgets();
+    }
+  }
+
+  /* ===================== v2.24.0 🛡️ 로그인 기기 목록 · 강제 로그아웃 ===================== */
+  function deviceInfoFromUA(ua) {
+    const s = String(ua || '');
+    if (!s) return { icon: '💻', label: '알 수 없는 기기' };
+    const ios = /iPhone/i.test(s) ? 'iPhone' : /iPad/i.test(s) ? 'iPad' : /iPod/i.test(s) ? 'iPod' : '';
+    const android = /Android/i.test(s);
+    const windows = /Windows/i.test(s);
+    const mac = /Macintosh|Mac OS X/i.test(s) && !ios;
+    const samsung = /SM-[A-Z0-9]+/i.exec(s);
+    let osLabel = '';
+    if (ios) osLabel = ios;
+    else if (android) osLabel = samsung ? `Galaxy ${samsung[0].toUpperCase()}` : 'Android';
+    else if (windows) osLabel = 'Windows PC';
+    else if (mac) osLabel = 'Mac';
+    else if (/Linux/i.test(s)) osLabel = 'Linux';
+    let br = '';
+    if (/Edg\//i.test(s)) br = 'Edge';
+    else if (/Whale/i.test(s)) br = 'Whale';
+    else if (/KAKAOTALK/i.test(s)) br = '카카오톡';
+    else if (/NAVER/i.test(s)) br = '네이버';
+    else if (/Chrome\//i.test(s) && !/Chromium/i.test(s)) br = 'Chrome';
+    else if (/Firefox\//i.test(s)) br = 'Firefox';
+    else if (/Safari\//i.test(s)) br = 'Safari';
+    const mobile = /Mobile/i.test(s) || Boolean(ios) || android;
+    const icon = (ios || android) ? '📱' : ((mac || windows) ? '💻' : '🖥️');
+    const label = [osLabel || (mobile ? '모바일' : 'PC'), br].filter(Boolean).join(' · ');
+    return { icon, label: label || '알 수 없는 기기' };
+  }
+  function sessionRelativeText(iso) {
+    if (!iso) return '';
+    const t = new Date(iso).getTime();
+    if (Number.isNaN(t)) return '';
+    const diff = Date.now() - t;
+    if (diff < 0) return formatKstDateTime(iso);
+    const min = Math.floor(diff / 60000);
+    if (min < 1) return '방금 전';
+    if (min < 60) return `${min}분 전`;
+    const h = Math.floor(min / 60);
+    if (h < 24) return `${h}시간 전`;
+    return formatKstDateTime(iso);
+  }
+  function renderMySessions() {
+    const list = $('mySessionsList');
+    if (!list) return;
+    const countEl = $('mySessionsCount');
+    const data = state.mySessions;
+    list.textContent = '';
+    if (countEl) countEl.textContent = Array.isArray(data && data.sessions) ? `${data.sessions.length}대` : '—';
+    if (state.mySessionsLoading && !data) {
+      list.append(div('session-empty', '로그인한 기기를 불러오는 중…'));
+      return;
+    }
+    if (state.mySessionsError) {
+      list.append(div('session-empty', state.mySessionsError));
+      return;
+    }
+    const sessions = (data && Array.isArray(data.sessions)) ? data.sessions : [];
+    if (!sessions.length) {
+      list.append(div('session-empty', '표시할 기기가 없어요.'));
+      return;
+    }
+    sessions.forEach((ss) => {
+      const info = deviceInfoFromUA(ss.user_agent);
+      const li = document.createElement('li');
+      li.className = 'session-item' + (ss.is_current ? ' is-current' : '');
+      li.dataset.sessionId = ss.session_id || '';
+      const main = div('session-main');
+      const dev = div('session-device');
+      dev.append(span('session-ic', info.icon), span('session-name', info.label));
+      if (ss.is_current) dev.append(span('session-now', '현재 기기'));
+      const meta = div('session-meta', `로그인 ${formatKstDateTime(ss.created_at)} · 마지막 사용 ${sessionRelativeText(ss.last_seen_at)} · 만료 ${formatKstDateTime(ss.expires_at)}`);
+      main.append(dev, meta);
+      const act = div('session-act');
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn btn-sm ' + (ss.is_current ? 'btn-quiet' : 'btn-danger-outline');
+      if (ss.is_current) {
+        b.textContent = '이 기기 로그아웃';
+        b.dataset.sessionAction = 'logout-current';
+      } else {
+        b.textContent = '로그아웃';
+        b.dataset.sessionAction = 'revoke';
+        b.dataset.sessionId = ss.session_id || '';
+        b.dataset.device = info.label;
+      }
+      act.append(b);
+      li.append(main, act);
+      list.append(li);
+    });
+  }
+  async function loadMySessions() {
+    if (!state.session) return null;
+    const sess = state.session;
+    state.mySessionsLoading = true;
+    state.mySessionsError = '';
+    renderMySessions();
+    try {
+      const res = await api.listMySessions(PREVIEW_MODE ? sess : sess.token);
+      if (!state.session || state.session.userId !== sess.userId) return null;
+      if (res && res.ok) {
+        state.mySessions = res;
+      } else {
+        state.mySessions = null;
+        if (!(res && res.reason === 'invalid_token')) state.mySessionsError = '기기 목록을 불러오지 못했어요.';
+      }
+    } catch (e) {
+      state.mySessions = null;
+      state.mySessionsError = '기기 목록을 불러오지 못했어요.';
+    } finally {
+      state.mySessionsLoading = false;
+      renderMySessions();
+    }
+    return state.mySessions;
+  }
+  async function revokeMySession(sessionId, deviceLabel) {
+    if (!state.session || !sessionId) return;
+    const sess = state.session;
+    try {
+      const res = await api.revokeSession(PREVIEW_MODE ? sess : sess.token, sessionId);
+      if (res && res.ok) {
+        toast(`${deviceLabel || '기기'}를 로그아웃했어요`);
+        await loadMySessions();
+      } else if (res && res.reason === 'cannot_revoke_current') {
+        toast('현재 기기는 여기서 로그아웃할 수 없어요', 'error');
+      } else if (res && res.reason === 'invalid_token') {
+        handleExpiredSession();
+      } else {
+        toast('기기를 로그아웃하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+        await loadMySessions();
+      }
+    } catch (e) {
+      toast('기기를 로그아웃하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+    }
+  }
+  function revokeOtherSessions() {
+    if (!ensureActiveSession() || !state.session) return;
+    const sessions = (state.mySessions && state.mySessions.sessions) || [];
+    const others = sessions.filter((x) => !x.is_current).length;
+    openConfirm({
+      title: others ? `다른 기기 ${others}대를 모두 로그아웃할까요?` : '다른 기기 모두 로그아웃할까요?',
+      desc: '이 기기는 그대로 유지되고, 다른 기기에서는 다시 로그인해야 해요.',
+      okText: '모두 로그아웃',
+      onOk: async () => {
+        const sess = state.session;
+        try {
+          const res = await api.revokeOtherSessions(PREVIEW_MODE ? sess : sess.token);
+          if (res && res.ok) {
+            toast(res.revoked ? `다른 기기 ${res.revoked}대를 로그아웃했어요` : '로그아웃할 다른 기기가 없어요');
+            await loadMySessions();
+          } else if (res && res.reason === 'invalid_token') {
+            handleExpiredSession();
+          } else {
+            toast('다른 기기를 로그아웃하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+          }
+        } catch (e) {
+          toast('다른 기기를 로그아웃하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+        }
+      }
+    });
+  }
+
+  /* ===================== v2.24.0 👤 회원 관리자 메모 · ⏱️ 출퇴근 요약 · 🛡️ 세션 강제 종료 ===================== */
+  function adminAttSummaryFor(userId) {
+    const by = (state.adminAttendance && Array.isArray(state.adminAttendance.by_account)) ? state.adminAttendance.by_account : [];
+    return by.find((x) => x.account_id === userId) || null;
+  }
+  function adminAttItemsFor(userId) {
+    const items = (state.adminAttendance && Array.isArray(state.adminAttendance.items)) ? state.adminAttendance.items : [];
+    return items.filter((x) => x.account_id === userId);
+  }
+  function loadAdminAttendance() {
+    if (!isAdminUser() || !state.session) return Promise.resolve(state.adminAttendance);
+    if (state.adminAttendancePromise) return state.adminAttendancePromise;
+    state.adminAttendanceLoading = true;
+    const sess = state.session;
+    const p = (async () => {
+      try {
+        const res = await api.listAttendanceAsAdmin(PREVIEW_MODE ? sess : sess.token);
+        if (state.session && state.session.userId === sess.userId) {
+          if (res && res.ok) {
+            state.adminAttendance = { from: res.from, to: res.to, items: res.items || [], by_account: res.by_account || [] };
+            state.adminAttendanceError = '';
+          } else if (!(res && res.reason === 'invalid_token')) {
+            state.adminAttendanceError = '출퇴근 기록을 불러오지 못했어요.';
+          }
+        }
+      } catch (e) {
+        state.adminAttendanceError = '출퇴근 기록을 불러오지 못했어요.';
+      } finally {
+        state.adminAttendanceLoading = false;
+        state.adminAttendancePromise = null;
+      }
+      return state.adminAttendance;
+    })();
+    state.adminAttendancePromise = p;
+    return p;
+  }
+  async function saveAdminNote(userId) {
+    if (!ensureActiveSession() || !isAdminUser() || !state.session) return;
+    const aliasEl = document.querySelector(`[data-admin-note-alias="${userId}"]`);
+    const noteEl = document.querySelector(`[data-admin-note-text="${userId}"]`);
+    const alias = aliasEl ? aliasEl.value.trim() : '';
+    const note = noteEl ? noteEl.value.trim() : '';
+    const sess = state.session;
+    try {
+      const res = await api.setAccountAdminNoteAsAdmin(PREVIEW_MODE ? sess : sess.token, userId, note, alias);
+      if (res && res.ok) {
+        if (Array.isArray(state.roleAccounts)) {
+          state.roleAccounts = state.roleAccounts.map((a) => normalizeUserId(a.user_id) === userId
+            ? Object.assign({}, a, { admin_note: res.admin_note || '', admin_alias: res.admin_alias || '' })
+            : a);
+        }
+        state.adminNoteEditing = null;
+        renderRoleList();
+        toast(`@${userId} 메모를 저장했어요`);
+      } else if (res && res.reason === 'invalid_token') {
+        handleExpiredSession();
+      } else {
+        toast('메모를 저장하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+      }
+    } catch (e) {
+      toast('메모를 저장하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+    }
+  }
+  async function loadAdminSessions(userId) {
+    if (!isAdminUser() || !state.session) return;
+    const sess = state.session;
+    const cur = state.adminSessions[userId] || {};
+    state.adminSessions = Object.assign({}, state.adminSessions, { [userId]: { loading: true, items: cur.items || [], error: '' } });
+    renderRoleList();
+    let next;
+    try {
+      const res = await api.listAccountSessionsAsAdmin(PREVIEW_MODE ? sess : sess.token, userId);
+      if (!state.session || state.session.userId !== sess.userId) return;
+      if (res && res.ok) next = { loading: false, items: res.sessions || [], error: '' };
+      else next = { loading: false, items: [], error: (res && res.reason === 'forbidden') ? '관리자만 볼 수 있어요.' : '기기 목록을 불러오지 못했어요.' };
+    } catch (e) {
+      next = { loading: false, items: [], error: '기기 목록을 불러오지 못했어요.' };
+    }
+    state.adminSessions = Object.assign({}, state.adminSessions, { [userId]: next });
+    renderRoleList();
+  }
+  async function revokeAdminSession(userId, sessionId, deviceLabel) {
+    if (!state.session || !isAdminUser() || !sessionId) return;
+    const sess = state.session;
+    try {
+      const res = await api.revokeAccountSessionAsAdmin(PREVIEW_MODE ? sess : sess.token, userId, sessionId);
+      if (res && res.ok) {
+        toast(`@${userId} · ${deviceLabel || '기기'} 로그인을 강제 종료했어요`);
+        await loadAdminSessions(userId);
+      } else if (res && res.reason === 'cannot_revoke_current') {
+        toast('현재 기기 세션은 여기서 종료할 수 없어요', 'error');
+      } else if (res && res.reason === 'invalid_token') {
+        handleExpiredSession();
+      } else {
+        toast('기기 세션을 강제 종료하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+      }
+    } catch (e) {
+      toast('기기 세션을 강제 종료하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+    }
+  }
+  function requestRevokeAllAdminSessions(userId, nickname) {
+    if (!isAdminUser()) return;
+    const label = nickname && nickname !== userId ? `${nickname} (@${userId})` : `@${userId}`;
+    openConfirm({
+      title: `${label} 회원의 모든 기기를 강제 로그아웃할까요?`,
+      desc: '그 회원은 모든 기기에서 즉시 로그아웃되고 다시 로그인해야 해요.',
+      okText: '모두 강제 로그아웃',
+      onOk: async () => {
+        const sess = state.session;
+        try {
+          const res = await api.revokeAllAccountSessionsAsAdmin(PREVIEW_MODE ? sess : sess.token, userId);
+          if (res && res.ok) {
+            toast(`${label} 회원의 기기 ${res.revoked || 0}대를 강제 로그아웃했어요`);
+            await loadAdminSessions(userId);
+          } else if (res && res.reason === 'owner_locked') {
+            toast('최고 관리자 세션은 강제 종료할 수 없어요', 'error');
+          } else if (res && res.reason === 'cannot_revoke_self') {
+            toast('본인 세션은 프로필의 기기 목록에서 로그아웃해 주세요', 'error');
+          } else if (res && res.reason === 'invalid_token') {
+            handleExpiredSession();
+          } else {
+            toast('강제 로그아웃하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+          }
+        } catch (e) {
+          toast('강제 로그아웃하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+        }
+      }
+    });
+  }
+  function buildRoleAdminRow(row) {
+    const wrap = div('role-admin-wrap');
+    const userId = row.userId;
+    const bar = div('role-admin-row');
+    const att = adminAttSummaryFor(userId);
+    const attText = att
+      ? `⏱️ 이번 달 ${att.work_days}일 · ${fmtAttMinutes(att.total_minutes)}${att.working ? ' · 근무 중' : ''}`
+      : '⏱️ 이번 달 출퇴근 없음';
+    const attEl = span('role-admin-att' + (att && att.working ? ' is-working' : ''), attText);
+    attEl.dataset.adminAttSummary = userId;
+    bar.append(attEl);
+    const btns = div('role-admin-btns');
+    const mk = (action, label, title) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn btn-sm btn-quiet role-admin-btn';
+      b.textContent = label;
+      b.title = title || label;
+      b.dataset.roleAction = action;
+      b.dataset.userId = userId;
+      b.dataset.nickname = row.nickname || '';
+      return b;
+    };
+    btns.append(
+      mk('note-edit', '📝 메모', '관리자 전용 별명·메모'),
+      mk('att-toggle', (state.adminAttOpen === userId ? '⏱️ 기록 닫기' : '⏱️ 출퇴근 기록'), '이번 달 출퇴근 기록'),
+      mk('sessions-toggle', (state.adminSessions[userId] ? '🛡️ 기기 닫기' : '🛡️ 기기'), '로그인한 기기·강제 로그아웃')
+    );
+    bar.append(btns);
+    wrap.append(bar);
+
+    if (state.adminNoteEditing === userId) {
+      const form = div('admin-note-form');
+      form.dataset.adminNoteForm = userId;
+      const alias = document.createElement('input');
+      alias.className = 'input admin-note-input admin-note-alias';
+      alias.type = 'text';
+      alias.maxLength = 20;
+      alias.placeholder = '별명 (관리자만 · 예: 알바생)';
+      alias.value = row.adminAlias || '';
+      alias.dataset.adminNoteAlias = userId;
+      alias.setAttribute('aria-label', `${row.nickname} 관리자 별명`);
+      const note = document.createElement('input');
+      note.className = 'input admin-note-input admin-note-text';
+      note.type = 'text';
+      note.maxLength = 120;
+      note.placeholder = '메모 (예: 지인 · 직원 · 거래처)';
+      note.value = row.adminNote || '';
+      note.dataset.adminNoteText = userId;
+      note.setAttribute('aria-label', `${row.nickname} 관리자 메모`);
+      const save = document.createElement('button');
+      save.type = 'button';
+      save.className = 'btn btn-sm btn-primary';
+      save.textContent = '저장';
+      save.dataset.roleAction = 'note-save';
+      save.dataset.userId = userId;
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'btn btn-sm btn-quiet';
+      cancel.textContent = '취소';
+      cancel.dataset.roleAction = 'note-cancel';
+      cancel.dataset.userId = userId;
+      form.append(alias, note, save, cancel);
+      wrap.append(form);
+    }
+
+    if (state.adminAttOpen === userId) {
+      const panel = div('admin-att-panel');
+      const rangeText = state.adminAttendance && state.adminAttendance.from ? `${state.adminAttendance.from} ~ ${state.adminAttendance.to}` : '이번 달';
+      panel.append(div('admin-att-panel-head', `⏱️ ${row.nickname} · ${rangeText}`));
+      const items = adminAttItemsFor(userId);
+      if (!items.length) {
+        panel.append(div('admin-att-empty', '이 기간 출퇴근 기록이 없어요.'));
+      } else {
+        const ul = document.createElement('ul');
+        ul.className = 'admin-att-list';
+        items.slice(0, 8).forEach((it) => {
+          const rowEl = document.createElement('li');
+          rowEl.className = 'admin-att-item' + (it.working ? ' is-working' : '');
+          rowEl.append(
+            span('admin-att-when', `${fmtAttDateShort(it.work_date)} ${fmtAttClock(it.clock_in)} ~ ${it.working ? '근무 중' : fmtAttClock(it.clock_out)}`),
+            span('admin-att-mins', fmtAttMinutes(it.minutes))
+          );
+          if (it.memo) rowEl.append(span('admin-att-memo', `· ${it.memo}`));
+          ul.append(rowEl);
+        });
+        panel.append(ul);
+        if (items.length > 8) panel.append(div('admin-att-more', `최근 8건 표시 · 전체 ${items.length}건`));
+      }
+      wrap.append(panel);
+    }
+
+    const sessState = state.adminSessions[userId];
+    if (sessState) {
+      const panel = div('admin-sessions-panel');
+      const head = div('admin-sessions-head');
+      head.append(span('admin-sessions-title', `🛡️ ${row.nickname} 로그인 기기`));
+      if (!sessState.loading && !sessState.error && !isOwnerId(userId) && normalizeUserId(state.session && state.session.userId) !== userId) {
+        const allBtn = document.createElement('button');
+        allBtn.type = 'button';
+        allBtn.className = 'btn btn-sm btn-danger-outline';
+        allBtn.textContent = '모두 강제 로그아웃';
+        allBtn.dataset.roleAction = 'sessions-revoke-all';
+        allBtn.dataset.userId = userId;
+        allBtn.dataset.nickname = row.nickname || '';
+        head.append(allBtn);
+      }
+      panel.append(head);
+      if (sessState.loading) {
+        panel.append(div('admin-sessions-empty', '기기를 불러오는 중…'));
+      } else if (sessState.error) {
+        panel.append(div('admin-sessions-empty', sessState.error));
+      } else if (!(sessState.items || []).length) {
+        panel.append(div('admin-sessions-empty', '활성 세션이 없어요.'));
+      } else {
+        const ul = document.createElement('ul');
+        ul.className = 'admin-session-list';
+        sessState.items.forEach((ss) => {
+          const info = deviceInfoFromUA(ss.user_agent);
+          const it = document.createElement('li');
+          it.className = 'admin-session-item';
+          it.append(span('admin-session-text', `${info.icon} ${info.label} · 로그인 ${formatKstDateTime(ss.created_at)} · 최근 ${sessionRelativeText(ss.last_seen_at)}${ss.is_current ? ' · 현재 기기' : ''}`));
+          if (!ss.is_current) {
+            const rb = document.createElement('button');
+            rb.type = 'button';
+            rb.className = 'btn btn-sm btn-danger-outline';
+            rb.textContent = '강제 로그아웃';
+            rb.dataset.roleAction = 'session-revoke';
+            rb.dataset.userId = userId;
+            rb.dataset.sessionId = ss.session_id || '';
+            rb.dataset.device = info.label;
+            it.append(rb);
+          }
+          ul.append(it);
+        });
+        panel.append(ul);
+      }
+      wrap.append(panel);
+    }
+    return wrap;
+  }
+
+  /* ===================== v2.24.0 🎟️ 가입코드 일회용 · 만료 설정 ===================== */
+  function signupCodeStatusInfo(it) {
+    if (it.status === 'used') return { cls: 'used', text: '사용됨' };
+    if (it.status === 'expired') return { cls: 'expired', text: '만료됨' };
+    return { cls: 'active', text: '사용 가능' };
+  }
+  function signupCodeFailureMessage(reason) {
+    if (reason === 'invalid_code') return '가입코드는 4~32자 영문·숫자·-·_ 만 쓸 수 있어요.';
+    if (reason === 'duplicate_code') return '이미 있는 가입코드(또는 기존 고정 코드)와 겹쳐요.';
+    if (reason === 'invalid_expiry') return '만료 일시는 지금보다 뒤여야 해요.';
+    if (reason === 'forbidden') return '관리자만 가입코드를 만들 수 있어요.';
+    if (reason === 'db_setup') return '서버 DB 마이그레이션을 먼저 실행해 주세요.';
+    return '가입코드를 만들지 못했어요. 잠시 후 다시 시도해 주세요.';
+  }
+  function genNumericCode(len) {
+    const n = len || 6;
+    let out = '';
+    for (let i = 0; i < n; i += 1) out += String(Math.floor(Math.random() * 10));
+    return out;
+  }
+  async function loadSignupCodes() {
+    if (!isAdminUser() || !state.session) return;
+    if (state.signupCodesLoading) return;
+    const sess = state.session;
+    state.signupCodesLoading = true;
+    state.signupCodeError = '';
+    renderSignupCodes();
+    try {
+      const res = await api.listSignupCodesAsAdmin(PREVIEW_MODE ? sess : sess.token);
+      if (!state.session || state.session.userId !== sess.userId) return;
+      if (res && res.ok) {
+        state.signupCodes = res;
+      } else if (res && res.reason === 'invalid_token') {
+        handleExpiredSession();
+        return;
+      } else {
+        state.signupCodes = null;
+        state.signupCodeError = '가입코드 목록을 불러오지 못했어요.';
+      }
+    } catch (e) {
+      state.signupCodes = null;
+      state.signupCodeError = '가입코드 목록을 불러오지 못했어요.';
+    } finally {
+      state.signupCodesLoading = false;
+      renderSignupCodes();
+    }
+  }
+  function renderSignupCodes() {
+    const list = $('signupCodeList');
+    if (!list) return;
+    list.textContent = '';
+    const createdBox = $('signupCodeCreated');
+    if (createdBox) {
+      createdBox.hidden = !state.signupCodeCreated;
+      const v = $('signupCodeCreatedValue');
+      if (v) v.textContent = state.signupCodeCreated || '';
+    }
+    const errEl = $('signupCodeError');
+    if (errEl) errEl.textContent = state.signupCodeError || '';
+    if (state.signupCodesLoading && !state.signupCodes) {
+      list.append(div('code-empty', '가입코드를 불러오는 중…'));
+      return;
+    }
+    const items = state.signupCodes && Array.isArray(state.signupCodes.items) ? state.signupCodes.items : null;
+    if (!items) {
+      list.append(div('code-empty', state.signupCodeError || '가입코드 목록이 아직 없어요.'));
+      return;
+    }
+    if (!items.length) {
+      list.append(div('code-empty', '아직 만든 가입코드가 없어요. 위에서 새 코드를 만들어 보세요.'));
+      return;
+    }
+    items.forEach((it) => {
+      const li = document.createElement('li');
+      li.className = 'code-item';
+      li.dataset.codeId = it.id || '';
+      const top = div('code-item-top');
+      const prev = span('code-preview', it.preview || '****');
+      prev.title = '가입코드 (가운데 가림)';
+      top.append(prev);
+      const st = signupCodeStatusInfo(it);
+      top.append(span('code-status code-status--' + st.cls, st.text));
+      top.append(span('code-kind', it.one_time ? '일회용' : '기간 내 여러 번'));
+      if (it.memo) top.append(span('code-memo', it.memo));
+      li.append(top);
+      const meta = div('code-meta', `${it.expires_at ? `만료 ${formatKstDateTime(it.expires_at)}` : '만료 없음'} · 만든 날 ${formatKstDateTime(it.created_at)}`);
+      li.append(meta);
+      if (it.used_by_user_id || Number(it.used_count) > 0) {
+        const who = it.used_by_nickname ? `${it.used_by_nickname} (@${it.used_by_user_id})` : `@${it.used_by_user_id}`;
+        let txt = `사용한 회원: ${who}`;
+        if (it.used_at) txt += ` · ${formatKstDateTime(it.used_at)}`;
+        if (Number(it.used_count) > 1) txt += ` · ${it.used_count}명 사용`;
+        li.append(div('code-used', txt));
+      }
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'btn btn-sm btn-quiet code-del';
+      del.textContent = '삭제';
+      del.dataset.codeAction = 'delete';
+      del.dataset.codeId = it.id || '';
+      del.dataset.codePreview = it.preview || '';
+      li.append(del);
+      list.append(li);
+    });
+  }
+  async function createSignupCodeFromForm(event) {
+    if (event) event.preventDefault();
+    if (!ensureActiveSession() || !state.session || !isAdminUser()) return;
+    const errEl = $('signupCodeError');
+    if (errEl) errEl.textContent = '';
+    const input = $('signupCodeInput');
+    const memoEl = $('signupCodeMemo');
+    const oneEl = $('signupCodeOneTime');
+    const expEl = $('signupCodeExpires');
+    let code = input ? input.value.trim() : '';
+    if (!code) {
+      code = genNumericCode(6);
+      if (input) input.value = code;
+    }
+    if (!/^[A-Za-z0-9_-]{4,32}$/.test(code)) {
+      if (errEl) errEl.textContent = signupCodeFailureMessage('invalid_code');
+      if (input) input.focus();
+      return;
+    }
+    const expiresIso = expEl && expEl.value ? isoFromKstInput(expEl.value) : null;
+    const sess = state.session;
+    const btn = $('signupCodeCreateBtn');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api.createSignupCodeAsAdmin(PREVIEW_MODE ? sess : sess.token, {
+        code,
+        memo: memoEl ? memoEl.value.trim() : '',
+        oneTime: oneEl ? oneEl.checked : true,
+        expiresAt: expiresIso
+      });
+      if (res && res.ok) {
+        state.signupCodeCreated = res.code || code;
+        if (input) input.value = '';
+        if (memoEl) memoEl.value = '';
+        if (expEl) expEl.value = '';
+        if (oneEl) oneEl.checked = true;
+        toast(`가입코드 ${res.preview || ''} 를 만들었어요`);
+        await loadSignupCodes();
+      } else if (res && res.reason === 'invalid_token') {
+        handleExpiredSession();
+      } else if (errEl) {
+        errEl.textContent = signupCodeFailureMessage(res && res.reason);
+      }
+    } catch (e) {
+      if (errEl) errEl.textContent = signupCodeFailureMessage('unknown');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+  async function deleteSignupCode(id, preview) {
+    if (!state.session || !isAdminUser() || !id) return;
+    const sess = state.session;
+    try {
+      const res = await api.deleteSignupCodeAsAdmin(PREVIEW_MODE ? sess : sess.token, id);
+      if (res && res.ok) {
+        toast(`가입코드 ${preview || ''} 를 삭제했어요`);
+        await loadSignupCodes();
+      } else if (res && res.reason === 'invalid_token') {
+        handleExpiredSession();
+      } else {
+        state.signupCodeError = '가입코드를 삭제하지 못했어요.';
+        renderSignupCodes();
+      }
+    } catch (e) {
+      state.signupCodeError = '가입코드를 삭제하지 못했어요.';
+      renderSignupCodes();
+    }
+  }
+
+  /* ===================== v2.24.0 📣 전체 공지 (관리자 설정 · 회원 팝업) ===================== */
+  function kstInputFromIso(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const k = new Date(d.getTime() + 9 * 3600 * 1000);
+    const p = (n) => String(n).padStart(2, '0');
+    return `${k.getUTCFullYear()}-${p(k.getUTCMonth() + 1)}-${p(k.getUTCDate())}T${p(k.getUTCHours())}:${p(k.getUTCMinutes())}`;
+  }
+  function isoFromKstInput(val) {
+    const raw = String(val || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(raw)) return null;
+    const base = raw.length >= 19 ? raw.slice(0, 19) : `${raw.slice(0, 16)}:00`;
+    const d = new Date(`${base}+09:00`);
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  }
+  function noticeStatusLabel(st) {
+    if (st === 'live') return '공지 중';
+    if (st === 'scheduled') return '예정';
+    if (st === 'ended') return '기간 종료';
+    return '꺼짐';
+  }
+  function noticeRoleLabel(r) {
+    if (r === 'vip') return 'VIP 이상';
+    if (r === 'admin') return '관리자만';
+    return '전체 회원';
+  }
+  function siteNoticeFailureMessage(reason) {
+    if (reason === 'invalid_body') return '공지 문구는 1~1000자로 입력해 주세요.';
+    if (reason === 'invalid_period') return '종료 일시는 시작 일시보다 뒤여야 해요.';
+    if (reason === 'invalid_role') return '대상 등급이 올바르지 않아요.';
+    if (reason === 'forbidden') return '관리자만 공지를 설정할 수 있어요.';
+    if (reason === 'not_found') return '이미 삭제된 공지예요.';
+    if (reason === 'db_setup') return '서버 DB 마이그레이션을 먼저 실행해 주세요.';
+    return '공지를 저장하지 못했어요. 잠시 후 다시 시도해 주세요.';
+  }
+  function noticeFormReset() {
+    const set = (id, v) => { const el = $(id); if (el) el.value = v; };
+    set('siteNoticeId', '');
+    set('siteNoticeBody', '');
+    set('siteNoticeStart', '');
+    set('siteNoticeEnd', '');
+    const r = $('siteNoticeRole');
+    if (r) r.value = 'member';
+    const a = $('siteNoticeActive');
+    if (a) a.checked = true;
+    const e = $('siteNoticeError');
+    if (e) e.textContent = '';
+    state.siteNoticeEditing = null;
+  }
+  async function loadSiteNotices() {
+    if (!isAdminUser() || !state.session) return;
+    if (state.siteNoticesLoading) return;
+    const sess = state.session;
+    state.siteNoticesLoading = true;
+    state.siteNoticeError = '';
+    renderSiteNotices();
+    try {
+      const res = await api.listSiteNoticesAsAdmin(PREVIEW_MODE ? sess : sess.token);
+      if (!state.session || state.session.userId !== sess.userId) return;
+      if (res && res.ok) {
+        state.siteNotices = res;
+      } else if (res && res.reason === 'invalid_token') {
+        handleExpiredSession();
+        return;
+      } else {
+        state.siteNotices = null;
+        state.siteNoticeError = '공지 목록을 불러오지 못했어요.';
+      }
+    } catch (e) {
+      state.siteNotices = null;
+      state.siteNoticeError = '공지 목록을 불러오지 못했어요.';
+    } finally {
+      state.siteNoticesLoading = false;
+      renderSiteNotices();
+    }
+  }
+  function renderSiteNotices() {
+    const list = $('siteNoticeList');
+    if (!list) return;
+    list.textContent = '';
+    const errEl = $('siteNoticeError');
+    if (errEl && state.siteNoticeError && !errEl.textContent) errEl.textContent = state.siteNoticeError;
+    if (state.siteNoticesLoading && !state.siteNotices) {
+      list.append(div('notice-empty', '공지를 불러오는 중…'));
+      return;
+    }
+    const items = state.siteNotices && Array.isArray(state.siteNotices.items) ? state.siteNotices.items : null;
+    if (!items) {
+      list.append(div('notice-empty', state.siteNoticeError || '아직 만든 공지가 없어요.'));
+      return;
+    }
+    if (!items.length) {
+      list.append(div('notice-empty', '아직 만든 공지가 없어요. 위에서 첫 공지를 만들어 보세요.'));
+      return;
+    }
+    items.forEach((n) => {
+      const li = document.createElement('li');
+      li.className = 'notice-item';
+      li.dataset.noticeId = String(n.id);
+      li.dataset.noticeStatus = n.status || '';
+      const top = div('notice-item-top');
+      top.append(span('notice-status notice-status--' + (n.status || 'off'), noticeStatusLabel(n.status)));
+      top.append(span('notice-role', noticeRoleLabel(n.min_role)));
+      const period = [];
+      if (n.starts_at) period.push(formatKstDateTime(n.starts_at));
+      if (n.ends_at) period.push(`~ ${formatKstDateTime(n.ends_at)}`);
+      else period.push('~ 무기한');
+      top.append(span('notice-period', period.join(' ')));
+      li.append(top);
+      li.append(div('notice-item-body', n.body || ''));
+      const actions = div('notice-item-actions');
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'btn btn-sm btn-quiet';
+      edit.textContent = '수정';
+      edit.dataset.noticeAction = 'edit';
+      edit.dataset.noticeId = String(n.id);
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'btn btn-sm btn-quiet';
+      del.textContent = '삭제';
+      del.dataset.noticeAction = 'delete';
+      del.dataset.noticeId = String(n.id);
+      actions.append(edit, del);
+      li.append(actions);
+      list.append(li);
+    });
+  }
+  async function saveSiteNoticeFromForm(event) {
+    if (event) event.preventDefault();
+    if (!ensureActiveSession() || !state.session || !isAdminUser()) return;
+    const errEl = $('siteNoticeError');
+    if (errEl) errEl.textContent = '';
+    const bodyEl = $('siteNoticeBody');
+    const body = bodyEl ? bodyEl.value.trim() : '';
+    if (!body) {
+      if (errEl) errEl.textContent = '공지 문구를 입력해 주세요.';
+      if (bodyEl) bodyEl.focus();
+      return;
+    }
+    const startVal = $('siteNoticeStart') ? $('siteNoticeStart').value : '';
+    const endVal = $('siteNoticeEnd') ? $('siteNoticeEnd').value : '';
+    const startsIso = startVal ? isoFromKstInput(startVal) : null;
+    const endsIso = endVal ? isoFromKstInput(endVal) : null;
+    if (endsIso && startsIso && new Date(endsIso).getTime() <= new Date(startsIso).getTime()) {
+      if (errEl) errEl.textContent = '종료 일시는 시작 일시보다 뒤여야 해요.';
+      return;
+    }
+    const idVal = $('siteNoticeId') ? $('siteNoticeId').value.trim() : '';
+    const input = {
+      id: idVal || null,
+      body,
+      startsAt: startsIso,
+      endsAt: endsIso,
+      minRole: $('siteNoticeRole') ? $('siteNoticeRole').value : 'member',
+      active: $('siteNoticeActive') ? $('siteNoticeActive').checked : true
+    };
+    const sess = state.session;
+    const btn = $('siteNoticeSaveBtn');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api.setSiteNoticeAs(PREVIEW_MODE ? sess : sess.token, input);
+      if (res && res.ok) {
+        toast('전체 공지를 저장했어요');
+        noticeFormReset();
+        await loadSiteNotices();
+      } else if (res && res.reason === 'invalid_token') {
+        handleExpiredSession();
+      } else if (errEl) {
+        errEl.textContent = siteNoticeFailureMessage(res && res.reason);
+      }
+    } catch (e) {
+      if (errEl) errEl.textContent = siteNoticeFailureMessage('unknown');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+  function editSiteNotice(id) {
+    const items = state.siteNotices && Array.isArray(state.siteNotices.items) ? state.siteNotices.items : [];
+    const n = items.find((x) => String(x.id) === String(id));
+    if (!n) return;
+    state.siteNoticeEditing = String(n.id);
+    const set = (eid, v) => { const el = $(eid); if (el) el.value = v; };
+    set('siteNoticeId', String(n.id));
+    set('siteNoticeBody', n.body || '');
+    set('siteNoticeStart', kstInputFromIso(n.starts_at));
+    set('siteNoticeEnd', kstInputFromIso(n.ends_at));
+    const r = $('siteNoticeRole');
+    if (r) r.value = n.min_role || 'member';
+    const a = $('siteNoticeActive');
+    if (a) a.checked = n.active !== false;
+    const e = $('siteNoticeError');
+    if (e) e.textContent = '';
+    const b = $('siteNoticeBody');
+    if (b) b.focus();
+  }
+  async function deleteSiteNoticeById(id) {
+    if (!state.session || !isAdminUser()) return;
+    const sess = state.session;
+    try {
+      const res = await api.deleteSiteNoticeAsAdmin(PREVIEW_MODE ? sess : sess.token, id);
+      if (res && res.ok) {
+        toast('공지를 삭제했어요');
+        await loadSiteNotices();
+      } else if (res && res.reason === 'invalid_token') {
+        handleExpiredSession();
+      } else {
+        const e = $('siteNoticeError');
+        if (e) e.textContent = '공지를 삭제하지 못했어요.';
+      }
+    } catch (e) {
+      const el = $('siteNoticeError');
+      if (el) el.textContent = '공지를 삭제하지 못했어요.';
+    }
+  }
+  function noticeAckKey(notice) {
+    return `${notice.id}|${notice.updated_at || notice.starts_at || ''}`;
+  }
+  function noticeAckStorageKey(userId) {
+    return `bossTalk.noticeAck.v1.${normalizeUserId(userId || '')}`;
+  }
+  function readNoticeAck(userId) {
+    try { return localStorage.getItem(noticeAckStorageKey(userId)) || ''; } catch (e) { return ''; }
+  }
+  function writeNoticeAck(userId, val) {
+    try { localStorage.setItem(noticeAckStorageKey(userId), val); } catch (e) { /* 무시 */ }
+  }
+  async function checkActiveNotice() {
+    if (!state.session || currentRole() === 'guest') return;
+    const sess = state.session;
+    let res = null;
+    try { res = await api.getActiveNotice(PREVIEW_MODE ? sess : sess.token); }
+    catch (e) { return; }
+    if (!res || !res.ok || !res.notice) return;
+    if (!state.session || state.session.userId !== sess.userId) return;
+    const key = noticeAckKey(res.notice);
+    if (readNoticeAck(sess.userId) === key) return;
+    showNoticePopup(res.notice, key);
+  }
+  function showNoticePopup(notice, key) {
+    state.noticePopup = { notice, key };
+    const body = $('noticePopupBody');
+    if (body) body.textContent = notice.body || '';
+    const per = $('noticePopupPeriod');
+    if (per) {
+      const parts = [];
+      if (notice.starts_at) parts.push(formatKstDateTime(notice.starts_at));
+      if (notice.ends_at) parts.push(`~ ${formatKstDateTime(notice.ends_at)}`);
+      per.textContent = parts.join(' ');
+      per.hidden = !parts.length;
+    }
+    const ov = $('noticeOverlay');
+    if (ov) openOverlay(ov);
+  }
+  function ackNotice() {
+    const pop = state.noticePopup;
+    if (pop && state.session) writeNoticeAck(state.session.userId, pop.key);
+    state.noticePopup = null;
+    const ov = $('noticeOverlay');
+    if (ov && !ov.hidden) closeOverlay(ov);
+  }
+
+  /* 회원 관리 탭 전환 (👥 회원 관리 · 🎟️ 가입코드 · 📣 전체 공지) */
+  function setRoleTab(tab) {
+    const t = (tab === 'codes' || tab === 'notice') ? tab : 'members';
+    state.roleTab = t;
+    document.querySelectorAll('#roleTabs .role-tab').forEach((b) => {
+      const on = b.dataset.roleTab === t;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-selected', String(on));
+      b.tabIndex = on ? 0 : -1;
+    });
+    document.querySelectorAll('#roleOverlay [data-role-panel]').forEach((p) => { p.hidden = p.dataset.rolePanel !== t; });
+    if (t === 'codes') loadSignupCodes();
+    else if (t === 'notice') loadSiteNotices();
+    else if (state.session) loadAdminAttendance().then(() => { if (state.roleTab === 'members' && !$('roleOverlay').hidden) renderRoleList(); });
+  }
+
   function openRoleModal() {
     if (!ensureActiveSession()) return;
     if (!isAdminUser()) {
@@ -6209,13 +7861,21 @@
       return;
     }
     state.roleQuery = '';
+    state.adminNoteEditing = null;
+    state.adminAttOpen = null;
+    state.adminSessions = {};
+    state.signupCodeCreated = '';
+    state.signupCodeError = '';
+    noticeFormReset();
     const search = $('roleSearchInput');
     if (search) search.value = '';
     $('roleAddError').textContent = '';
     $('roleAddInput').classList.remove('invalid');
+    setRoleTab('members');
     renderRoleList();
     openOverlay($('roleOverlay'));
     if (!PREVIEW_MODE) loadAccountsFromServer();
+    loadAdminAttendance().then(() => { if (state.roleTab === 'members' && !$('roleOverlay').hidden) renderRoleList(); });
   }
 
   async function handleRoleAddSubmit(event) {
@@ -8522,6 +10182,7 @@
           $('boardOverlay').hidden && $('submenuOverlay').hidden && $('installOverlay').hidden &&
           $('recipeOverlay').hidden && $('memoOverlay').hidden && $('compOverlay').hidden &&
           $('subOverlay').hidden && $('consentOverlay').hidden &&
+          (!$('noticeOverlay') || $('noticeOverlay').hidden) &&
           (!$('secondPwOverlay') || $('secondPwOverlay').hidden) &&
           (!$('btGroupOverlay') || $('btGroupOverlay').hidden)) {
         document.body.classList.remove('modal-open');
@@ -8695,7 +10356,7 @@
     const bannerSpan = document.querySelector('#resourceBanner .resource-banner-text span');
     if (bannerSpan) bannerSpan.textContent = `서식·가이드·메뉴 사진처럼 도움이 되는 파일을 자유롭게 올려주세요. 최대 ${mb}MB.`;
     const resZoneSmall = document.querySelector('#resourceFileZone .file-zone-text small');
-    if (resZoneSmall) resZoneSmall.textContent = `jpg · png · pdf · hwp · xlsx · zip 등 · 최대 ${mb}MB`;
+    if (resZoneSmall) resZoneSmall.textContent = `jpg · heic · png · pdf · hwp · xlsx · zip 등 · 최대 ${mb}MB (사진은 자동 압축)`;
     const compZoneSmall = document.querySelector('#composeFileZone .file-zone-text small');
     if (compZoneSmall) compZoneSmall.textContent = `이미지·문서 첨부 · 최대 ${mb}MB · 1개`;
     const recipeZoneSmall = document.querySelector('#recipeFileZone .file-zone-text small');
@@ -10414,6 +12075,8 @@
     // v2.17.0: 홈 다음 입금 D-day 배지 · 매장 상태 카드
     renderHomePayoutBadge();
     renderHomeStoreCard();
+    // v2.24.0 ⏱️ 홈 오늘 출퇴근 카드 (로그인 회원)
+    renderHomeAttendance();
     // v2.22.0 🏠 홈 꾸미기 바 (관리자 · 전체 탭 · 묶음/작성자 필터 없을 때만)
     renderHomeLayoutBar();
     const afBarReset = $('authorFilterBar');
@@ -12675,6 +14338,8 @@
     const guestGate = $('guestGate');
     const bar = $('homeLayoutBar');
     let anchor = hero;
+    const attCard = $('homeAttendanceCard');
+    if (attCard && attCard.parentNode === fv) { anchor.after(attCard); anchor = attCard; }
     if (guestGate && guestGate.parentNode === fv) { anchor.after(guestGate); anchor = guestGate; }
     if (bar && bar.parentNode === fv) { anchor.after(bar); anchor = bar; }
     layout.order.forEach((id) => {
@@ -13935,7 +15600,7 @@
       const accepted = files.slice(0, room);
       input.disabled = true;
       for (const f of accepted) {
-        if (!/^image\//i.test(String(f.type || ''))) { err.textContent = '이미지 파일만 붙일 수 있어요.'; continue; }
+        if (!isImageLikeFile(f)) { err.textContent = '이미지 파일만 붙일 수 있어요.'; continue; }
         try {
           const im = await compressCommentImageFile(f);
           if ((draft.images || []).length >= COMMENT_IMAGE_LIMIT) break;
@@ -15741,9 +17406,11 @@
     }
 
     const info = div('file-info');
+    let subText = `${(picked.ext || 'file').toUpperCase()} · ${formatBytes(picked.size)}`;
+    if (picked.originalName && picked.originalName !== picked.name) subText += ` · 원본 ${picked.originalName} ${formatBytes(picked.originalSize)} 에서 변환`;
     info.append(
       span('file-name', picked.name),
-      span('file-sub', `${(picked.ext || 'file').toUpperCase()} · ${formatBytes(picked.size)}`)
+      span('file-sub', subText)
     );
 
     const remove = document.createElement('button');
@@ -15763,18 +17430,69 @@
     box.append(info, remove);
   }
 
+  function setPickedFile(kind, picked) {
+    if (kind === 'resource') state.resourceFile = picked;
+    else if (kind === 'recipe') state.recipeFile = picked;
+    else state.composeFile = picked;
+  }
+
   async function handleFilePicked(kind, fileList) {
     const file = fileList && fileList[0];
     if (!file) return;
     const slot = fileSlotFor(kind);
     $(slot.errorId).textContent = '';
 
-    const msg = validatePickedFile(file);
-    if (msg) {
+    const ext = fileExt(file.name);
+    const imageLike = isImageLikeFile(file);
+    const failPick = (msg) => {
       $(slot.errorId).textContent = msg;
       $(slot.inputId).value = '';
-      return;
+      return undefined;
+    };
+
+    // 형식 검사: 허용 확장자이거나, MIME 이 image/* 이면(아이폰 HEIC 가 확장자 없이 올 때) 허용
+    if (!ext || (!ALLOWED_EXTS.has(ext) && !/^image\//i.test(String(file.type || '')))) {
+      return failPick(`지원하지 않는 파일 형식이에요. (${ALLOWED_LABEL})`);
     }
+    if (file.size <= 0) {
+      return failPick('빈 파일은 올릴 수 없어요.');
+    }
+
+    // v2.24.0 아이폰 HEIC/HEIF 사진 포함: 사진이면 기존 이미지 압축 경로(최대 1280px JPEG)로 변환해
+    //  · HEIC 를 못 읽는 브라우저·미리보기에서도 저장·썸네일이 되게 하고
+    //  · 아이폰 사진(수 MB)이 원본 용량 제한(미리보기 2MB)에 막히지 않게 합니다.
+    //  · 브라우저가 사진을 디코딩하지 못하면(예: PC 브라우저에서 HEIC) 원본 그대로 첨부하되 기존 용량 제한을 적용합니다.
+    if (imageLike) {
+      try {
+        const im = await compressImageFile(file);
+        const baseName = String(file.name || 'photo').replace(/\.[A-Za-z0-9]+$/, '') || 'photo';
+        const newName = `${baseName}.jpg`;
+        const blob = dataUrlToFileObject(im.dataUrl, newName);
+        const picked = {
+          file: blob,
+          name: newName,
+          size: blob.size,
+          mime: 'image/jpeg',
+          ext: 'jpg',
+          dataUrl: im.dataUrl,
+          width: im.width,
+          height: im.height,
+          originalName: file.name,
+          originalSize: file.size,
+          originalExt: ext || 'image'
+        };
+        if (im.thumb) picked.thumb = im.thumb;
+        setPickedFile(kind, picked);
+        renderSelectedFile(kind);
+        return undefined;
+      } catch (e) {
+        // 사진 압축 실패 → HEIC 는 원본 첨부로 시도(용량 제한 안내는 아래 validatePickedFile)
+        if (!isHeicLikeFile(file)) return failPick(postErrorText((e && e.reason) || 'invalid_image'));
+      }
+    }
+
+    const msg = validatePickedFile(file);
+    if (msg) return failPick(msg);
 
     try {
       const dataUrl = await readFileAsDataUrl(file);
@@ -15786,13 +17504,12 @@
         ext: fileExt(file.name),
         dataUrl
       };
-      if (kind === 'resource') state.resourceFile = picked;
-      else if (kind === 'recipe') state.recipeFile = picked;
-      else state.composeFile = picked;
+      setPickedFile(kind, picked);
       renderSelectedFile(kind);
     } catch (err) {
-      $(slot.errorId).textContent = '파일을 읽지 못했어요. 다른 파일로 시도해 주세요.';
+      failPick('파일을 읽지 못했어요. 다른 파일로 시도해 주세요.');
     }
+    return undefined;
   }
 
   function pickedToApiFile(picked) {
@@ -17930,11 +19647,92 @@
           requestKickAccount(userId, btn.dataset.nickname || '');
         } else if (action === 'sub-save' || action === 'sub-extend' || action === 'sub-expire') {
           await handleSubscriptionAction(action, btn);
+        } else if (action === 'note-edit') {
+          state.adminNoteEditing = state.adminNoteEditing === userId ? null : userId;
+          renderRoleList();
+        } else if (action === 'note-cancel') {
+          state.adminNoteEditing = null;
+          renderRoleList();
+        } else if (action === 'note-save') {
+          await saveAdminNote(userId);
+        } else if (action === 'att-toggle') {
+          state.adminAttOpen = state.adminAttOpen === userId ? null : userId;
+          await loadAdminAttendance();
+          renderRoleList();
+        } else if (action === 'sessions-toggle') {
+          if (state.adminSessions[userId]) {
+            const next = Object.assign({}, state.adminSessions);
+            delete next[userId];
+            state.adminSessions = next;
+            renderRoleList();
+          } else {
+            await loadAdminSessions(userId);
+          }
+        } else if (action === 'session-revoke') {
+          await revokeAdminSession(userId, btn.dataset.sessionId, btn.dataset.device || '');
+        } else if (action === 'sessions-revoke-all') {
+          requestRevokeAllAdminSessions(userId, btn.dataset.nickname || '');
         }
       } finally {
         btn.disabled = false;
       }
     });
+    /* v2.24.0 ⏱️ 출퇴근 · 🛡️ 로그인 기기 · 🎟️ 가입코드 · 📣 전체 공지 */
+    document.querySelectorAll('[data-att-toggle]').forEach((b) => b.addEventListener('click', () => toggleAttendance(b)));
+    const revokeOtherBtn = $('revokeOtherSessionsBtn');
+    if (revokeOtherBtn) revokeOtherBtn.addEventListener('click', revokeOtherSessions);
+    const mySessionsListEl = $('mySessionsList');
+    if (mySessionsListEl) {
+      mySessionsListEl.addEventListener('click', (event) => {
+        const b = event.target.closest('button[data-session-action]');
+        if (!b) return;
+        if (b.dataset.sessionAction === 'logout-current') { logout(); return; }
+        if (b.dataset.sessionAction === 'revoke') revokeMySession(b.dataset.sessionId, b.dataset.device || '');
+      });
+    }
+    const roleTabsEl = $('roleTabs');
+    if (roleTabsEl) {
+      roleTabsEl.addEventListener('click', (event) => {
+        const b = event.target.closest('.role-tab[data-role-tab]');
+        if (!b) return;
+        setRoleTab(b.dataset.roleTab);
+      });
+    }
+    const signupCodeFormEl = $('signupCodeForm');
+    if (signupCodeFormEl) signupCodeFormEl.addEventListener('submit', createSignupCodeFromForm);
+    const signupCodeGenBtn = $('signupCodeGenBtn');
+    if (signupCodeGenBtn) signupCodeGenBtn.addEventListener('click', () => { const i = $('signupCodeInput'); if (i) i.value = genNumericCode(6); });
+    const signupCodeInputEl = $('signupCodeInput');
+    if (signupCodeInputEl) signupCodeInputEl.addEventListener('input', () => { const e = $('signupCodeError'); if (e) e.textContent = ''; });
+    const signupCodeCopyBtn = $('signupCodeCopyBtn');
+    if (signupCodeCopyBtn) signupCodeCopyBtn.addEventListener('click', async () => {
+      const v = state.signupCodeCreated || '';
+      if (!v) return;
+      try { await navigator.clipboard.writeText(v); toast('가입코드를 복사했어요'); }
+      catch (e) { toast('복사하지 못했어요. 코드를 직접 적어 주세요.', 'error'); }
+    });
+    const signupCodeListEl = $('signupCodeList');
+    if (signupCodeListEl) signupCodeListEl.addEventListener('click', (event) => {
+      const b = event.target.closest('button[data-code-action="delete"]');
+      if (!b) return;
+      deleteSignupCode(b.dataset.codeId, b.dataset.codePreview || '');
+    });
+    const siteNoticeFormEl = $('siteNoticeForm');
+    if (siteNoticeFormEl) siteNoticeFormEl.addEventListener('submit', saveSiteNoticeFromForm);
+    const siteNoticeResetBtn = $('siteNoticeResetBtn');
+    if (siteNoticeResetBtn) siteNoticeResetBtn.addEventListener('click', noticeFormReset);
+    const siteNoticeBodyEl = $('siteNoticeBody');
+    if (siteNoticeBodyEl) siteNoticeBodyEl.addEventListener('input', () => { const e = $('siteNoticeError'); if (e) e.textContent = ''; });
+    const siteNoticeListEl = $('siteNoticeList');
+    if (siteNoticeListEl) siteNoticeListEl.addEventListener('click', (event) => {
+      const b = event.target.closest('button[data-notice-action]');
+      if (!b) return;
+      if (b.dataset.noticeAction === 'edit') editSiteNotice(b.dataset.noticeId);
+      else if (b.dataset.noticeAction === 'delete') deleteSiteNoticeById(b.dataset.noticeId);
+    });
+    const noticePopupOkEl = $('noticePopupOk');
+    if (noticePopupOkEl) noticePopupOkEl.addEventListener('click', ackNotice);
+
     $('baeminLockLogin').addEventListener('click', () => openAuth('login'));
     $('coupangLockLogin').addEventListener('click', () => openAuth('login'));
 
@@ -18495,6 +20293,7 @@
       if (document.querySelector('.chip-item.open')) {
         closeChipDropdowns();
       } else if (!$('btGroupOverlay').hidden) closeGroupSheet();
+      else if ($('noticeOverlay') && !$('noticeOverlay').hidden) ackNotice();
       else if (!$('consentOverlay').hidden) closeConsentModal();
       else if (!$('subOverlay').hidden) closeOverlay($('subOverlay'));
       else if (!$('submenuOverlay').hidden) closeSubmenuSheet();
@@ -18618,6 +20417,11 @@
 
     // 관리자 로그인 상태이면 경쟁 매장 순위 팝업을 자동으로 한 번 띄웁니다 (24시간 숨김 저장 시 생략)
     maybeAutoShowCompetitorPopup();
+    // v2.24.0 ⏱️ 출퇴근 현황 · 📣 로그인 회원 전체 공지 팝업
+    if (state.session) {
+      loadMyAttendance();
+      setTimeout(() => { try { checkActiveNotice(); } catch (e) { /* 무시 */ } }, 650);
+    }
     state.initDone = true;
   }
 
@@ -18735,6 +20539,19 @@
     showMainSalesPanel: () => { const p = $('mainSalesPanel'); if (p) p.hidden = false; },
     imageThumbOf,
     compressImageFile,
+    // v2.24.0 테스트·디버그용 핸들 (민감 정보 없음)
+    attendance: () => (state.attendance ? JSON.parse(JSON.stringify(state.attendance)) : null),
+    toggleAttendance: () => toggleAttendance(),
+    loadMyAttendance: () => loadMyAttendance(),
+    mySessions: () => (state.mySessions ? JSON.parse(JSON.stringify(state.mySessions)) : null),
+    loadMySessions: () => loadMySessions(),
+    roleTab: () => state.roleTab,
+    setRoleTab: (t) => setRoleTab(t),
+    adminAttendance: () => (state.adminAttendance ? JSON.parse(JSON.stringify(state.adminAttendance)) : null),
+    signupCodes: () => (state.signupCodes ? JSON.parse(JSON.stringify(state.signupCodes)) : null),
+    siteNotices: () => (state.siteNotices ? JSON.parse(JSON.stringify(state.siteNotices)) : null),
+    noticePopup: () => (state.noticePopup ? JSON.parse(JSON.stringify(state.noticePopup.notice)) : null),
+    checkActiveNotice: () => checkActiveNotice(),
     version: APP_VERSION
   };
 

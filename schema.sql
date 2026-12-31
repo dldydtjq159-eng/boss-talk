@@ -358,7 +358,10 @@ create table if not exists public.accounts (
   subscription_note text,
   second_pw_hash text,
   second_pw_salt text,
-  phone text
+  phone text,
+  -- v2.24.0 관리자 전용 회원 메모 · 별명 (회원 본인에게 노출 안 됨)
+  admin_note text,
+  admin_alias text
 );
 -- 구독권(리뷰 자동 답글) 컬럼 — 이미 만든 DB 에도 멱등 추가
 --   · subscription_expires_at: 구독 만료 시각 (null 또는 과거 = 미구독/만료)
@@ -380,6 +383,11 @@ comment on column public.accounts.second_pw_salt is '선택형 2차 비밀번호
 -- v2.18.0 선택 휴대폰 번호(알림용) — 회원가입 시 선택 입력 · 숫자만 정규화 저장 · 빈 값/null 허용 · 본인·관리자만 열람
 alter table public.accounts add column if not exists phone text;
 comment on column public.accounts.phone is 'v2.18.0 회원가입 시 선택 입력한 휴대폰 번호(알림용 · 숫자만 정규화 저장 · 본인·관리자만 열람)';
+-- v2.24.0 관리자 전용 회원 메모 · 별명 (회원 본인 화면·본인 RPC 에는 노출되지 않음 · 회원 관리 목록에서만 표시)
+alter table public.accounts add column if not exists admin_note text;
+alter table public.accounts add column if not exists admin_alias text;
+comment on column public.accounts.admin_note is 'v2.24.0 관리자 전용 회원 메모 (예: 지인·직원·거래처 · 회원 본인에게 노출 안 됨)';
+comment on column public.accounts.admin_alias is 'v2.24.0 관리자 전용 회원 별명/표시 이름 (회원 관리 목록에서만 표시)';
 alter table public.accounts drop constraint if exists accounts_second_pw_pair_check;
 alter table public.accounts
   add constraint accounts_second_pw_pair_check
@@ -406,8 +414,12 @@ create table if not exists public.account_sessions (
   user_id text not null references public.accounts(user_id) on delete cascade,
   created_at timestamptz not null default now(),
   expires_at timestamptz not null default (now() + interval '24 hours'),
-  last_seen_at timestamptz not null default now()
+  last_seen_at timestamptz not null default now(),
+  -- v2.24.0 로그인한 기기의 브라우저 userAgent (기기 목록 표시용)
+  user_agent text
 );
+alter table public.account_sessions add column if not exists user_agent text;
+comment on column public.account_sessions.user_agent is 'v2.24.0 로그인한 기기의 브라우저 userAgent (기기 목록 표시용)';
 revoke all on public.account_sessions from anon, authenticated;
 alter table public.account_sessions enable row level security;
 
@@ -476,6 +488,110 @@ create table if not exists public.signup_config (
 );
 revoke all on public.signup_config from anon, authenticated;
 alter table public.signup_config enable row level security;
+
+-- ---------------------------------------------------------
+-- 1) ⏱️ attendance — 알바 출퇴근 기록
+-- ---------------------------------------------------------
+create table if not exists public.attendance (
+  id bigserial primary key,
+  account_id text not null references public.accounts(user_id) on delete cascade,
+  work_date date not null,
+  clock_in timestamptz not null default now(),
+  clock_out timestamptz,
+  memo text,
+  created_at timestamptz not null default now()
+);
+alter table public.attendance add column if not exists memo text;
+alter table public.attendance drop constraint if exists attendance_time_check;
+alter table public.attendance
+  add constraint attendance_time_check check (clock_out is null or clock_out >= clock_in);
+create index if not exists attendance_account_date_idx on public.attendance (account_id, work_date desc);
+create index if not exists attendance_work_date_idx on public.attendance (work_date desc);
+comment on table public.attendance is 'v2.24.0 알바 출퇴근 기록 (RLS 잠금 · SECURITY DEFINER RPC 로만 접근)';
+comment on column public.attendance.work_date is '출근한 날짜 (KST 기준 · Asia/Seoul)';
+revoke all on public.attendance from anon, authenticated;
+alter table public.attendance enable row level security;
+
+-- ---------------------------------------------------------
+-- 2) 🛡️ account_sessions — 기기(브라우저) 정보 컬럼
+-- ---------------------------------------------------------
+alter table public.account_sessions add column if not exists user_agent text;
+comment on column public.account_sessions.user_agent is 'v2.24.0 로그인한 기기의 브라우저 userAgent (기기 목록 표시용)';
+
+-- ---------------------------------------------------------
+-- 3) 🎟️ signup_codes — 일회용 · 만료 가입코드
+-- ---------------------------------------------------------
+create table if not exists public.signup_codes (
+  id uuid primary key default gen_random_uuid(),
+  code_salt text not null check (char_length(code_salt) >= 16),
+  code_hash text not null check (code_hash ~ '^[0-9a-f]{64}$'),
+  code_preview text not null default '',
+  memo text not null default '',
+  one_time boolean not null default true,
+  expires_at timestamptz,
+  used_at timestamptz,
+  used_by_user_id text,
+  used_count integer not null default 0,
+  created_by text,
+  created_at timestamptz not null default now()
+);
+alter table public.signup_codes add column if not exists code_preview text not null default '';
+alter table public.signup_codes add column if not exists memo text not null default '';
+alter table public.signup_codes add column if not exists one_time boolean not null default true;
+alter table public.signup_codes add column if not exists expires_at timestamptz;
+alter table public.signup_codes add column if not exists used_at timestamptz;
+alter table public.signup_codes add column if not exists used_by_user_id text;
+alter table public.signup_codes add column if not exists used_count integer not null default 0;
+alter table public.signup_codes add column if not exists created_by text;
+comment on table public.signup_codes is 'v2.24.0 일회용·만료 가입코드 (랜덤 솔트 + SHA-256 해시만 저장 · 평문 미저장 · RLS 잠금)';
+comment on column public.signup_codes.one_time is 'true = 1회 사용 후 소멸 (used_at 기록 · 재사용 거부)';
+comment on column public.signup_codes.expires_at is '만료 시각 (null = 만료 없음 · 지나면 invite_code_expired 로 거부)';
+comment on column public.signup_codes.code_preview is '관리자 목록 표시용 마스킹 코드 (예: 4**6)';
+revoke all on public.signup_codes from anon, authenticated;
+alter table public.signup_codes enable row level security;
+
+-- ---------------------------------------------------------
+-- 4) 👤 accounts — 관리자 전용 메모 · 별명
+-- ---------------------------------------------------------
+alter table public.accounts add column if not exists admin_note text;
+alter table public.accounts add column if not exists admin_alias text;
+comment on column public.accounts.admin_note is 'v2.24.0 관리자 전용 회원 메모 (예: 지인·직원·거래처 · 회원 본인에게 노출 안 됨)';
+comment on column public.accounts.admin_alias is 'v2.24.0 관리자 전용 회원 별명/표시 이름 (회원 관리 목록에서만 표시)';
+
+-- ---------------------------------------------------------
+-- 5) 📣 site_notices — 전체 공지 팝업
+-- ---------------------------------------------------------
+create table if not exists public.site_notices (
+  id bigserial primary key,
+  body text not null,
+  starts_at timestamptz not null default now(),
+  ends_at timestamptz,
+  min_role text not null default 'member',
+  active boolean not null default true,
+  created_by text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+alter table public.site_notices add column if not exists starts_at timestamptz not null default now();
+alter table public.site_notices add column if not exists ends_at timestamptz;
+alter table public.site_notices add column if not exists min_role text not null default 'member';
+alter table public.site_notices add column if not exists active boolean not null default true;
+alter table public.site_notices add column if not exists created_by text;
+alter table public.site_notices add column if not exists updated_at timestamptz not null default now();
+alter table public.site_notices drop constraint if exists site_notices_body_check;
+alter table public.site_notices
+  add constraint site_notices_body_check check (char_length(btrim(body)) between 1 and 1000);
+alter table public.site_notices drop constraint if exists site_notices_min_role_check;
+alter table public.site_notices
+  add constraint site_notices_min_role_check check (min_role in ('member', 'vip', 'admin'));
+alter table public.site_notices drop constraint if exists site_notices_period_check;
+alter table public.site_notices
+  add constraint site_notices_period_check check (ends_at is null or ends_at > starts_at);
+create index if not exists site_notices_active_idx on public.site_notices (active, starts_at, ends_at);
+comment on table public.site_notices is 'v2.24.0 로그인 회원 대상 전체 공지 (기간 · 대상 등급 · 활성 · RLS 잠금 · RPC 로만 접근)';
+revoke all on public.site_notices from anon, authenticated;
+alter table public.site_notices enable row level security;
+
 
 -- 사장님 톡 메모장 (계정별 메모 · RLS 잠금)
 -- · 직접 SELECT/INSERT/UPDATE/DELETE 정책 없음 (RLS 켜고 정책 0개)
@@ -1103,6 +1219,7 @@ create policy "site_tab_labels_select_anon"
 drop function if exists public.register_account(text, text, text, text);
 drop function if exists public.register_account(text, text, text, text, text);
 drop function if exists public.register_account(text, text, text, text, text, text);
+drop function if exists public.register_account(text, text, text, text, text, text, text);
 create or replace function public.register_account(
   p_user_id text,
   p_nickname text,
@@ -1110,7 +1227,8 @@ create or replace function public.register_account(
   p_password_hash text,
   p_invite_code text default '',
   p_second_password text default null,
-  p_phone text default null
+  p_phone text default null,
+  p_user_agent text default null
 )
 returns jsonb
 language plpgsql
@@ -1129,6 +1247,9 @@ declare
   v_phone text := null;
   v_cfg public.signup_config%rowtype;
   v_code_hash text;
+  v_legacy_ok boolean := false;
+  v_code_row public.signup_codes%rowtype;
+  v_code_id uuid := null;
   v_token text;
 begin
   if v_user_id !~ '^[a-z0-9_]{4,20}$' then
@@ -1141,14 +1262,38 @@ begin
     return jsonb_build_object('ok', false, 'reason', 'invalid_hash');
   end if;
 
-  -- 가입코드 검증: 서버 DB(RLS 잠금)의 랜덤 솔트 + SHA-256 해시와 비교
-  select * into v_cfg from public.signup_config where id = 'latest' limit 1;
-  if not found or char_length(v_code) = 0 then
+  if char_length(v_code) = 0 then
     return jsonb_build_object('ok', false, 'reason', 'invalid_invite_code');
   end if;
-  v_code_hash := encode(sha256(convert_to(v_cfg.code_salt || ':' || v_code, 'UTF8')), 'hex');
-  if v_code_hash <> v_cfg.code_hash then
-    return jsonb_build_object('ok', false, 'reason', 'invalid_invite_code');
+
+  -- (1) 기존 고정 가입코드(signup_config) — 하위 호환 · 그대로 유효
+  select * into v_cfg from public.signup_config where id = 'latest' limit 1;
+  if found then
+    v_code_hash := encode(sha256(convert_to(v_cfg.code_salt || ':' || v_code, 'UTF8')), 'hex');
+    if v_code_hash = v_cfg.code_hash then
+      v_legacy_ok := true;
+    end if;
+  end if;
+
+  -- (2) 새 가입코드(signup_codes) — 일회용(used_at) · 만료(expires_at) 서버에서 강제
+  if not v_legacy_ok then
+    for v_code_row in
+      select * from public.signup_codes order by created_at desc, id desc limit 200 for update
+    loop
+      if encode(sha256(convert_to(v_code_row.code_salt || ':' || v_code, 'UTF8')), 'hex') = v_code_row.code_hash then
+        if v_code_row.used_at is not null then
+          return jsonb_build_object('ok', false, 'reason', 'invite_code_used');
+        end if;
+        if v_code_row.expires_at is not null and v_code_row.expires_at <= now() then
+          return jsonb_build_object('ok', false, 'reason', 'invite_code_expired');
+        end if;
+        v_code_id := v_code_row.id;
+        exit;
+      end if;
+    end loop;
+    if v_code_id is null then
+      return jsonb_build_object('ok', false, 'reason', 'invalid_invite_code');
+    end if;
   end if;
 
   -- 선택형 2차 비밀번호: 입력했으면 서버에서 랜덤 솔트 + SHA-256 해시로 저장
@@ -1185,9 +1330,18 @@ begin
     return jsonb_build_object('ok', false, 'reason', 'duplicate');
   end;
 
-  -- 새 계정의 첫 세션도 account_sessions 에 등록합니다(24시간 만료).
-  insert into public.account_sessions (token, user_id, created_at, expires_at, last_seen_at)
-  values (v_token, v_user_id, now(), now() + interval '24 hours', now());
+  -- 새 계정의 첫 세션도 account_sessions 에 등록합니다(24시간 만료 · 기기 userAgent 기록).
+  insert into public.account_sessions (token, user_id, created_at, expires_at, last_seen_at, user_agent)
+  values (v_token, v_user_id, now(), now() + interval '24 hours', now(), left(btrim(coalesce(p_user_agent, '')), 300));
+
+  -- 일회용 가입코드는 사용 처리(used_at) · 여러 번 쓸 수 있는 코드는 사용 횟수만 올립니다
+  if v_code_id is not null then
+    update public.signup_codes
+       set used_count = coalesce(used_count, 0) + 1,
+           used_at = case when one_time then now() else used_at end,
+           used_by_user_id = coalesce(used_by_user_id, v_user_id)
+     where id = v_code_id;
+  end if;
 
   return jsonb_build_object(
     'ok', true,
@@ -1240,9 +1394,11 @@ $$;
 --    · 로그인할 때마다 public.account_sessions 에 새 세션 행을 추가합니다(기존 다른 기기 세션은 유지).
 --    · accounts.token 은 최신 토큰으로 갱신(하위 호환용) — 실제 인증은 account_sessions 로만 합니다.
 --    · 본인 만료 세션을 정리하고, 활성 세션은 최근 10개까지만 남깁니다.
+drop function if exists public.login_account(text, text);
 create or replace function public.login_account(
   p_user_id text,
-  p_password_hash text
+  p_password_hash text,
+  p_user_agent text default null
 )
 returns jsonb
 language plpgsql
@@ -1266,14 +1422,12 @@ begin
 
   -- 2차 비밀번호가 설정된 계정: 세션 토큰을 절대 먼저 발급하지 않습니다.
   if v_acc.second_pw_hash is not null and v_acc.second_pw_salt is not null then
-    -- 만료된 챌린지 정리
     delete from public.login_challenges where expires_at <= now();
 
     v_challenge := replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '');
     insert into public.login_challenges (challenge_token, user_id, created_at, expires_at, attempts)
     values (v_challenge, v_acc.user_id, now(), now() + interval '5 minutes', 0);
 
-    -- 계정당 최근 활성 챌린지 5개까지만 유지
     delete from public.login_challenges c
     where c.user_id = v_acc.user_id
       and c.challenge_token not in (
@@ -1296,16 +1450,13 @@ begin
   v_token := replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '');
   update public.accounts set token = v_token where user_id = v_acc.user_id;
 
-  -- 만료된 본인 세션 정리
   delete from public.account_sessions
   where user_id = v_acc.user_id
     and expires_at <= now();
 
-  -- 이 기기의 새 세션 추가 (24시간 유효)
-  insert into public.account_sessions (token, user_id, created_at, expires_at, last_seen_at)
-  values (v_token, v_acc.user_id, now(), now() + interval '24 hours', now());
+  insert into public.account_sessions (token, user_id, created_at, expires_at, last_seen_at, user_agent)
+  values (v_token, v_acc.user_id, now(), now() + interval '24 hours', now(), left(btrim(coalesce(p_user_agent, '')), 300));
 
-  -- 최근 활성 세션 10개까지만 유지 (그보다 오래된 세션은 자동 정리)
   delete from public.account_sessions
   where user_id = v_acc.user_id
     and token not in (
@@ -1355,9 +1506,11 @@ $$;
 
 -- 5-3-2) 2차 비밀번호 검증 (v2.14.2): 성공 시 챌린지 폐기 + 세션 토큰 발급 (로그인 성공)
 --    · 실패하면 { ok:false, reason:'invalid_second_password', attempts_left:N } 반환 (챌린지당 5회 제한)
+drop function if exists public.verify_second_password(text, text);
 create or replace function public.verify_second_password(
   p_challenge_token text,
-  p_second_password text
+  p_second_password text,
+  p_user_agent text default null
 )
 returns jsonb
 language plpgsql
@@ -1430,10 +1583,8 @@ begin
     );
   end if;
 
-  -- 성공: 챌린지는 1회용 → 즉시 폐기
   delete from public.login_challenges where challenge_token = v_ch.challenge_token;
 
-  -- 실제 세션 토큰 발급 (login_account 성공과 동일)
   v_token := replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '');
   update public.accounts set token = v_token where user_id = v_acc.user_id;
 
@@ -1441,8 +1592,8 @@ begin
   where user_id = v_acc.user_id
     and expires_at <= now();
 
-  insert into public.account_sessions (token, user_id, created_at, expires_at, last_seen_at)
-  values (v_token, v_acc.user_id, now(), now() + interval '24 hours', now());
+  insert into public.account_sessions (token, user_id, created_at, expires_at, last_seen_at, user_agent)
+  values (v_token, v_acc.user_id, now(), now() + interval '24 hours', now(), left(btrim(coalesce(p_user_agent, '')), 300));
 
   delete from public.account_sessions
   where user_id = v_acc.user_id
@@ -2171,7 +2322,9 @@ begin
       'phone', coalesce(a.phone, ''),
       'created_at', a.created_at,
       'subscription_expires_at', a.subscription_expires_at,
-      'subscription_note', a.subscription_note
+      'subscription_note', a.subscription_note,
+      'admin_note', coalesce(a.admin_note, ''),
+      'admin_alias', coalesce(a.admin_alias, '')
     ) || public.account_subscription_info(a.user_id, a.subscription_expires_at)
       || jsonb_build_object(
         'review_connection_status', coalesce(ras.connection_status, 'unlinked'),
@@ -2268,13 +2421,22 @@ as $$
 declare
   v_role text;
 begin
-  select role into v_role
-  from public.resolve_account_by_token(p_token)
+  select a.role into v_role
+  from public.account_sessions s
+  join public.accounts a on a.user_id = s.user_id
+  where s.token = coalesce(p_token, '')
+    and s.expires_at > now()
   limit 1;
 
   if v_role is null then
     return null;
   end if;
+
+  update public.account_sessions
+     set last_seen_at = now()
+   where token = coalesce(p_token, '')
+     and expires_at > now();
+
   if v_role not in ('member', 'vip', 'admin') then
     return 'member';
   end if;
@@ -3434,11 +3596,11 @@ begin
 end;
 $$;
 
-revoke all on function public.register_account(text, text, text, text, text, text, text) from public;
+revoke all on function public.register_account(text, text, text, text, text, text, text, text) from public;
 revoke all on function public.get_account_salt(text) from public;
-revoke all on function public.login_account(text, text) from public;
+revoke all on function public.login_account(text, text, text) from public;
 revoke all on function public.logout_account(text) from public;
-revoke all on function public.verify_second_password(text, text) from public;
+revoke all on function public.verify_second_password(text, text, text) from public;
 revoke all on function public.change_my_password_as(text, text, text) from public;
 revoke all on function public.set_my_second_password_as(text, text, text) from public;
 revoke all on function public.get_my_security_status_as(text) from public;
@@ -3472,11 +3634,11 @@ revoke all on function public.create_memo_as(text, text, text) from public;
 revoke all on function public.update_memo_as(text, uuid, text, text) from public;
 revoke all on function public.delete_memo_as(text, uuid) from public;
 
-grant execute on function public.register_account(text, text, text, text, text, text, text) to anon, authenticated;
+grant execute on function public.register_account(text, text, text, text, text, text, text, text) to anon, authenticated;
 grant execute on function public.get_account_salt(text) to anon, authenticated;
-grant execute on function public.login_account(text, text) to anon, authenticated;
+grant execute on function public.login_account(text, text, text) to anon, authenticated;
 grant execute on function public.logout_account(text) to anon, authenticated;
-grant execute on function public.verify_second_password(text, text) to anon, authenticated;
+grant execute on function public.verify_second_password(text, text, text) to anon, authenticated;
 grant execute on function public.change_my_password_as(text, text, text) to anon, authenticated;
 grant execute on function public.set_my_second_password_as(text, text, text) to anon, authenticated;
 grant execute on function public.get_my_security_status_as(text) to anon, authenticated;
@@ -4964,3 +5126,1072 @@ grant execute on function public.list_comments_as(text, bigint) to anon, authent
 
 
 notify pgrst, 'reload schema';
+
+-- =========================================================
+-- boss-talk v2.24.0 마이그레이션 (멱등 · 기존 데이터 보존)
+-- ---------------------------------------------------------
+-- 1) ⏱️ 알바 출퇴근 체크
+--    · public.attendance (회원 본인만 RPC 로 읽기·쓰기 · 관리자는 전체 조회)
+-- 2) 🛡️ 로그인 기기 목록 · 강제 로그아웃
+--    · public.account_sessions.user_agent 추가
+--    · list_my_sessions_as / revoke_session_as / revoke_other_sessions_as
+--    · list_account_sessions_as_admin / revoke_account_session_as_admin / revoke_all_account_sessions_as_admin
+--    · login_account · verify_second_password · register_account 에 p_user_agent(선택) 추가
+-- 3) 🎟️ 가입코드 일회용 · 만료 설정
+--    · public.signup_codes (랜덤 솔트 + SHA-256 해시만 저장 · 평문 미저장)
+--    · create/list/delete_signup_code_as_admin · register_account 가 일회용·만료 검증
+--    · 기존 signup_config 고정 가입코드는 그대로 유효(하위 호환)
+-- 4) 👤 회원별 관리자 메모 · 별명
+--    · public.accounts.admin_note · admin_alias 추가
+--    · set_account_admin_note_as (admin 전용) · list_accounts_as_admin 에 포함
+-- 5) 📣 전체 공지 팝업
+--    · public.site_notices (기간 · 대상 등급 · 활성)
+--    · get_active_notice_as / list_site_notices_as_admin / set_site_notice_as / delete_site_notice_as_admin
+--
+-- ▶ 사용법: Supabase Dashboard → SQL Editor → 전체 붙여넣고 [Run] (여러 번 실행해도 안전)
+-- =========================================================
+
+-- =========================================================
+-- 내부 helper 함수
+-- =========================================================
+
+-- 출퇴근 기록의 근무 분(minutes) — 퇴근 미기록 기록은 오늘이면 지금까지, 지난 날이면 그날 24:00(KST)까지로 계산
+create or replace function public.bt_attendance_minutes(
+  p_clock_in timestamptz,
+  p_clock_out timestamptz,
+  p_work_date date,
+  p_today date
+)
+returns integer
+language sql
+stable
+set search_path = public
+as $$
+  select greatest(0, floor(extract(epoch from (
+    coalesce(
+      p_clock_out,
+      case
+        when p_work_date >= p_today then now()
+        else (((p_work_date + 1)::timestamp) at time zone 'Asia/Seoul')
+      end
+    ) - p_clock_in
+  )) / 60))::integer;
+$$;
+
+-- 가입코드 마스킹 (앞 1자 + * + 끝 1자 · 예: 4026 → 4**6)
+create or replace function public.bt_mask_code(p_code text)
+returns text
+language sql
+immutable
+as $$
+  select case
+    when p_code is null or char_length(p_code) = 0 then ''
+    when char_length(p_code) <= 2 then repeat('*', char_length(p_code))
+    else left(p_code, 1) || repeat('*', greatest(1, char_length(p_code) - 2)) || right(p_code, 1)
+  end;
+$$;
+
+-- 내 출퇴근 요약 (오늘 상태 + 이번 달 근무일수·누적 시간)
+create or replace function public.bt_attendance_summary(p_account_id text)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  with v as (
+    select (now() at time zone 'Asia/Seoul')::date as today
+  ),
+  t as (
+    select a.* from public.attendance a, v
+    where a.account_id = p_account_id and a.work_date = v.today
+  ),
+  m as (
+    select a.* from public.attendance a, v
+    where a.account_id = p_account_id
+      and a.work_date >= date_trunc('month', v.today)::date
+      and a.work_date <= v.today
+  )
+  select jsonb_build_object(
+    'today', jsonb_build_object(
+      'date', to_char(v.today, 'YYYY-MM-DD'),
+      'working', exists(select 1 from t where clock_out is null),
+      'clock_in', (select min(clock_in) from t),
+      'clock_out', case when exists(select 1 from t where clock_out is null) then null else (select max(clock_out) from t) end,
+      'minutes', coalesce((select sum(public.bt_attendance_minutes(clock_in, clock_out, work_date, v.today))::integer from t), 0),
+      'memo', coalesce((select memo from t where clock_out is null order by clock_in desc limit 1),
+                       (select memo from t order by clock_in desc limit 1), '')
+    ),
+    'month', jsonb_build_object(
+      'year_month', to_char(v.today, 'YYYY-MM'),
+      'work_days', (select count(distinct work_date)::integer from m),
+      'total_minutes', coalesce((select sum(public.bt_attendance_minutes(clock_in, clock_out, work_date, v.today))::integer from m), 0)
+    )
+  )
+  from v;
+$$;
+
+-- 출퇴근 목록 한 줄 JSON
+create or replace function public.bt_attendance_row_json(p_rec public.attendance, p_nickname text, p_today date)
+returns jsonb
+language sql
+stable
+set search_path = public
+as $$
+  select jsonb_build_object(
+    'id', p_rec.id,
+    'account_id', p_rec.account_id,
+    'nickname', coalesce(p_nickname, p_rec.account_id),
+    'work_date', to_char(p_rec.work_date, 'YYYY-MM-DD'),
+    'clock_in', p_rec.clock_in,
+    'clock_out', p_rec.clock_out,
+    'minutes', public.bt_attendance_minutes(p_rec.clock_in, p_rec.clock_out, p_rec.work_date, p_today),
+    'memo', coalesce(p_rec.memo, ''),
+    'working', (p_rec.clock_out is null)
+  );
+$$;
+
+-- 세션 목록 한 줄 JSON (토큰 원문 대신 md5(token) = session_id)
+create or replace function public.bt_session_row_json(p_s public.account_sessions, p_current_token text)
+returns jsonb
+language sql
+stable
+set search_path = public
+as $$
+  select jsonb_build_object(
+    'session_id', md5(p_s.token),
+    'user_agent', coalesce(p_s.user_agent, ''),
+    'created_at', p_s.created_at,
+    'last_seen_at', p_s.last_seen_at,
+    'expires_at', p_s.expires_at,
+    'is_current', (p_s.token = coalesce(p_current_token, ''))
+  );
+$$;
+
+-- =========================================================
+-- ⏱️ 출퇴근 RPC
+-- =========================================================
+
+-- 1) 출근/퇴근 토글 — 오늘 열린 기록이 있으면 퇴근(clock_out), 없으면 출근(새 기록)
+create or replace function public.attendance_toggle_as(
+  p_token text,
+  p_memo text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_today date := (now() at time zone 'Asia/Seoul')::date;
+  v_open public.attendance%rowtype;
+  v_rec public.attendance%rowtype;
+  v_memo text := nullif(btrim(coalesce(p_memo, '')), '');
+  v_action text;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if v_memo is not null and char_length(v_memo) > 100 then
+    v_memo := left(v_memo, 100);
+  end if;
+
+  -- 이전 날짜에 퇴근을 찍지 않은 기록은 그날 24:00(KST)에 자동 마감 (밤샘 기록이 무한정 늘어나지 않게)
+  update public.attendance
+     set clock_out = (((work_date + 1)::timestamp) at time zone 'Asia/Seoul')
+   where account_id = v_acc.user_id
+     and clock_out is null
+     and work_date < v_today;
+
+  select * into v_open
+  from public.attendance
+  where account_id = v_acc.user_id
+    and work_date = v_today
+    and clock_out is null
+  order by clock_in desc, id desc
+  limit 1
+  for update;
+
+  if found then
+    update public.attendance
+       set clock_out = greatest(now(), clock_in),
+           memo = coalesce(v_memo, memo)
+     where id = v_open.id
+     returning * into v_rec;
+    v_action := 'out';
+  else
+    insert into public.attendance (account_id, work_date, clock_in, memo)
+    values (v_acc.user_id, v_today, now(), v_memo)
+    returning * into v_rec;
+    v_action := 'in';
+  end if;
+
+  return jsonb_build_object(
+    'ok', true,
+    'action', v_action,
+    'record', public.bt_attendance_row_json(v_rec, v_acc.nickname, v_today)
+  ) || public.bt_attendance_summary(v_acc.user_id);
+end;
+$$;
+
+-- 2) 내 출퇴근 목록 + 오늘/이번 달 요약
+create or replace function public.list_my_attendance_as(
+  p_token text,
+  p_from date default null,
+  p_to date default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_today date := (now() at time zone 'Asia/Seoul')::date;
+  v_from date;
+  v_to date;
+  v_items jsonb := '[]'::jsonb;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+
+  v_to := coalesce(p_to, v_today);
+  v_from := coalesce(p_from, date_trunc('month', v_today)::date);
+  if v_from > v_to or (v_to - v_from) > 366 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_range');
+  end if;
+
+  select coalesce(jsonb_agg(public.bt_attendance_row_json(a, v_acc.nickname, v_today) order by a.clock_in desc, a.id desc), '[]'::jsonb)
+  into v_items
+  from public.attendance a
+  where a.account_id = v_acc.user_id
+    and a.work_date between v_from and v_to;
+
+  return jsonb_build_object(
+    'ok', true,
+    'from', to_char(v_from, 'YYYY-MM-DD'),
+    'to', to_char(v_to, 'YYYY-MM-DD'),
+    'items', v_items
+  ) || public.bt_attendance_summary(v_acc.user_id);
+end;
+$$;
+
+-- 3) 관리자: 전체(또는 특정 회원) 출퇴근 목록 + 회원별 이번 달 요약
+create or replace function public.list_attendance_as(
+  p_token text,
+  p_from date default null,
+  p_to date default null,
+  p_account_id text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_today date := (now() at time zone 'Asia/Seoul')::date;
+  v_from date;
+  v_to date;
+  v_target text := nullif(lower(btrim(coalesce(p_account_id, ''))), '');
+  v_items jsonb := '[]'::jsonb;
+  v_by jsonb := '[]'::jsonb;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  v_to := coalesce(p_to, v_today);
+  v_from := coalesce(p_from, date_trunc('month', v_today)::date);
+  if v_from > v_to or (v_to - v_from) > 366 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_range');
+  end if;
+
+  select coalesce(jsonb_agg(public.bt_attendance_row_json(a, acc.nickname, v_today) order by a.clock_in desc, a.id desc), '[]'::jsonb)
+  into v_items
+  from public.attendance a
+  left join public.accounts acc on acc.user_id = a.account_id
+  where a.work_date between v_from and v_to
+    and (v_target is null or a.account_id = v_target);
+
+  select coalesce(jsonb_agg(row_obj order by last_clock_in desc), '[]'::jsonb)
+  into v_by
+  from (
+    select jsonb_build_object(
+             'account_id', a.account_id,
+             'nickname', coalesce(acc.nickname, a.account_id),
+             'work_days', count(distinct a.work_date)::integer,
+             'total_minutes', coalesce(sum(public.bt_attendance_minutes(a.clock_in, a.clock_out, a.work_date, v_today))::integer, 0),
+             'working', bool_or(a.clock_out is null and a.work_date = v_today),
+             'last_clock_in', max(a.clock_in)
+           ) as row_obj,
+           max(a.clock_in) as last_clock_in
+    from public.attendance a
+    left join public.accounts acc on acc.user_id = a.account_id
+    where a.work_date between v_from and v_to
+      and (v_target is null or a.account_id = v_target)
+    group by a.account_id, acc.nickname
+  ) t;
+
+  return jsonb_build_object(
+    'ok', true,
+    'from', to_char(v_from, 'YYYY-MM-DD'),
+    'to', to_char(v_to, 'YYYY-MM-DD'),
+    'today', to_char(v_today, 'YYYY-MM-DD'),
+    'items', v_items,
+    'by_account', v_by
+  );
+end;
+$$;
+
+-- =========================================================
+-- 🛡️ 로그인 기기(세션) RPC
+-- =========================================================
+
+-- 1) 내 활성 세션 목록 (현재 기기 표시 · 토큰 원문 없이 md5 session_id)
+create or replace function public.list_my_sessions_as(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_sessions jsonb := '[]'::jsonb;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+
+  update public.account_sessions
+     set last_seen_at = now()
+   where token = coalesce(p_token, '')
+     and expires_at > now();
+
+  select coalesce(jsonb_agg(public.bt_session_row_json(s, p_token)
+           order by (s.token = coalesce(p_token, '')) desc, s.last_seen_at desc, s.created_at desc), '[]'::jsonb)
+  into v_sessions
+  from public.account_sessions s
+  where s.user_id = v_acc.user_id
+    and s.expires_at > now();
+
+  return jsonb_build_object(
+    'ok', true,
+    'sessions', v_sessions,
+    'count', jsonb_array_length(v_sessions)
+  );
+end;
+$$;
+
+-- 2) 특정 기기 로그아웃 (내 세션 중 하나 · 현재 세션은 보호)
+create or replace function public.revoke_session_as(
+  p_token text,
+  p_session_id text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_row public.account_sessions%rowtype;
+  v_id text := btrim(coalesce(p_session_id, ''));
+  v_deleted integer := 0;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if char_length(v_id) = 0 then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  select * into v_row
+  from public.account_sessions s
+  where s.user_id = v_acc.user_id
+    and md5(s.token) = v_id
+    and s.expires_at > now()
+  limit 1;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  if v_row.token = p_token then
+    return jsonb_build_object('ok', false, 'reason', 'cannot_revoke_current');
+  end if;
+
+  delete from public.account_sessions where token = v_row.token;
+  get diagnostics v_deleted = row_count;
+
+  -- accounts.token(하위 호환 컬럼)이 지운 세션을 가리키고 있으면 현재 토큰으로 맞춥니다
+  update public.accounts set token = p_token where user_id = v_acc.user_id and token = v_row.token;
+
+  return jsonb_build_object('ok', true, 'revoked', v_deleted);
+end;
+$$;
+
+-- 3) 다른 기기 모두 로그아웃 (현재 세션만 유지)
+create or replace function public.revoke_other_sessions_as(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_deleted integer := 0;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+
+  delete from public.account_sessions
+  where user_id = v_acc.user_id
+    and token <> coalesce(p_token, '');
+  get diagnostics v_deleted = row_count;
+
+  update public.accounts set token = p_token where user_id = v_acc.user_id and token <> coalesce(p_token, '');
+
+  return jsonb_build_object('ok', true, 'revoked', v_deleted, 'remaining', 1);
+end;
+$$;
+
+-- 4) 관리자: 회원의 활성 세션 목록
+create or replace function public.list_account_sessions_as_admin(
+  p_token text,
+  p_account_id text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_target text := lower(btrim(coalesce(p_account_id, '')));
+  v_sessions jsonb := '[]'::jsonb;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+  if not exists (select 1 from public.accounts where user_id = v_target) then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  select coalesce(jsonb_agg(public.bt_session_row_json(s, p_token)
+           order by (s.token = coalesce(p_token, '')) desc, s.last_seen_at desc, s.created_at desc), '[]'::jsonb)
+  into v_sessions
+  from public.account_sessions s
+  where s.user_id = v_target
+    and s.expires_at > now();
+
+  return jsonb_build_object(
+    'ok', true,
+    'account_id', v_target,
+    'sessions', v_sessions,
+    'count', jsonb_array_length(v_sessions)
+  );
+end;
+$$;
+
+-- 5) 관리자: 회원의 특정 기기 세션 강제 종료
+create or replace function public.revoke_account_session_as_admin(
+  p_token text,
+  p_account_id text,
+  p_session_id text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_target text := lower(btrim(coalesce(p_account_id, '')));
+  v_id text := btrim(coalesce(p_session_id, ''));
+  v_row public.account_sessions%rowtype;
+  v_deleted integer := 0;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  select * into v_row
+  from public.account_sessions s
+  where s.user_id = v_target
+    and md5(s.token) = v_id
+  limit 1;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  if v_row.token = p_token then
+    return jsonb_build_object('ok', false, 'reason', 'cannot_revoke_current');
+  end if;
+
+  delete from public.account_sessions where token = v_row.token;
+  get diagnostics v_deleted = row_count;
+
+  update public.accounts
+     set token = replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '')
+   where user_id = v_target and token = v_row.token;
+
+  return jsonb_build_object('ok', true, 'account_id', v_target, 'revoked', v_deleted);
+end;
+$$;
+
+-- 6) 관리자: 회원의 모든 세션 강제 종료 (최고 관리자 · 본인 계정은 보호)
+create or replace function public.revoke_all_account_sessions_as_admin(
+  p_token text,
+  p_account_id text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_target text := lower(btrim(coalesce(p_account_id, '')));
+  v_deleted integer := 0;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+  if v_target = 'dldydtjq159' then
+    return jsonb_build_object('ok', false, 'reason', 'owner_locked');
+  end if;
+  if v_target = v_acc.user_id then
+    return jsonb_build_object('ok', false, 'reason', 'cannot_revoke_self');
+  end if;
+  if not exists (select 1 from public.accounts where user_id = v_target) then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  delete from public.account_sessions where user_id = v_target;
+  get diagnostics v_deleted = row_count;
+
+  update public.accounts
+     set token = replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '')
+   where user_id = v_target;
+
+  return jsonb_build_object('ok', true, 'account_id', v_target, 'revoked', v_deleted);
+end;
+$$;
+
+-- =========================================================
+-- 🎟️ 가입코드 RPC (관리자)
+-- =========================================================
+
+-- 1) 가입코드 목록 + 상태 (사용됨 · 만료 · 사용 가능 · 사용한 회원)
+create or replace function public.list_signup_codes_as_admin(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_items jsonb := '[]'::jsonb;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  select coalesce(jsonb_agg(
+    jsonb_build_object(
+      'id', c.id,
+      'preview', coalesce(c.code_preview, ''),
+      'memo', coalesce(c.memo, ''),
+      'one_time', c.one_time,
+      'expires_at', c.expires_at,
+      'used_at', c.used_at,
+      'used_by_user_id', coalesce(c.used_by_user_id, ''),
+      'used_by_nickname', coalesce(acc.nickname, ''),
+      'used_count', coalesce(c.used_count, 0),
+      'created_by', coalesce(c.created_by, ''),
+      'created_at', c.created_at,
+      'status', case
+        when c.used_at is not null then 'used'
+        when c.expires_at is not null and c.expires_at <= now() then 'expired'
+        else 'active'
+      end
+    ) order by c.created_at desc, c.id desc
+  ), '[]'::jsonb)
+  into v_items
+  from public.signup_codes c
+  left join public.accounts acc on acc.user_id = c.used_by_user_id;
+
+  return jsonb_build_object(
+    'ok', true,
+    'items', v_items,
+    'legacy_configured', exists(select 1 from public.signup_config where id = 'latest')
+  );
+end;
+$$;
+
+-- 2) 새 가입코드 생성 (일회용 · 만료일 · 메모) — 평문은 응답으로 한 번만 돌려주고 DB 에는 해시만 저장
+create or replace function public.create_signup_code_as_admin(
+  p_token text,
+  p_code text,
+  p_memo text default '',
+  p_one_time boolean default true,
+  p_expires_at timestamptz default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_code text := btrim(coalesce(p_code, ''));
+  v_memo text := left(btrim(coalesce(p_memo, '')), 60);
+  v_salt text;
+  v_hash text;
+  v_legacy public.signup_config%rowtype;
+  v_row public.signup_codes%rowtype;
+  v_dup boolean := false;
+  r record;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+  if v_code !~ '^[A-Za-z0-9_-]{4,32}$' then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_code');
+  end if;
+  if p_expires_at is not null and p_expires_at <= now() then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_expiry');
+  end if;
+
+  -- 기존 고정 가입코드와 겹치면 거부
+  select * into v_legacy from public.signup_config where id = 'latest' limit 1;
+  if found then
+    if encode(sha256(convert_to(v_legacy.code_salt || ':' || v_code, 'UTF8')), 'hex') = v_legacy.code_hash then
+      return jsonb_build_object('ok', false, 'reason', 'duplicate_code');
+    end if;
+  end if;
+
+  -- 아직 쓰지 않은 코드 중 같은 코드가 있으면 거부
+  for r in select * from public.signup_codes loop
+    if encode(sha256(convert_to(r.code_salt || ':' || v_code, 'UTF8')), 'hex') = r.code_hash then
+      v_dup := true;
+      exit;
+    end if;
+  end loop;
+  if v_dup then
+    return jsonb_build_object('ok', false, 'reason', 'duplicate_code');
+  end if;
+
+  v_salt := replace(gen_random_uuid()::text, '-', '');
+  v_hash := encode(sha256(convert_to(v_salt || ':' || v_code, 'UTF8')), 'hex');
+
+  insert into public.signup_codes (code_salt, code_hash, code_preview, memo, one_time, expires_at, created_by)
+  values (v_salt, v_hash, public.bt_mask_code(v_code), v_memo, coalesce(p_one_time, true), p_expires_at, v_acc.user_id)
+  returning * into v_row;
+
+  return jsonb_build_object(
+    'ok', true,
+    'id', v_row.id,
+    'code', v_code,
+    'preview', v_row.code_preview,
+    'memo', v_row.memo,
+    'one_time', v_row.one_time,
+    'expires_at', v_row.expires_at,
+    'created_at', v_row.created_at
+  );
+end;
+$$;
+
+-- 3) 가입코드 삭제
+create or replace function public.delete_signup_code_as_admin(
+  p_token text,
+  p_id uuid
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_deleted integer := 0;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+  if p_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  delete from public.signup_codes where id = p_id;
+  get diagnostics v_deleted = row_count;
+  if v_deleted = 0 then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  return jsonb_build_object('ok', true, 'id', p_id);
+end;
+$$;
+
+-- =========================================================
+-- 👤 회원 관리자 메모 · 별명 RPC
+-- =========================================================
+create or replace function public.set_account_admin_note_as(
+  p_token text,
+  p_account_id text,
+  p_note text,
+  p_alias text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_target text := lower(btrim(coalesce(p_account_id, '')));
+  v_note text := nullif(btrim(coalesce(p_note, '')), '');
+  v_alias text;
+  v_row public.accounts%rowtype;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+  if char_length(v_target) = 0 then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  if v_note is not null and char_length(v_note) > 120 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_note');
+  end if;
+
+  if p_alias is null then
+    v_alias := null;
+  else
+    v_alias := nullif(btrim(p_alias), '');
+    if v_alias is not null and char_length(v_alias) > 20 then
+      v_alias := left(v_alias, 20);
+    end if;
+  end if;
+
+  update public.accounts
+     set admin_note = v_note,
+         admin_alias = case when p_alias is null then admin_alias else v_alias end
+   where user_id = v_target
+   returning * into v_row;
+  if v_row.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  return jsonb_build_object(
+    'ok', true,
+    'account_id', v_row.user_id,
+    'admin_note', coalesce(v_row.admin_note, ''),
+    'admin_alias', coalesce(v_row.admin_alias, '')
+  );
+end;
+$$;
+
+-- =========================================================
+-- 📣 전체 공지 RPC
+-- =========================================================
+
+-- 1) 로그인 회원: 지금 유효한(활성 · 기간 내 · 내 등급 대상) 공지 1개
+create or replace function public.get_active_notice_as(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_row public.site_notices%rowtype;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+
+  select * into v_row
+  from public.site_notices n
+  where n.active = true
+    and n.starts_at <= now()
+    and (n.ends_at is null or n.ends_at > now())
+    and public.bt_role_rank(n.min_role) <= public.bt_role_rank(v_acc.role)
+  order by n.created_at desc, n.id desc
+  limit 1;
+
+  if not found then
+    return jsonb_build_object('ok', true, 'notice', null);
+  end if;
+
+  return jsonb_build_object(
+    'ok', true,
+    'notice', jsonb_build_object(
+      'id', v_row.id,
+      'body', v_row.body,
+      'starts_at', v_row.starts_at,
+      'ends_at', v_row.ends_at,
+      'min_role', v_row.min_role,
+      'updated_at', v_row.updated_at
+    )
+  );
+end;
+$$;
+
+-- 2) 관리자: 전체 공지 목록 (비활성 · 예정 포함)
+create or replace function public.list_site_notices_as_admin(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_items jsonb := '[]'::jsonb;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  select coalesce(jsonb_agg(
+    jsonb_build_object(
+      'id', n.id,
+      'body', n.body,
+      'starts_at', n.starts_at,
+      'ends_at', n.ends_at,
+      'min_role', n.min_role,
+      'active', n.active,
+      'created_by', coalesce(n.created_by, ''),
+      'created_at', n.created_at,
+      'updated_at', n.updated_at,
+      'status', case
+        when n.active is not true then 'off'
+        when n.ends_at is not null and n.ends_at <= now() then 'ended'
+        when n.starts_at > now() then 'scheduled'
+        else 'live'
+      end
+    ) order by n.created_at desc, n.id desc
+  ), '[]'::jsonb)
+  into v_items
+  from public.site_notices n;
+
+  return jsonb_build_object('ok', true, 'items', v_items, 'now', now());
+end;
+$$;
+
+-- 3) 관리자: 전체 공지 저장 (p_id null 이면 새 공지 · 값이 있으면 수정)
+create or replace function public.set_site_notice_as(
+  p_token text,
+  p_body text,
+  p_starts_at timestamptz default null,
+  p_ends_at timestamptz default null,
+  p_min_role text default 'member',
+  p_active boolean default true,
+  p_id bigint default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_body text := btrim(coalesce(p_body, ''));
+  v_role text := lower(btrim(coalesce(p_min_role, 'member')));
+  v_starts timestamptz := coalesce(p_starts_at, now());
+  v_ends timestamptz := p_ends_at;
+  v_row public.site_notices%rowtype;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+  if char_length(v_body) < 1 or char_length(v_body) > 1000 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_body');
+  end if;
+  if v_role not in ('member', 'vip', 'admin') then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_role');
+  end if;
+  if v_ends is not null and v_ends <= v_starts then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_period');
+  end if;
+
+  if p_id is null then
+    insert into public.site_notices (body, starts_at, ends_at, min_role, active, created_by)
+    values (v_body, v_starts, v_ends, v_role, coalesce(p_active, true), v_acc.user_id)
+    returning * into v_row;
+  else
+    update public.site_notices
+       set body = v_body,
+           starts_at = v_starts,
+           ends_at = v_ends,
+           min_role = v_role,
+           active = coalesce(p_active, true),
+           updated_at = now()
+     where id = p_id
+     returning * into v_row;
+    if v_row.id is null then
+      return jsonb_build_object('ok', false, 'reason', 'not_found');
+    end if;
+  end if;
+
+  return jsonb_build_object(
+    'ok', true,
+    'id', v_row.id,
+    'notice', jsonb_build_object(
+      'id', v_row.id,
+      'body', v_row.body,
+      'starts_at', v_row.starts_at,
+      'ends_at', v_row.ends_at,
+      'min_role', v_row.min_role,
+      'active', v_row.active,
+      'updated_at', v_row.updated_at
+    )
+  );
+end;
+$$;
+
+-- 4) 관리자: 전체 공지 삭제
+create or replace function public.delete_site_notice_as_admin(
+  p_token text,
+  p_id bigint
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_deleted integer := 0;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+  if p_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  delete from public.site_notices where id = p_id;
+  get diagnostics v_deleted = row_count;
+  if v_deleted = 0 then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  return jsonb_build_object('ok', true, 'id', p_id);
+end;
+$$;
+
+-- =========================================================
+
+-- =========================================================
+-- v2.24.0 기존 RPC 확장 — 위쪽 정의에 반영됨 (grant/revoke 만 아래에서 재지정)
+-- =========================================================
+-- 1)~5) register_account · login_account · verify_second_password · get_my_role · list_accounts_as_admin 는
+--    이 파일 위쪽의 기존 정의를 v2.24.0 내용(p_user_agent · 일회용/만료 가입코드 · 세션 last_seen_at · 관리자 메모)으로
+--    갱신해 두었습니다. (아래 실행 권한에서 새 시그니처에 대한 grant/revoke 를 다시 지정합니다.)
+
+-- 실행 권한
+-- =========================================================
+revoke all on function public.bt_attendance_minutes(timestamptz, timestamptz, date, date) from public, anon, authenticated;
+revoke all on function public.bt_mask_code(text) from public, anon, authenticated;
+revoke all on function public.bt_attendance_summary(text) from public, anon, authenticated;
+revoke all on function public.bt_attendance_row_json(public.attendance, text, date) from public, anon, authenticated;
+revoke all on function public.bt_session_row_json(public.account_sessions, text) from public, anon, authenticated;
+
+revoke all on function public.attendance_toggle_as(text, text) from public;
+revoke all on function public.list_my_attendance_as(text, date, date) from public;
+revoke all on function public.list_attendance_as(text, date, date, text) from public;
+revoke all on function public.list_my_sessions_as(text) from public;
+revoke all on function public.revoke_session_as(text, text) from public;
+revoke all on function public.revoke_other_sessions_as(text) from public;
+revoke all on function public.list_account_sessions_as_admin(text, text) from public;
+revoke all on function public.revoke_account_session_as_admin(text, text, text) from public;
+revoke all on function public.revoke_all_account_sessions_as_admin(text, text) from public;
+revoke all on function public.list_signup_codes_as_admin(text) from public;
+revoke all on function public.create_signup_code_as_admin(text, text, text, boolean, timestamptz) from public;
+revoke all on function public.delete_signup_code_as_admin(text, uuid) from public;
+revoke all on function public.set_account_admin_note_as(text, text, text, text) from public;
+revoke all on function public.get_active_notice_as(text) from public;
+revoke all on function public.list_site_notices_as_admin(text) from public;
+revoke all on function public.set_site_notice_as(text, text, timestamptz, timestamptz, text, boolean, bigint) from public;
+revoke all on function public.delete_site_notice_as_admin(text, bigint) from public;
+
+grant execute on function public.attendance_toggle_as(text, text) to anon, authenticated;
+grant execute on function public.list_my_attendance_as(text, date, date) to anon, authenticated;
+grant execute on function public.list_attendance_as(text, date, date, text) to anon, authenticated;
+grant execute on function public.list_my_sessions_as(text) to anon, authenticated;
+grant execute on function public.revoke_session_as(text, text) to anon, authenticated;
+grant execute on function public.revoke_other_sessions_as(text) to anon, authenticated;
+grant execute on function public.list_account_sessions_as_admin(text, text) to anon, authenticated;
+grant execute on function public.revoke_account_session_as_admin(text, text, text) to anon, authenticated;
+grant execute on function public.revoke_all_account_sessions_as_admin(text, text) to anon, authenticated;
+grant execute on function public.list_signup_codes_as_admin(text) to anon, authenticated;
+grant execute on function public.create_signup_code_as_admin(text, text, text, boolean, timestamptz) to anon, authenticated;
+grant execute on function public.delete_signup_code_as_admin(text, uuid) to anon, authenticated;
+grant execute on function public.set_account_admin_note_as(text, text, text, text) to anon, authenticated;
+grant execute on function public.get_active_notice_as(text) to anon, authenticated;
+grant execute on function public.list_site_notices_as_admin(text) to anon, authenticated;
+grant execute on function public.set_site_notice_as(text, text, timestamptz, timestamptz, text, boolean, bigint) to anon, authenticated;
+grant execute on function public.delete_site_notice_as_admin(text, bigint) to anon, authenticated;
+
+revoke all on function public.register_account(text, text, text, text, text, text, text, text) from public;
+revoke all on function public.login_account(text, text, text) from public;
+revoke all on function public.verify_second_password(text, text, text) from public;
+revoke all on function public.get_my_role(text) from public;
+revoke all on function public.list_accounts_as_admin(text) from public;
+
+grant execute on function public.register_account(text, text, text, text, text, text, text, text) to anon, authenticated;
+grant execute on function public.login_account(text, text, text) to anon, authenticated;
+grant execute on function public.verify_second_password(text, text, text) to anon, authenticated;
+grant execute on function public.get_my_role(text) to anon, authenticated;
+grant execute on function public.list_accounts_as_admin(text) to anon, authenticated;
+
+notify pgrst, 'reload schema';
+
