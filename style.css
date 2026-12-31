@@ -6472,3 +6472,198 @@ body.bt-mobile .att-cal-wd { font-size: 9.5px; }
   .att-cal-detail-top { gap: 3px 6px; }
   .home-att-cal-btn { height: 26px; padding: 0 8px; font-size: 11px; }
 }
+
+/* =========================================================
+   v2.28.0 💰 출퇴근 수정·시급·주휴수당·급여명세서·CSV · 📅 달력 접기/펼치기
+   ========================================================= */
+/* ---------- 달력 상단 도구 · CSV 버튼 ---------- */
+.att-cal-tools { display: flex; justify-content: flex-end; margin-bottom: 6px; }
+.att-cal-csv-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 28px; padding: 0 10px; border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--brand) 34%, transparent);
+  background: var(--brand-soft); color: var(--brand-ink);
+  font-family: inherit; font-size: 11px; font-weight: 800; white-space: nowrap; cursor: pointer;
+}
+.att-cal-csv-btn:hover { border-color: var(--brand); color: var(--ink); }
+
+/* ---------- 주별 주휴수당 내역 (접기/펼치기) ---------- */
+.att-cal-weeks { margin-top: 7px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); overflow: hidden; }
+.att-cal-weeks > summary {
+  padding: 7px 9px; cursor: pointer; user-select: none; list-style: none;
+  font-size: 11px; font-weight: 800; color: var(--ink-2);
+  display: flex; align-items: center; gap: 5px;
+}
+.att-cal-weeks > summary::-webkit-details-marker { display: none; }
+.att-cal-weeks > summary::after { content: '▾'; margin-left: auto; font-size: 10px; color: var(--muted); transition: transform 0.15s ease; }
+.att-cal-weeks[open] > summary::after { transform: rotate(180deg); }
+.att-cal-week-line { padding: 4px 9px; border-top: 1px dashed var(--line); font-size: 10.5px; font-weight: 700; color: var(--muted); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.att-cal-week-line.is-qualified { color: var(--amber-ink); }
+.att-cal-week-note { padding: 5px 9px 7px; border-top: 1px dashed var(--line); font-size: 10px; color: var(--muted); overflow-wrap: anywhere; }
+
+/* ---------- 날짜 상세: 수정 배지 · 수정 사유 · 당일 급여 · 수정/삭제/추가 ---------- */
+.att-cal-edited {
+  display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 999px;
+  background: color-mix(in srgb, var(--amber-ink) 16%, transparent); color: var(--amber-ink);
+  font-size: 9.5px; font-weight: 800; white-space: nowrap;
+}
+.att-cal-reason { margin-top: 3px; font-size: 10.5px; font-weight: 700; color: var(--amber-ink); overflow-wrap: anywhere; }
+.att-cal-daypay { font-size: 11px; font-weight: 800; color: var(--ok); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.att-cal-row-actions { margin-top: 6px; display: flex; gap: 5px; flex-wrap: wrap; }
+.att-cal-act {
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 26px; padding: 0 9px; border-radius: 8px;
+  border: 1px solid var(--line-strong); background: var(--surface-3); color: var(--ink-2);
+  font-family: inherit; font-size: 10.5px; font-weight: 800; white-space: nowrap; cursor: pointer;
+}
+.att-cal-act:hover { border-color: var(--brand); color: var(--ink); }
+.att-cal-act--del:hover { border-color: var(--danger); color: var(--danger); }
+.att-cal-act--add { margin-top: 9px; width: 100%; height: 30px; border-style: dashed; color: var(--brand-ink); background: var(--brand-soft); border-color: color-mix(in srgb, var(--brand) 34%, transparent); }
+.att-cal-act--add:hover { border-color: var(--brand); }
+
+/* ---------- 프로필: 예상 급여 · 급여명세서 · 달력 토글 ---------- */
+.acct-att-payrow { margin-top: 6px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.acct-att-payrow[hidden] { display: none !important; }
+.acct-att-pay { margin: 0; font-size: 11.5px; font-weight: 800; color: var(--amber-ink); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.acct-att-pay[hidden] { display: none !important; }
+.acct-payslip-btn { height: 26px; padding: 0 9px; font-size: 10.5px; white-space: nowrap; }
+.acct-payslip-btn[hidden] { display: none !important; }
+.acct-att-cal-toggle {
+  margin-top: 8px; display: inline-flex; align-items: center; justify-content: center;
+  height: 30px; padding: 0 12px; border-radius: 999px;
+  border: 1px solid var(--line-strong); background: var(--surface-2); color: var(--ink-2);
+  font-family: inherit; font-size: 11.5px; font-weight: 800; white-space: nowrap; cursor: pointer;
+}
+.acct-att-cal-toggle:hover { border-color: var(--brand); color: var(--ink); }
+.acct-att-cal-toggle.is-open { background: var(--brand-soft); border-color: color-mix(in srgb, var(--brand) 34%, transparent); color: var(--brand-ink); }
+.acct-att-cal[hidden] { display: none !important; }
+
+/* ---------- 관리자 회원 행: 💰 시급·급여 설정 박스 ---------- */
+.role-pay-box {
+  display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap;
+  margin-top: 6px; padding: 7px 8px; border-radius: 9px;
+  background: var(--surface-2); border: 1px solid var(--line);
+}
+.role-pay-title { font-size: 11px; font-weight: 800; color: var(--ink-2); white-space: nowrap; }
+.role-pay-field { display: inline-flex; align-items: center; gap: 4px; }
+.role-pay-label { font-size: 10.5px; font-weight: 800; color: var(--muted); white-space: nowrap; }
+.role-pay-wage { width: 96px; height: 28px; padding: 0 7px; font-size: 12px; font-weight: 800; text-align: right; font-variant-numeric: tabular-nums; }
+.role-pay-unit { font-size: 10.5px; font-weight: 800; color: var(--muted); }
+.role-pay-check { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; color: var(--ink-2); white-space: nowrap; cursor: pointer; }
+.role-pay-check input { width: 15px; height: 15px; accent-color: var(--brand); margin: 0; }
+.role-pay-save { height: 28px; padding: 0 10px; font-size: 11px; }
+.role-pay-slip { height: 28px; padding: 0 10px; font-size: 11px; white-space: nowrap; }
+
+/* ---------- ✏️ 출퇴근 기록 수정·추가 다이얼로그 ---------- */
+.att-edit-dialog { width: min(440px, 100%); max-height: min(88vh, 720px); overflow-y: auto; }
+.att-edit-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.att-edit-head h2 { margin: 0; font-size: 16px; font-weight: 800; color: var(--ink); }
+.att-edit-form { display: flex; flex-direction: column; gap: 8px; }
+.att-edit-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.att-edit-field[hidden] { display: none !important; }
+.att-edit-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.att-edit-grid .input { min-width: 0; width: 100%; }
+.att-edit-error { margin: 0; min-height: 16px; font-size: 11.5px; font-weight: 700; color: var(--danger); overflow-wrap: anywhere; }
+.att-edit-actions, .att-edit-form .dialog-actions { margin-top: 2px; }
+
+/* ---------- 📄 급여명세서 미리보기 모달 + A4 시트 ---------- */
+.payslip-dialog {
+  width: min(820px, 100%); max-width: 820px; max-height: 92vh; padding: 0;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.payslip-toolbar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 10px 12px; border-bottom: 1px solid var(--line); background: var(--surface-2);
+}
+.payslip-toolbar-title { margin: 0; font-size: 14px; font-weight: 800; color: var(--ink); flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.payslip-print-btn { white-space: nowrap; }
+.payslip-scroll { overflow: auto; padding: 14px; background: color-mix(in srgb, var(--surface-3) 60%, transparent); flex: 1 1 auto; min-height: 0; }
+.payslip-sheet {
+  width: 100%; max-width: 760px; margin: 0 auto; padding: 22px 24px 20px;
+  background: #ffffff; color: #111827; border-radius: 10px; box-shadow: 0 6px 22px rgba(0, 0, 0, 0.22);
+  font-size: 11.5px; line-height: 1.4;
+}
+.payslip-sheet .ps-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; border-bottom: 2px solid #111827; padding-bottom: 10px; }
+.payslip-sheet .ps-title { font-size: 22px; font-weight: 900; letter-spacing: 0.06em; color: #111827; }
+.payslip-sheet .ps-brand-sub { margin-top: 2px; font-size: 10.5px; color: #6B7280; font-weight: 700; }
+.payslip-sheet .ps-meta { display: flex; flex-direction: column; gap: 2px; text-align: right; }
+.payslip-sheet .ps-meta-line { display: flex; gap: 6px; justify-content: flex-end; font-size: 11.5px; }
+.payslip-sheet .ps-meta-k { color: #6B7280; font-weight: 700; }
+.payslip-sheet .ps-meta-v { color: #111827; font-weight: 800; }
+.payslip-sheet .ps-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-top: 10px; }
+.payslip-sheet .ps-cell { display: flex; flex-direction: column; gap: 1px; padding: 6px 8px; border: 1px solid #E5E7EB; border-radius: 6px; background: #F9FAFB; min-width: 0; }
+.payslip-sheet .ps-k { font-size: 9.5px; font-weight: 800; color: #6B7280; }
+.payslip-sheet .ps-v { font-size: 12px; font-weight: 800; color: #111827; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.payslip-sheet .ps-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-variant-numeric: tabular-nums; }
+.payslip-sheet .ps-table th, .payslip-sheet .ps-table td { border: 1px solid #D1D5DB; padding: 4px 6px; text-align: left; font-size: 10.5px; vertical-align: top; overflow-wrap: anywhere; }
+.payslip-sheet .ps-table thead th { background: #F3F4F6; font-weight: 800; color: #374151; white-space: nowrap; }
+.payslip-sheet .ps-amount th { width: 42%; background: #F9FAFB; font-weight: 800; color: #374151; }
+.payslip-sheet .ps-amount td { text-align: right; font-weight: 800; white-space: nowrap; }
+.payslip-sheet .ps-amount tr.is-total th, .payslip-sheet .ps-amount tr.is-total td { background: #EEF2FF; color: #1E3A8A; font-weight: 900; }
+.payslip-sheet .ps-amount tr.is-net th, .payslip-sheet .ps-amount tr.is-net td { background: #111827; color: #ffffff; font-weight: 900; font-size: 12.5px; }
+.payslip-sheet .ps-sec-title { margin-top: 12px; font-size: 12px; font-weight: 900; color: #111827; border-left: 3px solid #111827; padding-left: 6px; }
+.payslip-sheet .ps-note { margin-top: 10px; font-size: 9.5px; color: #6B7280; line-height: 1.45; overflow-wrap: anywhere; }
+.payslip-sheet .ps-daily td:nth-child(9) { white-space: normal; }
+
+/* ---------- 모바일·좁은 화면 ---------- */
+body.bt-mobile .role-pay-box { gap: 5px 6px; padding: 6px 7px; }
+body.bt-mobile .role-pay-wage { width: 84px; height: 30px; }
+body.bt-mobile .role-pay-check { font-size: 10.5px; }
+body.bt-mobile .payslip-scroll { padding: 8px; }
+body.bt-mobile .payslip-sheet { padding: 14px 12px 14px; border-radius: 8px; font-size: 10.5px; }
+body.bt-mobile .payslip-sheet .ps-title { font-size: 18px; }
+body.bt-mobile .payslip-sheet .ps-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+body.bt-mobile .payslip-sheet .ps-table th, body.bt-mobile .payslip-sheet .ps-table td { font-size: 9.5px; padding: 3px 4px; }
+body.bt-mobile .att-cal-csv-btn { height: 30px; }
+@media (max-width: 480px) {
+  .att-edit-grid { grid-template-columns: minmax(0, 1fr); }
+  .payslip-dialog { max-height: 94vh; }
+  .payslip-toolbar { padding: 8px 10px; }
+  .payslip-toolbar-title { font-size: 12.5px; }
+}
+@media (max-width: 360px) {
+  .role-pay-title { width: 100%; }
+  .role-pay-wage { width: 78px; }
+  .acct-att-pay { font-size: 10.5px; }
+  .att-cal-detail-top { gap: 3px 5px; }
+  .att-cal-act { height: 28px; padding: 0 8px; }
+  .payslip-sheet { padding: 12px 9px; }
+  .payslip-sheet .ps-table th, .payslip-sheet .ps-table td { font-size: 8.5px; padding: 2px 3px; }
+  .payslip-sheet .ps-grid { grid-template-columns: minmax(0, 1fr); }
+}
+:root[data-theme="light"] .payslip-scroll { background: #EEF1F5; }
+
+/* ---------- @media print : 급여명세서만 A4 한 장으로 깔끔하게 ---------- */
+@media print {
+  @page { size: A4 portrait; margin: 12mm; }
+  html, body { background: #ffffff !important; }
+  body { overflow: visible !important; }
+  body > *:not(#payslipOverlay) { display: none !important; }
+  #payslipOverlay {
+    display: block !important; position: static !important; inset: auto !important;
+    padding: 0 !important; margin: 0 !important; background: #ffffff !important;
+    opacity: 1 !important; overflow: visible !important; z-index: auto !important;
+  }
+  #payslipOverlay .payslip-dialog {
+    position: static !important; transform: none !important; opacity: 1 !important;
+    width: 100% !important; max-width: none !important; max-height: none !important;
+    box-shadow: none !important; border: 0 !important; border-radius: 0 !important;
+    background: #ffffff !important; padding: 0 !important; margin: 0 !important;
+    display: block !important; overflow: visible !important;
+  }
+  #payslipOverlay .payslip-toolbar { display: none !important; }
+  #payslipOverlay .payslip-scroll {
+    overflow: visible !important; max-height: none !important; padding: 0 !important;
+    background: #ffffff !important;
+  }
+  #payslipOverlay .payslip-sheet {
+    box-shadow: none !important; border: 0 !important; border-radius: 0 !important;
+    margin: 0 !important; width: 100% !important; max-width: none !important;
+    padding: 0 !important; background: #ffffff !important; color: #111827 !important;
+    font-size: 10px !important; page-break-inside: avoid;
+  }
+  #payslipOverlay .ps-table { page-break-inside: auto; }
+  #payslipOverlay .ps-table tr { page-break-inside: avoid; }
+  #payslipOverlay .ps-table th, #payslipOverlay .ps-table td { font-size: 9px !important; padding: 3px 4px !important; }
+  #payslipOverlay .ps-title { font-size: 19px !important; }
+}

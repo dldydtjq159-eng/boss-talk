@@ -49,7 +49,7 @@
 
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
   // v2.16.0 새 버전 자동 알림 배너 — 이 스크립트가 실행 중인 버전과 배포된 index.html 의 버전을 비교합니다
-  const APP_VERSION = '2.27.0';
+  const APP_VERSION = '2.28.0';
 
   /* ===================== 게시판(카테고리) =====================
      · 고정 시스템 탭: 전체 / 원가율 계산 / 매장 ON·OFF / 배민 / 쿠팡 / 자료실 (삭제 불가)
@@ -537,6 +537,9 @@
     viewedPosts: 'bossTalk.viewedPosts.v1',
     // v2.24.0: 출퇴근 · 가입코드 · 전체 공지 (미리보기 모드 저장소)
     attendance: 'bossTalk.attendance.v1',
+    // v2.28.0: 급여 설정(미리보기 저장소) · 출퇴근 달력 접기/펼치기 상태
+    payroll: 'bossTalk.payroll.v1',
+    attCalOpen: 'bossTalk.attCalOpen.v1',
     signupCodes: 'bossTalk.signupCodes.v1',
     notices: 'bossTalk.notices.v1',
     // v2.25.0: 🔄 자동 새로고침 · 📌 안 읽은 새 글 배지 · 🌙 방해금지 시간 · 🔍 최근 검색어
@@ -1795,6 +1798,27 @@
       try { localStorage.setItem(LS.attendance, JSON.stringify(Array.isArray(list) ? list : [])); } catch (e) { /* 무시 */ }
     }
   };
+  /* v2.28.0 미리보기 급여 설정 — 계정별 {hourly_wage, weekly_holiday_pay, tax_withhold} (localStorage bossTalk.payroll.v1) */
+  const previewPayroll = {
+    read() {
+      try {
+        const raw = localStorage.getItem(LS.payroll);
+        const o = raw ? JSON.parse(raw) : {};
+        return (o && typeof o === 'object' && !Array.isArray(o)) ? o : {};
+      } catch (e) { return {}; }
+    },
+    write(map) {
+      try { localStorage.setItem(LS.payroll, JSON.stringify(map || {})); } catch (e) { /* 무시 */ }
+    }
+  };
+  function previewPayrollFor(uid) {
+    const id = normalizeUserId(uid);
+    const saved = previewPayroll.read()[id];
+    if (saved && typeof saved === 'object') return attPayrollNormalize(saved);
+    if (id === ADMIN_ID) return attPayrollNormalize({});
+    const acc = previewAccounts.read().find((a) => a.userId === id);
+    return attPayrollNormalize(acc || {});
+  }
   const previewSignupCodes = {
     read() {
       try {
@@ -1842,7 +1866,8 @@
     return {
       id: rec.id, account_id: rec.accountId, nickname: (acc && acc.nickname) || rec.accountId,
       work_date: rec.workDate, clock_in: rec.clockIn, clock_out: rec.clockOut || null,
-      minutes: previewAttMinutesOf(rec, today, nowIso), memo: rec.memo || '', working: !rec.clockOut
+      minutes: previewAttMinutesOf(rec, today, nowIso), memo: rec.memo || '', working: !rec.clockOut,
+      edit_reason: rec.editReason || '', updated_at: rec.updatedAt || null, updated_by: rec.updatedBy || ''
     };
   }
   function previewAttSummary(uid, list) {
@@ -3116,7 +3141,8 @@
         action = 'in';
       }
       previewAttendance.write(list);
-      return Object.assign({ ok: true, action, record: previewAttRow(rec, today) }, previewAttSummary(uid, list));
+      const pay = previewPayrollFor(uid);
+      return Object.assign({ ok: true, action, record: previewAttRow(rec, today), hourly_wage: pay.hourly_wage, weekly_holiday_pay: pay.weekly_holiday_pay, tax_withhold: pay.tax_withhold, payroll: pay }, previewAttSummary(uid, list));
     },
     async listMyAttendance(session, from, to) {
       const sess = session || state.session;
@@ -3130,7 +3156,8 @@
         .filter((r) => r.accountId === uid && r.workDate >= f && r.workDate <= t)
         .sort((a, b) => (a.clockIn < b.clockIn ? 1 : -1))
         .map((r) => previewAttRow(r, today));
-      return Object.assign({ ok: true, from: f, to: t, items }, previewAttSummary(uid, list));
+      const pay = previewPayrollFor(uid);
+      return Object.assign({ ok: true, from: f, to: t, items, hourly_wage: pay.hourly_wage, weekly_holiday_pay: pay.weekly_holiday_pay, tax_withhold: pay.tax_withhold, payroll: pay }, previewAttSummary(uid, list));
     },
     async listAttendanceAsAdmin(session, from, to, accountId) {
       const sess = session || state.session;
@@ -3151,8 +3178,98 @@
         if (!r.clockOut && r.workDate === today) map[key].working = true;
         if (!map[key].last_clock_in || r.clockIn > map[key].last_clock_in) map[key].last_clock_in = r.clockIn;
       });
-      const by = Object.values(map).map((m) => ({ account_id: m.account_id, nickname: m.nickname, work_days: m._days.size, total_minutes: m.total_minutes, working: m.working, last_clock_in: m.last_clock_in })).sort((a, b) => (a.last_clock_in < b.last_clock_in ? 1 : -1));
+      const by = Object.values(map).map((m) => Object.assign({ account_id: m.account_id, nickname: m.nickname, work_days: m._days.size, total_minutes: m.total_minutes, working: m.working, last_clock_in: m.last_clock_in }, previewPayrollFor(m.account_id))).sort((a, b) => (a.last_clock_in < b.last_clock_in ? 1 : -1));
       return { ok: true, from: f, to: t, today, items, by_account: by };
+    },
+
+    /* ----- v2.28.0 💰 급여 설정 · ✏️ 출퇴근 기록 수정/추가/삭제 (미리보기) ----- */
+    async setAccountPayrollAsAdmin(session, accountId, hourlyWage, weeklyHolidayPay, taxWithhold) {
+      const sess = session || state.session;
+      if (!sess || (sess.role !== 'admin' && !isOwnerId(sess.userId))) return { ok: false, reason: 'forbidden' };
+      const target = normalizeUserId(accountId);
+      if (!target) return { ok: false, reason: 'not_found' };
+      const wage = Number(hourlyWage);
+      if (!Number.isFinite(wage) || wage < 0 || wage > 1000000 || Math.round(wage) !== wage) return { ok: false, reason: 'invalid_wage' };
+      const exists = target === ADMIN_ID || previewAccounts.read().some((a) => a.userId === target);
+      if (!exists) return { ok: false, reason: 'not_found' };
+      const map = previewPayroll.read();
+      map[target] = { hourly_wage: wage, weekly_holiday_pay: Boolean(weeklyHolidayPay), tax_withhold: Boolean(taxWithhold) };
+      previewPayroll.write(map);
+      const list = previewAccounts.read();
+      const acc = list.find((a) => a.userId === target);
+      if (acc) {
+        acc.hourly_wage = map[target].hourly_wage;
+        acc.weekly_holiday_pay = map[target].weekly_holiday_pay;
+        acc.tax_withhold = map[target].tax_withhold;
+        previewAccounts.write(list);
+      }
+      return Object.assign({ ok: true, account_id: target }, map[target]);
+    },
+    async updateAttendanceAsAdmin(session, id, clockIn, clockOut, memo, editReason) {
+      const sess = session || state.session;
+      if (!sess || (sess.role !== 'admin' && !isOwnerId(sess.userId))) return { ok: false, reason: 'forbidden' };
+      const list = previewAttendance.read();
+      const rec = list.find((r) => String(r.id) === String(id));
+      if (!rec) return { ok: false, reason: 'not_found' };
+      const inD = new Date(clockIn);
+      if (!clockIn || Number.isNaN(inD.getTime())) return { ok: false, reason: 'invalid_time' };
+      let outIso = null;
+      if (clockOut) {
+        const outD = new Date(clockOut);
+        if (Number.isNaN(outD.getTime()) || outD.getTime() < inD.getTime()) return { ok: false, reason: 'invalid_time' };
+        outIso = outD.toISOString();
+      }
+      rec.clockIn = inD.toISOString();
+      rec.clockOut = outIso;
+      rec.workDate = kstDateStr(rec.clockIn);
+      if (memo != null) rec.memo = String(memo).trim().slice(0, 100);
+      const r = String(editReason == null ? '' : editReason).trim().slice(0, 200);
+      if (r) rec.editReason = r;
+      rec.updatedAt = new Date().toISOString();
+      rec.updatedBy = normalizeUserId(sess.userId);
+      previewAttendance.write(list);
+      return { ok: true, id: rec.id, record: previewAttRow(rec, kstTodayStr()) };
+    },
+    async createAttendanceAsAdmin(session, accountId, workDate, clockIn, clockOut, memo, editReason) {
+      const sess = session || state.session;
+      if (!sess || (sess.role !== 'admin' && !isOwnerId(sess.userId))) return { ok: false, reason: 'forbidden' };
+      const target = normalizeUserId(accountId);
+      const exists = target && (target === ADMIN_ID || previewAccounts.read().some((a) => a.userId === target));
+      if (!exists) return { ok: false, reason: 'not_found' };
+      const inD = new Date(clockIn);
+      if (!clockIn || Number.isNaN(inD.getTime())) return { ok: false, reason: 'invalid_time' };
+      let outIso = null;
+      if (clockOut) {
+        const outD = new Date(clockOut);
+        if (Number.isNaN(outD.getTime()) || outD.getTime() < inD.getTime()) return { ok: false, reason: 'invalid_time' };
+        outIso = outD.toISOString();
+      }
+      const list = previewAttendance.read();
+      const nextId = list.reduce((mx, r) => Math.max(mx, Number(r.id) || 0), 0) + 1;
+      const rec = {
+        id: Date.now() + nextId,
+        accountId: target,
+        workDate: kstDateStr(inD.toISOString()),
+        clockIn: inD.toISOString(),
+        clockOut: outIso,
+        memo: String(memo == null ? '' : memo).trim().slice(0, 100),
+        editReason: String(editReason == null ? '' : editReason).trim().slice(0, 200),
+        updatedAt: new Date().toISOString(),
+        updatedBy: normalizeUserId(sess.userId)
+      };
+      list.push(rec);
+      previewAttendance.write(list);
+      return { ok: true, id: rec.id, record: previewAttRow(rec, kstTodayStr()) };
+    },
+    async deleteAttendanceAsAdmin(session, id) {
+      const sess = session || state.session;
+      if (!sess || (sess.role !== 'admin' && !isOwnerId(sess.userId))) return { ok: false, reason: 'forbidden' };
+      const list = previewAttendance.read();
+      const idx = list.findIndex((r) => String(r.id) === String(id));
+      if (idx < 0) return { ok: false, reason: 'not_found' };
+      list.splice(idx, 1);
+      previewAttendance.write(list);
+      return { ok: true, id: Number(id) };
     },
 
     /* ----- v2.24.0 🛡️ 로그인 기기 목록 (미리보기: 이 브라우저 1대) ----- */
@@ -4360,6 +4477,75 @@
         return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
       }
     },
+    /* ----- v2.28.0 💰 급여 설정 · ✏️ 출퇴근 기록 수정/추가/삭제 (관리자 RPC) ----- */
+    async setAccountPayrollAsAdmin(token, accountId, hourlyWage, weeklyHolidayPay, taxWithhold) {
+      if (!token) return { ok: false, reason: 'forbidden' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/set_account_payroll_as_admin', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: {
+            p_token: String(token),
+            p_account_id: String(accountId || ''),
+            p_hourly_wage: Math.round(Number(hourlyWage) || 0),
+            p_weekly_holiday_pay: Boolean(weeklyHolidayPay),
+            p_tax_withhold: Boolean(taxWithhold)
+          }
+        });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+    async updateAttendanceAsAdmin(token, id, clockIn, clockOut, memo, editReason) {
+      if (!token) return { ok: false, reason: 'forbidden' };
+      try {
+        const body = {
+          p_token: String(token),
+          p_id: Number(id),
+          p_clock_in: clockIn ? String(clockIn) : null,
+          p_clock_out: clockOut ? String(clockOut) : null,
+          p_memo: memo == null ? null : String(memo)
+        };
+        if (editReason != null) body.p_edit_reason = String(editReason);
+        const data = await sbRequest('/rest/v1/rpc/update_attendance_as_admin', { method: 'POST', prefer: 'return=representation', body });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+    async createAttendanceAsAdmin(token, accountId, workDate, clockIn, clockOut, memo, editReason) {
+      if (!token) return { ok: false, reason: 'forbidden' };
+      try {
+        const body = {
+          p_token: String(token),
+          p_account_id: String(accountId || ''),
+          p_work_date: workDate ? String(workDate) : null,
+          p_clock_in: clockIn ? String(clockIn) : null,
+          p_clock_out: clockOut ? String(clockOut) : null,
+          p_memo: memo == null ? '' : String(memo),
+          p_edit_reason: editReason == null ? '' : String(editReason)
+        };
+        const data = await sbRequest('/rest/v1/rpc/create_attendance_as_admin', { method: 'POST', prefer: 'return=representation', body });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+    async deleteAttendanceAsAdmin(token, id) {
+      if (!token) return { ok: false, reason: 'forbidden' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/delete_attendance_as_admin', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: { p_token: String(token), p_id: Number(id) }
+        });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+
     async listMySessions(token) {
       if (!token) return { ok: false, reason: 'invalid_token' };
       try {
@@ -5008,10 +5194,14 @@
     attendance: null,
     attendanceBusy: false,
     // v2.27.0 📅 출퇴근 달력 (프로필 기본 표시 · 홈 토글 · 관리자 회원별/전체)
-    attCal: { ym: null, selected: null, items: [], loading: false, error: '', loaded: false },
-    attCalHomeOpen: false,
+    attCal: { ym: null, selected: null, items: [], loading: false, error: '', loaded: false, payroll: null },
+    attCalHomeOpen: attCalOpenOf('home', false),
+    attCalProfileOpen: attCalOpenOf('profile', true),
     adminAttCal: {},
-    adminAllAtt: { open: false, ym: null, selected: null, items: [], loading: false, error: '', loaded: false },
+    adminAllAtt: { open: attCalOpenOf('adminAll', false), ym: null, selected: null, items: [], loading: false, error: '', loaded: false, payrollByAccount: {}, byAccount: [] },
+    // v2.28.0 💰 급여 · 출퇴근 수정 · 급여명세서
+    attPayEdit: null,
+    payslip: null,
     mySessions: null,
     mySessionsLoading: false,
     mySessionsError: '',
@@ -5176,10 +5366,13 @@
       // v2.24.0 계정이 바뀌거나 로그아웃하면 이전 계정의 출퇴근·기기·회원 목록을 비웁니다
       state.attendance = null;
       // v2.27.0 📅 출퇴근 달력 상태도 계정이 바뀌면 비웁니다
-      state.attCal = { ym: null, selected: null, items: [], loading: false, error: '', loaded: false };
-      state.attCalHomeOpen = false;
+      state.attCal = { ym: null, selected: null, items: [], loading: false, error: '', loaded: false, payroll: null };
+      state.attCalHomeOpen = attCalOpenOf('home', false);
+      state.attCalProfileOpen = attCalOpenOf('profile', true);
       state.adminAttCal = {};
-      state.adminAllAtt = { open: false, ym: null, selected: null, items: [], loading: false, error: '', loaded: false };
+      state.adminAllAtt = { open: attCalOpenOf('adminAll', false), ym: null, selected: null, items: [], loading: false, error: '', loaded: false, payrollByAccount: {}, byAccount: [] };
+      state.attPayEdit = null;
+      state.payslip = null;
       selfAttCalSeq += 1;
       adminAllAttSeq += 1;
       Object.keys(adminMemberAttSeq).forEach((k) => { adminMemberAttSeq[k] += 1; });
@@ -6279,6 +6472,7 @@
     const seen = new Set([ADMIN_ID]);
     const reviewMap = previewReview.read();
     const ownerReview = reviewMap[ADMIN_ID] || {};
+    const ownerPay = previewPayroll.read()[ADMIN_ID] || {};
     rows.push({
       userId: ADMIN_ID,
       nickname: ADMIN_NICKNAME,
@@ -6286,6 +6480,9 @@
       registered: true,
       createdAt: null,
       subscriptionIsOwner: true,
+      hourlyWage: Number(ownerPay.hourly_wage) || 0,
+      weeklyHolidayPay: Boolean(ownerPay.weekly_holiday_pay),
+      taxWithhold: Boolean(ownerPay.tax_withhold),
       reviewConnectionStatus: ownerReview.connection_status || 'unlinked',
       reviewEnabled: Boolean(ownerReview.enabled),
       reviewBaeminId: ownerReview.baemin_id || '',
@@ -6307,6 +6504,7 @@
       const level = admin ? 'admin' : (acc.role === 'vip' ? 'vip' : 'member');
       const info = subscriptionInfoFor(id, acc.subscription_expires_at || null);
       const rev = reviewMap[id] || {};
+      const pp = previewPayroll.read()[id] || {};
       rows.push({
         userId: id,
         nickname: acc.nickname || id,
@@ -6321,6 +6519,9 @@
         phone: acc.phone || '',
         adminNote: acc.admin_note || '',
         adminAlias: acc.admin_alias || '',
+        hourlyWage: Number(pp.hourly_wage != null ? pp.hourly_wage : acc.hourly_wage) || 0,
+        weeklyHolidayPay: Boolean(pp.weekly_holiday_pay != null ? pp.weekly_holiday_pay : acc.weekly_holiday_pay),
+        taxWithhold: Boolean(pp.tax_withhold != null ? pp.tax_withhold : acc.tax_withhold),
         reviewConnectionStatus: rev.connection_status || 'unlinked',
         reviewEnabled: Boolean(rev.enabled),
         reviewBaeminId: rev.baemin_id || '',
@@ -6337,7 +6538,7 @@
     grants.forEach((id) => {
       if (seen.has(id)) return;
       seen.add(id);
-      rows.push({ userId: id, nickname: id, level: 'admin', registered: false, createdAt: null });
+      rows.push({ userId: id, nickname: id, level: 'admin', registered: false, createdAt: null, hourlyWage: 0, weeklyHolidayPay: false, taxWithhold: false });
     });
     return rows;
   }
@@ -6364,6 +6565,9 @@
         phone: acc.phone || '',
         adminNote: acc.admin_note || '',
         adminAlias: acc.admin_alias || '',
+        hourlyWage: Number(acc.hourly_wage) || 0,
+        weeklyHolidayPay: Boolean(acc.weekly_holiday_pay),
+        taxWithhold: Boolean(acc.tax_withhold),
         reviewConnectionStatus: acc.review_connection_status || 'unlinked',
         reviewEnabled: Boolean(acc.review_enabled),
         reviewBaeminId: acc.review_baemin_id || '',
@@ -6388,7 +6592,7 @@
       rows.push(row);
     });
     if (!seen.has(ADMIN_ID)) {
-      rows.unshift({ userId: ADMIN_ID, nickname: ADMIN_NICKNAME, level: 'owner', registered: true, createdAt: null, subscriptionIsOwner: true });
+      rows.unshift({ userId: ADMIN_ID, nickname: ADMIN_NICKNAME, level: 'owner', registered: true, createdAt: null, subscriptionIsOwner: true, hourlyWage: 0, weeklyHolidayPay: false, taxWithhold: false });
     }
     return rows;
   }
@@ -6623,6 +6827,7 @@
     if (!list) return;
     list.textContent = '';
     updateRoleRefreshState();
+    updateAdminAllAttSummary();
 
     const addRoleMessage = (text, addClass) => {
       const li = document.createElement('li');
@@ -6960,6 +7165,184 @@
     w.append(span('att-cal-k', label), span('att-cal-v' + (cls ? ' ' + cls : ''), value));
     return w;
   }
+  /* ===================== v2.28.0 💰 시급 · 주휴수당 · 급여 계산 =====================
+     · 기본급 = round((분 / 60) × 시급) (일별도 같은 규칙)
+     · 주휴수당 = weekly_holiday_pay && 시급>0 && 그 주(월~일 KST) 15시간 이상일 때만
+       주휴시간 = min(주간시간, 40) / 40 × 8 (최대 8시간) → round(주휴시간 × 시급)
+     · 3.3% 원천징수 = round((기본급 + 주휴수당) × 0.033) · 실수령 = 합계 - 공제
+     · 월 경계에 걸친 주는 그 달에 포함된 기록만 합산합니다. */
+  function readAttCalOpenPrefs() {
+    try {
+      const raw = localStorage.getItem(LS.attCalOpen);
+      const o = raw ? JSON.parse(raw) : {};
+      return (o && typeof o === 'object' && !Array.isArray(o)) ? o : {};
+    } catch (e) { return {}; }
+  }
+  function attCalOpenOf(key, fallback) {
+    const o = readAttCalOpenPrefs();
+    return (typeof o[key] === 'boolean') ? o[key] : fallback;
+  }
+  function setAttCalOpenPref(key, value) {
+    const o = readAttCalOpenPrefs();
+    if (key === 'memberOpen') {
+      if (value) o[key] = String(value); else delete o[key];
+    } else {
+      o[key] = Boolean(value);
+    }
+    try { localStorage.setItem(LS.attCalOpen, JSON.stringify(o)); } catch (e) { /* 무시 */ }
+  }
+  function attPayrollNormalize(p) {
+    const o = p || {};
+    const wageRaw = o.hourly_wage != null ? o.hourly_wage : o.hourlyWage;
+    const weeklyRaw = o.weekly_holiday_pay != null ? o.weekly_holiday_pay : o.weeklyHolidayPay;
+    const taxRaw = o.tax_withhold != null ? o.tax_withhold : o.taxWithhold;
+    const wage = Math.max(0, Math.min(1000000, Math.round(Number(wageRaw) || 0)));
+    return { hourly_wage: wage, weekly_holiday_pay: Boolean(weeklyRaw), tax_withhold: Boolean(taxRaw) };
+  }
+  function fmtWon(n) {
+    return `${Math.round(Number(n) || 0).toLocaleString('ko-KR')}원`;
+  }
+  function attCalDateShort(dateStr) {
+    const p = attCalDateParts(dateStr);
+    return p ? `${p.m}/${p.d}` : '';
+  }
+  function attCalWeekStart(dateStr) {
+    const p = attCalDateParts(dateStr);
+    if (!p) return '';
+    const wd = attCalWeekday(dateStr);
+    const offset = (wd + 6) % 7; // 월요일 시작
+    const t = Date.UTC(p.y, p.m - 1, p.d) - offset * 86400000;
+    return new Date(t).toISOString().slice(0, 10);
+  }
+  function attCalPayrollMap(payroll, items) {
+    const map = {};
+    if (!payroll || typeof payroll !== 'object') return map;
+    const single = payroll.hourly_wage !== undefined || payroll.hourlyWage !== undefined
+      || payroll.weekly_holiday_pay !== undefined || payroll.weeklyHolidayPay !== undefined
+      || payroll.tax_withhold !== undefined || payroll.taxWithhold !== undefined;
+    if (single) {
+      (Array.isArray(items) ? items : []).forEach((it) => { if (it && it.account_id) map[it.account_id] = payroll; });
+    } else {
+      Object.keys(payroll).forEach((k) => { map[k] = payroll[k]; });
+    }
+    return map;
+  }
+  function payrollMapFromByAccount(by) {
+    const map = {};
+    (Array.isArray(by) ? by : []).forEach((b) => { if (b && b.account_id) map[b.account_id] = attPayrollNormalize(b); });
+    return map;
+  }
+  function calcAttPayrollOne(items, payroll) {
+    const pr = attPayrollNormalize(payroll);
+    const rows = (Array.isArray(items) ? items : []).filter((it) => it && it.work_date);
+    const daily = {};
+    const byId = {};
+    const weekMap = new Map();
+    const daySet = new Set();
+    let totalMinutes = 0;
+    rows.forEach((it) => {
+      const mins = Math.max(0, Math.round(Number(it.minutes) || 0));
+      const day = String(it.work_date).slice(0, 10);
+      daySet.add(day);
+      totalMinutes += mins;
+      daily[it.id] = Math.round((mins / 60) * pr.hourly_wage);
+      const ws = attCalWeekStart(day);
+      if (!ws) return;
+      if (!weekMap.has(ws)) weekMap.set(ws, { weekStart: ws, items: [], minutes: 0 });
+      const w = weekMap.get(ws);
+      w.items.push(it);
+      w.minutes += mins;
+    });
+    const sortedWeeks = Array.from(weekMap.values()).sort((a, b) => a.weekStart.localeCompare(b.weekStart));
+    const weeks = sortedWeeks.map((w, i) => {
+      const hours = w.minutes / 60;
+      const qualified = pr.weekly_holiday_pay && pr.hourly_wage > 0 && w.minutes >= 15 * 60;
+      const holidayHours = qualified ? (Math.min(hours, 40) / 40) * 8 : 0;
+      const holidayPay = qualified ? Math.round(holidayHours * pr.hourly_wage) : 0;
+      const end = addDaysToDateStr(w.weekStart, 6);
+      w.items.sort((a, b) => String(a.clock_in || '').localeCompare(String(b.clock_in || '')));
+      const allocId = qualified && w.items.length ? w.items[w.items.length - 1].id : null;
+      return {
+        weekStart: w.weekStart,
+        weekEnd: end,
+        label: `${i + 1}주차`,
+        rangeLabel: `${attCalDateShort(w.weekStart)}~${attCalDateShort(end)}`,
+        minutes: w.minutes,
+        qualified,
+        capped: hours > 40,
+        holidayHours,
+        holidayPay,
+        allocId
+      };
+    });
+    rows.forEach((it) => {
+      const wk = weeks.find((w) => w.allocId === it.id) || null;
+      byId[it.id] = { pay: daily[it.id] || 0, holidayPay: wk ? wk.holidayPay : 0 };
+    });
+    const basePay = Math.round((totalMinutes / 60) * pr.hourly_wage);
+    const holidayPay = weeks.reduce((s, w) => s + w.holidayPay, 0);
+    const holidayHours = weeks.reduce((s, w) => s + w.holidayHours, 0);
+    const total = basePay + holidayPay;
+    const withholding = pr.tax_withhold ? Math.round(total * 0.033) : 0;
+    const net = total - withholding;
+    return {
+      payroll: pr,
+      days: daySet.size,
+      recordCount: rows.length,
+      totalMinutes,
+      basePay,
+      holidayPay,
+      holidayHours,
+      total,
+      withholding,
+      net,
+      weeks,
+      daily,
+      byId
+    };
+  }
+  function calcAttPayrollByAccount(items, payrollMap, ym) {
+    const monthItems = (Array.isArray(items) ? items : []).filter((it) => it && it.work_date && (!ym || String(it.work_date).startsWith(ym + '-')));
+    const groups = new Map();
+    const daySet = new Set();
+    monthItems.forEach((it) => {
+      const id = it.account_id || 'self';
+      daySet.add(String(it.work_date).slice(0, 10));
+      if (!groups.has(id)) groups.set(id, { accountId: id, nickname: it.nickname || id, items: [] });
+      groups.get(id).items.push(it);
+    });
+    const res = {
+      ym: ym || '',
+      people: [],
+      accounts: {},
+      recordCount: monthItems.length,
+      days: daySet.size,
+      totalMinutes: 0,
+      basePay: 0,
+      holidayPay: 0,
+      total: 0,
+      withholding: 0,
+      net: 0,
+      weekLines: []
+    };
+    groups.forEach((g, id) => {
+      const p = calcAttPayrollOne(g.items, (payrollMap && (payrollMap[id] || payrollMap[g.accountId])) || {});
+      p.accountId = id;
+      p.nickname = g.nickname;
+      res.accounts[id] = p;
+      res.people.push(p);
+      res.totalMinutes += p.totalMinutes;
+      res.basePay += p.basePay;
+      res.holidayPay += p.holidayPay;
+      res.total += p.total;
+      res.withholding += p.withholding;
+      res.net += p.net;
+      p.weeks.forEach((week) => res.weekLines.push({ accountId: id, nickname: g.nickname, week }));
+    });
+    res.people.sort((a, b) => String(a.nickname).localeCompare(String(b.nickname)));
+    return res;
+  }
+
   function buildAttCalendar(opts) {
     const o = opts || {};
     const scope = o.scope || 'self';
@@ -6976,6 +7359,24 @@
     root.dataset.attCalScope = scope;
     if (userId) root.dataset.attCalUser = userId;
     root.dataset.attCalYm = ym;
+
+    // v2.28.0 급여 설정(계정별) · 이 달 급여 계산
+    const payrollMap = attCalPayrollMap(o.payroll, items);
+    const payAll = calcAttPayrollByAccount(items, payrollMap, ym);
+
+    // v2.28.0 📥 CSV 다운로드 (전체 출퇴근 달력 · 우측 상단)
+    if (scope === 'adminAll') {
+      const tools = div('att-cal-tools');
+      const csvBtn = document.createElement('button');
+      csvBtn.type = 'button';
+      csvBtn.className = 'att-cal-csv-btn';
+      csvBtn.textContent = '📥 CSV 다운로드';
+      csvBtn.title = '이 달 출퇴근·급여 내역을 CSV(엑셀)로 저장';
+      csvBtn.dataset.attCsv = '1';
+      csvBtn.dataset.attCalScope = scope;
+      tools.append(csvBtn);
+      root.append(tools);
+    }
 
     // 월 네비게이션: < · YYYY년 M월 · > · 오늘
     const nav = div('att-cal-nav');
@@ -7010,7 +7411,7 @@
     nav.append(prev, label, next, todayBtn);
     root.append(nav);
 
-    // 월간 요약: N일 출근 · 총 N시간 N분 (전체 달력은 앞에 N명)
+    // 월간 요약: 날짜별 급여 + (관리자 전체) 인원·건수·총 예상 급여
     const monthPrefix = `${ym}-`;
     const monthRows = items.filter((it) => String((it && it.work_date) || '').startsWith(monthPrefix));
     const daySet = new Set(monthRows.map((it) => String(it.work_date).slice(0, 10)));
@@ -7018,9 +7419,16 @@
     const peopleSet = new Set(monthRows.map((it) => it.account_id).filter(Boolean));
     const sum = div('att-cal-sum');
     sum.dataset.attCalSum = '1';
-    sum.textContent = scope === 'adminAll'
-      ? `${peopleSet.size}명 · ${daySet.size}일 출근 · 총 ${fmtAttMinutes(totalMins)}`
-      : `${daySet.size}일 출근 · 총 ${fmtAttMinutes(totalMins)}`;
+    if (scope === 'adminAll') {
+      sum.textContent = `총 ${peopleSet.size}명 · ${monthRows.length}건 · ${fmtAttMinutes(totalMins)}`
+        + (payAll.total > 0 ? ` · 총 예상 급여 ${fmtWon(payAll.total)} (기본 ${fmtWon(payAll.basePay)} + 주휴 ${fmtWon(payAll.holidayPay)})` : '');
+    } else {
+      const selfPay = payAll.people.length ? payAll.people[0] : null;
+      sum.textContent = `${daySet.size}일 출근 · 총 ${fmtAttMinutes(totalMins)}`
+        + (selfPay && selfPay.total > 0
+          ? ` · 예상 급여 ${fmtWon(selfPay.total)}${selfPay.holidayPay > 0 ? ` (기본 ${fmtWon(selfPay.basePay)} + 주휴 ${fmtWon(selfPay.holidayPay)})` : ''}${selfPay.withholding > 0 ? ` · 실수령 ${fmtWon(selfPay.net)}` : ''}`
+          : '');
+    }
     root.append(sum);
 
     if (o.loading) {
@@ -7030,6 +7438,26 @@
     if (o.error) {
       root.append(div('att-cal-error', o.error));
       return root;
+    }
+
+    // v2.28.0 주휴수당 주별 내역 (접기/펼치기)
+    const anyWeekly = payAll.people.some((p) => p.payroll.weekly_holiday_pay);
+    if (anyWeekly && payAll.recordCount) {
+      const wk = document.createElement('details');
+      wk.className = 'att-cal-weeks';
+      wk.dataset.attCalWeeks = '1';
+      const wsum = document.createElement('summary');
+      wsum.textContent = `주휴수당 주별 내역 · ${fmtWon(payAll.holidayPay)}`;
+      wk.append(wsum);
+      payAll.weekLines.forEach(({ nickname, week }) => {
+        const line = div('att-cal-week-line' + (week.qualified ? ' is-qualified' : ''), '');
+        const who = scope === 'adminAll' ? `${nickname} · ` : '';
+        line.textContent = `${who}${week.label}(${week.rangeLabel}): ${fmtAttMinutes(week.minutes)} → ${week.qualified ? `주휴 ${Number(week.holidayHours.toFixed(1))}시간 · ${fmtWon(week.holidayPay)}${week.capped ? ' (40시간 상한)' : ''}` : '주 15시간 미만 · 0원'}`;
+        line.dataset.attWeek = week.weekStart;
+        wk.append(line);
+      });
+      wk.append(div('att-cal-week-note', '주 단위는 월~일 기준이며, 월 경계에 걸친 주는 이 달에 포함된 기록만 합산해요.'));
+      root.append(wk);
     }
 
     // 요일 헤더 + 날짜 칸
@@ -7096,9 +7524,10 @@
     }
     root.append(grid);
 
-    // 선택한 날짜 상세 카드
+    // 선택한 날짜 상세 카드 (v2.28.0 사람별 상세 · 분 단위 · 당일 급여 · 수정/삭제/추가)
     const detail = div('att-cal-detail');
     detail.dataset.attCalDetail = '1';
+    const isAdminScope = scope === 'adminAll' || scope === 'adminMember';
     if (!selected) {
       detail.append(div('att-cal-hint', '날짜를 누르면 그날 출퇴근 기록이 여기에 보여요.'));
     } else {
@@ -7112,35 +7541,74 @@
       detail.append(head);
       if (!rows.length) {
         detail.append(div('att-cal-empty', '이 날 출퇴근 기록이 없어요'));
-      } else if (scope === 'adminAll') {
-        const names = new Set(rows.map((r) => r.nickname || r.account_id));
-        detail.append(div('att-cal-detail-sub', `${names.size}명 출근`));
+      } else {
+        if (scope === 'adminAll') {
+          const names = new Set(rows.map((r) => r.nickname || r.account_id));
+          detail.append(div('att-cal-detail-sub', `${names.size}명 출근`));
+        }
         rows.forEach((r) => {
           const row = div('att-cal-detail-row');
+          row.dataset.attRowId = String(r.id);
           const top = div('att-cal-detail-top');
           top.append(span('att-cal-name', r.nickname || r.account_id || ''));
           top.append(attCalField('출근', fmtAttClock(r.clock_in) || '—'));
           if (r.working || !r.clock_out) top.append(attCalField('퇴근', '근무 중', 'is-working'));
           else top.append(attCalField('퇴근', fmtAttClock(r.clock_out) || '—'));
-          top.append(attCalField('근무', fmtAttMinutes(r.minutes)));
+          if (r.edit_reason || r.updated_at) {
+            const ed = span('att-cal-edited', '수정됨');
+            ed.dataset.attEdited = String(r.id);
+            ed.title = r.edit_reason ? `수정 사유: ${r.edit_reason}` : (r.updated_at ? `수정: ${formatKstDateTime(r.updated_at)}` : '수정됨');
+            top.append(ed);
+          }
           row.append(top);
-          if (r.memo) row.append(div('att-cal-memo', `메모 ${r.memo}`));
-          detail.append(row);
-        });
-      } else {
-        rows.forEach((r) => {
-          const row = div('att-cal-detail-row');
-          const top = div('att-cal-detail-top');
-          top.append(attCalField('출근', fmtAttClock(r.clock_in) || '—'));
-          if (r.working || !r.clock_out) top.append(attCalField('퇴근', '근무 중', 'is-working'));
-          else top.append(attCalField('퇴근', fmtAttClock(r.clock_out) || '—'));
-          row.append(top);
+
+          const mins = Math.max(0, Math.round(Number(r.minutes) || 0));
           const meta = div('att-cal-detail-meta');
-          meta.append(attCalField('근무', fmtAttMinutes(r.minutes), 'is-mins'));
-          if (r.memo) meta.append(span('att-cal-memo', `메모 ${r.memo}`));
+          meta.append(attCalField('근무', `${fmtAttMinutes(mins)} (총 ${mins}분)`, 'is-mins'));
+          const accPay = payAll.accounts[r.account_id || 'self'];
+          if (accPay && accPay.payroll.hourly_wage > 0) {
+            const dayInfo = accPay.byId[r.id] || { pay: 0, holidayPay: 0 };
+            const payTxt = `당일 급여 ${fmtWon(dayInfo.pay)}${accPay.payroll.weekly_holiday_pay ? ' · 주휴 별도' : ''}`;
+            const payEl = span('att-cal-daypay', payTxt);
+            payEl.dataset.attDayPay = String(r.id);
+            meta.append(payEl);
+          }
           row.append(meta);
+          if (r.memo) row.append(div('att-cal-memo', `메모 ${r.memo}`));
+          if (r.edit_reason) row.append(div('att-cal-reason', `수정 사유: ${r.edit_reason}`));
+          if (isAdminScope) {
+            const acts = div('att-cal-row-actions');
+            const editBtn = document.createElement('button');
+            editBtn.type = 'button';
+            editBtn.className = 'att-cal-act att-cal-act--edit';
+            editBtn.textContent = '✏️ 수정';
+            editBtn.dataset.attEdit = String(r.id);
+            editBtn.dataset.attScope = scope;
+            editBtn.dataset.attCalUser = userId;
+            editBtn.dataset.attDate = selected;
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'att-cal-act att-cal-act--del';
+            delBtn.textContent = '🗑️ 삭제';
+            delBtn.dataset.attDel = String(r.id);
+            delBtn.dataset.attScope = scope;
+            delBtn.dataset.attCalUser = userId;
+            delBtn.dataset.attDate = selected;
+            acts.append(editBtn, delBtn);
+            row.append(acts);
+          }
           detail.append(row);
         });
+      }
+      if (isAdminScope) {
+        const addBtn = document.createElement('button');
+        addBtn.type = 'button';
+        addBtn.className = 'att-cal-act att-cal-act--add';
+        addBtn.textContent = '＋ 이 날 기록 추가';
+        addBtn.dataset.attAdd = selected;
+        addBtn.dataset.attScope = scope;
+        addBtn.dataset.attCalUser = userId;
+        detail.append(addBtn);
       }
     }
     root.append(detail);
@@ -7153,10 +7621,12 @@
     const today = kstTodayStr();
     const cal = state.attCal || {};
     const ym = cal.ym || attCalNowYm();
+    const payroll = cal.payroll || (state.attendance && state.attendance.payroll) || null;
     el.append(buildAttCalendar({
       scope: 'self', ym, today,
       selected: cal.selected || null,
       items: cal.items || [],
+      payroll,
       loading: Boolean(cal.loading),
       error: cal.error || ''
     }));
@@ -7169,9 +7639,22 @@
       else homeWrap.textContent = '';
     }
     const prof = $('profileAttCalendar');
-    if (prof) renderSelfCalendarInto(prof);
+    if (prof) {
+      const open = state.attCalProfileOpen !== false;
+      prof.hidden = !open;
+      if (open) renderSelfCalendarInto(prof);
+      else prof.textContent = '';
+    }
+    const profBtn = $('profileAttCalToggle');
+    if (profBtn) {
+      const open = state.attCalProfileOpen !== false;
+      profBtn.textContent = open ? '📅 달력 접기' : '📅 달력 보기';
+      profBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      profBtn.classList.toggle('is-open', open);
+    }
     const homeBtn = $('homeAttCalToggle');
     if (homeBtn) {
+      homeBtn.textContent = state.attCalHomeOpen ? '📅 달력 접기' : '📅 달력';
       homeBtn.setAttribute('aria-expanded', state.attCalHomeOpen ? 'true' : 'false');
       homeBtn.classList.toggle('is-open', Boolean(state.attCalHomeOpen));
     }
@@ -7181,8 +7664,9 @@
     const sess = state.session;
     const targetYm = ym || (state.attCal && state.attCal.ym) || attCalNowYm();
     const prevSelected = (state.attCal && state.attCal.ym === targetYm) ? state.attCal.selected : null;
+    const prevPayroll = (state.attCal && state.attCal.payroll) || (state.attendance && state.attendance.payroll) || null;
     const seq = ++selfAttCalSeq;
-    state.attCal = { ym: targetYm, selected: prevSelected, items: [], loading: true, error: '', loaded: false };
+    state.attCal = { ym: targetYm, selected: prevSelected, items: [], loading: true, error: '', loaded: false, payroll: prevPayroll };
     renderAttendanceWidgets();
     const range = attCalYmRange(targetYm);
     let res = null;
@@ -7191,12 +7675,12 @@
     if (seq !== selfAttCalSeq) return null;
     if (!state.session || state.session.userId !== sess.userId) return null;
     if (res && res.ok) {
-      state.attCal = { ym: targetYm, selected: state.attCal.selected, items: Array.isArray(res.items) ? res.items : [], loading: false, error: '', loaded: true };
+      state.attCal = { ym: targetYm, selected: state.attCal.selected, items: Array.isArray(res.items) ? res.items : [], loading: false, error: '', loaded: true, payroll: attPayrollNormalize(res.payroll || res) };
     } else if (res && res.reason === 'invalid_token') {
       handleExpiredSession();
       return null;
     } else {
-      state.attCal = { ym: targetYm, selected: state.attCal.selected, items: [], loading: false, error: '출퇴근 기록을 불러오지 못했어요.', loaded: false };
+      state.attCal = { ym: targetYm, selected: state.attCal.selected, items: [], loading: false, error: '출퇴근 기록을 불러오지 못했어요.', loaded: false, payroll: state.attCal.payroll || null };
     }
     renderAttendanceWidgets();
     return state.attCal;
@@ -7211,9 +7695,11 @@
       scope: 'adminAll', ym, today: kstTodayStr(),
       selected: cal.selected || null,
       items: cal.items || [],
+      payroll: cal.payrollByAccount || {},
       loading: Boolean(cal.loading),
       error: cal.error || ''
     }));
+    updateAdminAllAttSummary();
   }
   async function loadAdminAllCalendar(ym) {
     if (!isAdminUser() || !state.session) return null;
@@ -7221,7 +7707,7 @@
     const targetYm = ym || (state.adminAllAtt && state.adminAllAtt.ym) || attCalNowYm();
     const prevSelected = (state.adminAllAtt && state.adminAllAtt.ym === targetYm) ? state.adminAllAtt.selected : null;
     const seq = ++adminAllAttSeq;
-    state.adminAllAtt = { open: true, ym: targetYm, selected: prevSelected, items: [], loading: true, error: '', loaded: false };
+    state.adminAllAtt = { open: true, ym: targetYm, selected: prevSelected, items: [], loading: true, error: '', loaded: false, payrollByAccount: {}, byAccount: [] };
     renderAdminAllCalendar();
     const range = attCalYmRange(targetYm);
     let res = null;
@@ -7230,14 +7716,15 @@
     if (seq !== adminAllAttSeq) return null;
     if (!state.session || state.session.userId !== sess.userId) return null;
     if (res && res.ok) {
-      state.adminAllAtt = { open: true, ym: targetYm, selected: state.adminAllAtt.selected, items: Array.isArray(res.items) ? res.items : [], loading: false, error: '', loaded: true };
+      const byAcc = Array.isArray(res.by_account) ? res.by_account : [];
+      state.adminAllAtt = { open: true, ym: targetYm, selected: state.adminAllAtt.selected, items: Array.isArray(res.items) ? res.items : [], loading: false, error: '', loaded: true, payrollByAccount: payrollMapFromByAccount(byAcc), byAccount: byAcc };
     } else if (res && res.reason === 'invalid_token') {
       handleExpiredSession();
       return null;
     } else if (res && res.reason === 'forbidden') {
-      state.adminAllAtt = { open: true, ym: targetYm, selected: null, items: [], loading: false, error: '관리자만 볼 수 있어요.', loaded: false };
+      state.adminAllAtt = { open: true, ym: targetYm, selected: null, items: [], loading: false, error: '관리자만 볼 수 있어요.', loaded: false, payrollByAccount: {}, byAccount: [] };
     } else {
-      state.adminAllAtt = { open: true, ym: targetYm, selected: state.adminAllAtt.selected, items: [], loading: false, error: '출퇴근 기록을 불러오지 못했어요.', loaded: false };
+      state.adminAllAtt = { open: true, ym: targetYm, selected: state.adminAllAtt.selected, items: [], loading: false, error: '출퇴근 기록을 불러오지 못했어요.', loaded: false, payrollByAccount: {}, byAccount: [] };
     }
     renderAdminAllCalendar();
     return state.adminAllAtt;
@@ -7253,7 +7740,7 @@
     const prevSelected = ((prev && prev.ym === targetYm) ? prev.selected : null) || (targetYm === attCalNowYm() ? kstTodayStr() : null);
     const seq = (adminMemberAttSeq[userId] || 0) + 1;
     adminMemberAttSeq[userId] = seq;
-    state.adminAttCal = Object.assign({}, state.adminAttCal, { [userId]: { ym: targetYm, selected: prevSelected, items: [], loading: true, error: '', loaded: false } });
+    state.adminAttCal = Object.assign({}, state.adminAttCal, { [userId]: { ym: targetYm, selected: prevSelected, items: [], loading: true, error: '', loaded: false, payroll: (prev && prev.payroll) || null } });
     if (state.adminAttOpen === userId && $('roleOverlay') && !$('roleOverlay').hidden) renderRoleList();
     const range = attCalYmRange(targetYm);
     let res = null;
@@ -7264,16 +7751,572 @@
     const cur = adminMemberCalOf(userId) || {};
     let next;
     if (res && res.ok) {
-      next = { ym: targetYm, selected: cur.selected || null, items: Array.isArray(res.items) ? res.items : [], loading: false, error: '', loaded: true };
+      const by = Array.isArray(res.by_account) ? res.by_account : [];
+      next = { ym: targetYm, selected: cur.selected || null, items: Array.isArray(res.items) ? res.items : [], loading: false, error: '', loaded: true, payroll: by.length ? attPayrollNormalize(by[0]) : (cur.payroll || null) };
     } else if (res && res.reason === 'invalid_token') {
       handleExpiredSession();
       return null;
     } else {
-      next = { ym: targetYm, selected: cur.selected || null, items: [], loading: false, error: '출퇴근 기록을 불러오지 못했어요.', loaded: false };
+      next = { ym: targetYm, selected: cur.selected || null, items: [], loading: false, error: '출퇴근 기록을 불러오지 못했어요.', loaded: false, payroll: cur.payroll || null };
     }
     state.adminAttCal = Object.assign({}, state.adminAttCal, { [userId]: next });
     if (state.adminAttOpen === userId && $('roleOverlay') && !$('roleOverlay').hidden) renderRoleList();
     return next;
+  }
+
+  /* ===================== v2.28.0 💰 관리자 시급·급여 설정 UI ===================== */
+  function attRoleRowsAll() {
+    if (PREVIEW_MODE) return collectRoleRows();
+    return collectRoleRowsFromAccounts(state.roleAccounts || []);
+  }
+  function btalkApiArg() {
+    return PREVIEW_MODE ? state.session : (state.session ? state.session.token : null);
+  }
+  function buildRolePayrollBox(row) {
+    const pay = attPayrollNormalize({ hourly_wage: row.hourlyWage, weekly_holiday_pay: row.weeklyHolidayPay, tax_withhold: row.taxWithhold });
+    const box = div('role-pay-box');
+    box.dataset.payrollBox = row.userId;
+    box.append(span('role-pay-title', '💰 시급·급여'));
+    const field = document.createElement('label');
+    field.className = 'role-pay-field';
+    field.append(span('role-pay-label', '시급'));
+    const wageInput = document.createElement('input');
+    wageInput.type = 'number';
+    wageInput.className = 'input role-pay-wage';
+    wageInput.min = '0';
+    wageInput.max = '1000000';
+    wageInput.step = '10';
+    wageInput.inputMode = 'numeric';
+    wageInput.placeholder = '예: 10030';
+    wageInput.value = pay.hourly_wage > 0 ? String(pay.hourly_wage) : '';
+    wageInput.dataset.payrollWage = row.userId;
+    wageInput.setAttribute('aria-label', `${row.nickname || row.userId} 시급(원)`);
+    field.append(wageInput, span('role-pay-unit', '원'));
+
+    const mkCheck = (cls, datasetKey, checked, label) => {
+      const lab = document.createElement('label');
+      lab.className = 'role-pay-check';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = Boolean(checked);
+      cb.dataset[datasetKey] = row.userId;
+      cb.setAttribute('aria-label', `${row.nickname || row.userId} ${label}`);
+      lab.append(cb, span('', label));
+      return lab;
+    };
+    const weeklyLab = mkCheck('role-pay-check', 'payrollWeekly', pay.weekly_holiday_pay, '주휴수당 적용');
+    const taxLab = mkCheck('role-pay-check', 'payrollTax', pay.tax_withhold, '3.3% 원천징수');
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'btn btn-sm btn-primary role-pay-save';
+    saveBtn.textContent = '저장';
+    saveBtn.title = '시급·주휴수당·원천징수 설정 저장';
+    saveBtn.dataset.roleAction = 'payroll-save';
+    saveBtn.dataset.userId = row.userId;
+
+    const slipBtn = document.createElement('button');
+    slipBtn.type = 'button';
+    slipBtn.className = 'btn btn-sm btn-quiet role-pay-slip';
+    slipBtn.textContent = '📄 급여명세서';
+    slipBtn.title = '이번 달 급여명세서 미리보기 · PDF 저장';
+    slipBtn.dataset.roleAction = 'payslip';
+    slipBtn.dataset.userId = row.userId;
+
+    box.append(field, weeklyLab, taxLab, saveBtn, slipBtn);
+    return box;
+  }
+  function applyPayrollLocally(userId, p) {
+    const pay = attPayrollNormalize(p);
+    if (Array.isArray(state.roleAccounts)) {
+      state.roleAccounts = state.roleAccounts.map((a) => normalizeUserId(a.user_id) === userId
+        ? Object.assign({}, a, { hourly_wage: pay.hourly_wage, weekly_holiday_pay: pay.weekly_holiday_pay, tax_withhold: pay.tax_withhold })
+        : a);
+    }
+    if (state.adminAttendance && Array.isArray(state.adminAttendance.by_account)) {
+      state.adminAttendance = Object.assign({}, state.adminAttendance, {
+        by_account: state.adminAttendance.by_account.map((b) => b.account_id === userId ? Object.assign({}, b, pay) : b)
+      });
+    }
+    if (state.adminAllAtt && state.adminAllAtt.payrollByAccount && state.adminAllAtt.payrollByAccount[userId]) {
+      state.adminAllAtt = Object.assign({}, state.adminAllAtt, {
+        payrollByAccount: Object.assign({}, state.adminAllAtt.payrollByAccount, { [userId]: pay })
+      });
+    }
+    const mc = adminMemberCalOf(userId);
+    if (mc) {
+      state.adminAttCal = Object.assign({}, state.adminAttCal, { [userId]: Object.assign({}, mc, { payroll: pay }) });
+    }
+    if (state.session && normalizeUserId(state.session.userId) === userId && state.attendance) {
+      state.attendance = Object.assign({}, state.attendance, {
+        payroll: pay, hourly_wage: pay.hourly_wage, weekly_holiday_pay: pay.weekly_holiday_pay, tax_withhold: pay.tax_withhold
+      });
+      renderAttendanceWidgets();
+    }
+  }
+  async function saveAdminPayroll(userId, btn) {
+    if (!ensureActiveSession() || !isAdminUser() || !state.session) return;
+    const wEl = document.querySelector(`[data-payroll-wage="${userId}"]`);
+    const wkEl = document.querySelector(`[data-payroll-weekly="${userId}"]`);
+    const txEl = document.querySelector(`[data-payroll-tax="${userId}"]`);
+    const raw = wEl ? String(wEl.value || '').replace(/[^0-9]/g, '') : '';
+    const wage = raw === '' ? 0 : Number(raw);
+    if (!Number.isFinite(wage) || wage < 0 || wage > 1000000) {
+      toast('시급은 0 ~ 1,000,000원 사이 숫자로 넣어 주세요.', 'error');
+      if (wEl) wEl.focus();
+      return;
+    }
+    const weekly = Boolean(wkEl && wkEl.checked);
+    const tax = Boolean(txEl && txEl.checked);
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api.setAccountPayrollAsAdmin(btalkApiArg(), userId, wage, weekly, tax);
+      if (res && res.ok) {
+        applyPayrollLocally(userId, { hourly_wage: wage, weekly_holiday_pay: weekly, tax_withhold: tax });
+        renderRoleList();
+        if (state.adminAllAtt && state.adminAllAtt.loaded) renderAdminAllCalendar();
+        toast(`@${userId} 시급 설정을 저장했어요${wage > 0 ? ` · ${fmtWon(wage)}` : ''}`);
+      } else if (res && res.reason === 'invalid_token') {
+        handleExpiredSession();
+      } else if (res && res.reason === 'invalid_wage') {
+        toast('시급은 0 ~ 1,000,000원 사이로 넣어 주세요.', 'error');
+      } else if (res && res.reason === 'db_setup') {
+        toast('서버 DB 마이그레이션이 필요해요.', 'error');
+      } else {
+        toast('시급 설정을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+      }
+    } catch (e) {
+      toast('시급 설정을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  /* 관리자 📅 전체 출퇴근 달력 접힌 상태 한 줄 요약: 총 N명 · 이번 달 N시간 N분 · 예상 급여 X원 */
+  function updateAdminAllAttSummary() {
+    const el = document.querySelector('.admin-all-att-sub');
+    if (!el) return;
+    const curYm = attCalNowYm();
+    let items = null;
+    let by = null;
+    if (state.adminAllAtt && state.adminAllAtt.loaded && state.adminAllAtt.ym === curYm) {
+      items = state.adminAllAtt.items || [];
+      by = state.adminAllAtt.byAccount || state.adminAllAtt.by_account || [];
+    } else if (state.adminAttendance) {
+      items = state.adminAttendance.items || [];
+      by = state.adminAttendance.by_account || [];
+    }
+    if (!items) return;
+    const monthItems = items.filter((it) => String(it && it.work_date || '').startsWith(curYm + '-'));
+    const people = new Set(monthItems.map((it) => it.account_id).filter(Boolean));
+    const totalMinutes = monthItems.reduce((s, it) => s + Math.max(0, Number(it.minutes) || 0), 0);
+    const payMap = payrollMapFromByAccount(by);
+    const payAll = calcAttPayrollByAccount(monthItems, payMap, curYm);
+    el.textContent = `총 ${people.size}명 · 이번 달 ${fmtAttMinutes(totalMinutes)}${payAll.total > 0 ? ` · 예상 급여 ${fmtWon(payAll.total)}` : ''}`;
+  }
+  function ensureAdminAllCalendarLoaded() {
+    if (!state.session || !isAdminUser()) return;
+    const curYm = attCalNowYm();
+    const cur = state.adminAllAtt || {};
+    if (!cur.ym) {
+      state.adminAllAtt = { open: true, ym: curYm, selected: kstTodayStr(), items: [], loading: true, error: '', loaded: false, payrollByAccount: {}, byAccount: [] };
+      loadAdminAllCalendar(curYm);
+    } else if (!cur.loaded && !cur.loading) {
+      loadAdminAllCalendar(cur.ym);
+    } else {
+      renderAdminAllCalendar();
+    }
+  }
+
+  /* ===================== v2.28.0 ✏️ 출퇴근 기록 수정 · 추가 · 삭제 (관리자) ===================== */
+  function toKstInputValue(value) {
+    if (!value) return '';
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return '';
+    const k = new Date(d.getTime() + 9 * 3600 * 1000);
+    const p = (n) => String(n).padStart(2, '0');
+    return `${k.getUTCFullYear()}-${p(k.getUTCMonth() + 1)}-${p(k.getUTCDate())}T${p(k.getUTCHours())}:${p(k.getUTCMinutes())}`;
+  }
+  function kstInputToIso(v) {
+    const s = String(v || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(s)) return null;
+    const d = new Date(`${s}:00+09:00`);
+    if (Number.isNaN(d.getTime())) return null;
+    return d.toISOString();
+  }
+  function findAttRecord(scope, userId, id) {
+    let items = [];
+    if (scope === 'adminAll') items = (state.adminAllAtt && state.adminAllAtt.items) || [];
+    else if (scope === 'adminMember') items = (adminMemberCalOf(userId) || {}).items || [];
+    else items = (state.attCal && state.attCal.items) || [];
+    return items.find((it) => String(it.id) === String(id)) || null;
+  }
+  function payrollMemberOptions() {
+    return attRoleRowsAll().filter((r) => r.registered).map((r) => ({ userId: r.userId, nickname: r.nickname || r.userId }));
+  }
+  function openAttEdit(mode, opts) {
+    if (!ensureActiveSession() || !isAdminUser()) return;
+    const o = opts || {};
+    const rec = o.record || null;
+    const fixedUser = (o.scope === 'adminMember' && o.userId) ? o.userId : (rec ? rec.account_id : '');
+    const date = o.date || (rec && rec.work_date) || kstTodayStr();
+    state.attPayEdit = { mode, scope: o.scope || 'adminAll', userId: o.userId || '', fixedUser: fixedUser || '', date, id: rec ? rec.id : null };
+    const title = $('attEditTitle');
+    if (title) title.textContent = mode === 'edit' ? '✏️ 출퇴근 기록 수정' : '＋ 출퇴근 기록 추가';
+    const selRow = $('attEditMemberRow');
+    const sel = $('attEditMember');
+    if (sel && selRow) {
+      const list = payrollMemberOptions();
+      const canChoose = mode === 'add' && o.scope === 'adminAll';
+      sel.textContent = '';
+      list.forEach((m) => {
+        const op = document.createElement('option');
+        op.value = m.userId;
+        op.textContent = `${m.nickname} (@${m.userId})`;
+        sel.append(op);
+      });
+      if (fixedUser) {
+        if (!list.some((m) => m.userId === fixedUser)) {
+          const op = document.createElement('option');
+          op.value = fixedUser;
+          op.textContent = fixedUser;
+          sel.append(op);
+        }
+        sel.value = fixedUser;
+      } else if (canChoose && list.length) {
+        sel.value = (list.find((m) => !isOwnerId(m.userId)) || list[0]).userId;
+      }
+      sel.disabled = !canChoose;
+      selRow.hidden = !canChoose;
+    }
+    const cin = $('attEditClockIn');
+    const cout = $('attEditClockOut');
+    const memo = $('attEditMemo');
+    const reason = $('attEditReason');
+    if (cin) cin.value = rec ? toKstInputValue(rec.clock_in) : `${date}T09:00`;
+    if (cout) cout.value = rec ? toKstInputValue(rec.clock_out) : '';
+    if (memo) memo.value = rec ? (rec.memo || '') : '';
+    if (reason) reason.value = rec ? (rec.edit_reason || '') : '';
+    const err = $('attEditError');
+    if (err) err.textContent = '';
+    openOverlay($('attEditOverlay'));
+    setTimeout(() => { if (cin && $('attEditOverlay') && !$('attEditOverlay').hidden) cin.focus({ preventScroll: true }); }, 140);
+  }
+  function closeAttEdit() {
+    state.attPayEdit = null;
+    const ov = $('attEditOverlay');
+    if (ov) closeOverlay(ov);
+  }
+  async function handleAttEditSubmit(event) {
+    if (event) event.preventDefault();
+    const ctx = state.attPayEdit;
+    if (!ctx) return;
+    const err = $('attEditError');
+    const setErr = (msg) => { if (err) err.textContent = msg; };
+    setErr('');
+    const cinVal = $('attEditClockIn') ? $('attEditClockIn').value : '';
+    const coutVal = $('attEditClockOut') ? $('attEditClockOut').value : '';
+    const cinIso = kstInputToIso(cinVal);
+    const coutIso = coutVal ? kstInputToIso(coutVal) : null;
+    if (!cinIso) { setErr('출근 시각을 넣어 주세요.'); return; }
+    if (coutVal && !coutIso) { setErr('퇴근 시각을 확인해 주세요.'); return; }
+    if (coutIso && new Date(coutIso).getTime() < new Date(cinIso).getTime()) { setErr('퇴근 시각은 출근 시각보다 빠를 수 없어요.'); return; }
+    const memoVal = $('attEditMemo') ? $('attEditMemo').value.trim() : '';
+    const reasonVal = $('attEditReason') ? $('attEditReason').value.trim() : '';
+    let accountId = ctx.fixedUser;
+    if (ctx.mode === 'add' && ctx.scope === 'adminAll') accountId = $('attEditMember') ? $('attEditMember').value : '';
+    if (!accountId) { setErr('회원을 골라 주세요.'); return; }
+    const workDate = cinVal.slice(0, 10);
+    const saveBtn = $('attEditSave');
+    if (saveBtn) saveBtn.disabled = true;
+    try {
+      let res;
+      if (ctx.mode === 'edit') res = await api.updateAttendanceAsAdmin(btalkApiArg(), ctx.id, cinIso, coutIso, memoVal, reasonVal);
+      else res = await api.createAttendanceAsAdmin(btalkApiArg(), accountId, workDate, cinIso, coutIso, memoVal, reasonVal);
+      if (res && res.ok) {
+        const scope = ctx.scope;
+        const uid = ctx.userId;
+        closeAttEdit();
+        toast(ctx.mode === 'edit' ? '출퇴근 기록을 수정했어요' : '출퇴근 기록을 추가했어요');
+        await refreshAfterAttEdit(scope, uid);
+      } else if (res && res.reason === 'invalid_token') {
+        handleExpiredSession();
+      } else if (res && res.reason === 'invalid_time') {
+        setErr('퇴근 시각은 출근 시각보다 빠를 수 없어요.');
+      } else if (res && res.reason === 'not_found') {
+        setErr('기록이나 회원을 찾을 수 없어요.');
+      } else if (res && res.reason === 'forbidden') {
+        setErr('관리자만 수정할 수 있어요.');
+      } else if (res && res.reason === 'db_setup') {
+        setErr('서버 DB 마이그레이션이 필요해요.');
+      } else {
+        setErr('저장하지 못했어요. 잠시 후 다시 시도해 주세요.');
+      }
+    } catch (e) {
+      setErr('저장하지 못했어요. 잠시 후 다시 시도해 주세요.');
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
+    }
+  }
+  async function refreshAfterAttEdit(scope, userId) {
+    if (!isAdminUser() || !state.session) return;
+    state.adminAttendancePromise = null;
+    await loadAdminAttendance();
+    if (scope === 'adminAll') {
+      const ym = (state.adminAllAtt && state.adminAllAtt.ym) || attCalNowYm();
+      await loadAdminAllCalendar(ym);
+    } else if (scope === 'adminMember' && userId) {
+      const cur = adminMemberCalOf(userId) || {};
+      await loadAdminMemberCalendar(userId, cur.ym || attCalNowYm());
+    } else {
+      if (state.adminAllAtt && state.adminAllAtt.loaded) renderAdminAllCalendar();
+      renderRoleList();
+    }
+    if ($('roleOverlay') && !$('roleOverlay').hidden && state.roleTab === 'members') renderRoleList();
+  }
+  function requestDeleteAttendance(scope, userId, rec) {
+    if (!isAdminUser() || !rec) return;
+    const who = rec.nickname || rec.account_id || '회원';
+    openConfirm({
+      title: `${who} · ${attCalMonthDayText(String(rec.work_date || '').slice(0, 10))} 출퇴근 기록을 삭제할까요?`,
+      desc: '삭제하면 되돌릴 수 없어요.',
+      okText: '삭제하기',
+      onOk: async () => {
+        try {
+          const res = await api.deleteAttendanceAsAdmin(btalkApiArg(), rec.id);
+          if (res && res.ok) {
+            toast('출퇴근 기록을 삭제했어요');
+            await refreshAfterAttEdit(scope, userId);
+          } else if (res && res.reason === 'invalid_token') {
+            handleExpiredSession();
+          } else if (res && res.reason === 'not_found') {
+            toast('이미 삭제된 기록이에요', 'error');
+            await refreshAfterAttEdit(scope, userId);
+          } else if (res && res.reason === 'db_setup') {
+            toast('서버 DB 마이그레이션이 필요해요.', 'error');
+          } else {
+            toast('삭제하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+          }
+        } catch (e) {
+          toast('삭제하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+        }
+      }
+    });
+  }
+
+  /* ===================== v2.28.0 📥 출퇴근 CSV 다운로드 (UTF-8 BOM · 엑셀 한글) ===================== */
+  function csvEscapeCell(v) {
+    const s = String(v == null ? '' : v);
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  }
+  function buildAttCsvText(ym, items, payrollMap) {
+    const monthItems = (Array.isArray(items) ? items : []).filter((it) => it && String(it.work_date || '').startsWith(ym + '-'));
+    const payAll = calcAttPayrollByAccount(monthItems, payrollMap || {}, ym);
+    const sorted = monthItems.slice().sort((a, b) => String(a.work_date).localeCompare(String(b.work_date))
+      || String(a.clock_in || '').localeCompare(String(b.clock_in || ''))
+      || String(a.nickname || '').localeCompare(String(b.nickname || '')));
+    const header = ['날짜', '이름', '출근', '퇴근', '근무(분)', '근무시간', '시급', '기본급', '주휴수당', '합계', '메모', '수정사유'];
+    const lines = [header.join(',')];
+    sorted.forEach((it) => {
+      const acc = payAll.accounts[it.account_id || 'self'] || null;
+      const detail = acc ? (acc.byId[it.id] || { pay: 0, holidayPay: 0 }) : { pay: 0, holidayPay: 0 };
+      const wage = acc ? acc.payroll.hourly_wage : 0;
+      const mins = Math.max(0, Math.round(Number(it.minutes) || 0));
+      const row = [
+        String(it.work_date || '').slice(0, 10),
+        it.nickname || it.account_id || '',
+        fmtAttClock(it.clock_in),
+        (it.working || !it.clock_out) ? '근무 중' : fmtAttClock(it.clock_out),
+        mins,
+        fmtAttMinutes(mins),
+        wage > 0 ? wage : '',
+        detail.pay,
+        detail.holidayPay,
+        detail.pay + detail.holidayPay,
+        it.memo || '',
+        it.edit_reason || ''
+      ].map(csvEscapeCell);
+      lines.push(row.join(','));
+    });
+    return { text: '\uFEFF' + lines.join('\r\n') + '\r\n', count: sorted.length };
+  }
+  function downloadAttCsv() {
+    const cal = state.adminAllAtt || {};
+    const ym = cal.ym || attCalNowYm();
+    const items = Array.isArray(cal.items) ? cal.items : [];
+    const out = buildAttCsvText(ym, items, cal.payrollByAccount || {});
+    const blob = new Blob([out.text], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `출퇴근_급여_${ym}.csv`;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => { try { URL.revokeObjectURL(url); } catch (e) { /* 무시 */ } }, 1500);
+    toast(`📥 CSV 다운로드 완료 · ${out.count}건`);
+  }
+
+  /* ===================== v2.28.0 📄 급여명세서 (A4 한 장 미리보기 · 인쇄/PDF) ===================== */
+  function psTable(headers, rows, cls) {
+    const table = document.createElement('table');
+    table.className = 'ps-table ' + (cls || '');
+    const thead = document.createElement('thead');
+    const trh = document.createElement('tr');
+    headers.forEach((h) => { const th = document.createElement('th'); th.textContent = h; trh.append(th); });
+    thead.append(trh);
+    table.append(thead);
+    const tbody = document.createElement('tbody');
+    rows.forEach((cells) => {
+      const tr = document.createElement('tr');
+      cells.forEach((c) => { const td = document.createElement('td'); td.textContent = String(c == null ? '' : c); tr.append(td); });
+      tbody.append(tr);
+    });
+    table.append(tbody);
+    return table;
+  }
+  function renderPayslip(info) {
+    const host = $('payslipSheet');
+    if (!host) return;
+    host.textContent = '';
+    const pay = info.pay;
+    const pr = info.payroll;
+    const ymLabel = attCalYmLabel(info.ym);
+
+    const head = div('ps-head');
+    const hLeft = div('ps-brand');
+    hLeft.append(div('ps-title', '급여명세서'), div('ps-brand-sub', '김경영 요리연구소 · 사장님 톡'));
+    const hRight = div('ps-meta');
+    const metaLine = (k, v) => {
+      const p = div('ps-meta-line');
+      p.append(span('ps-meta-k', k), span('ps-meta-v', v));
+      return p;
+    };
+    hRight.append(metaLine('지급월', ymLabel), metaLine('성명', `${info.nickname} (@${info.accountId})`));
+    head.append(hLeft, hRight);
+    host.append(head);
+
+    const grid = div('ps-grid');
+    const cell = (k, v) => {
+      const c = div('ps-cell');
+      c.append(span('ps-k', k), span('ps-v', v));
+      return c;
+    };
+    grid.append(
+      cell('시급', pr.hourly_wage > 0 ? fmtWon(pr.hourly_wage) : '미설정'),
+      cell('주휴수당', pr.weekly_holiday_pay ? '적용' : '미적용'),
+      cell('3.3% 원천징수', pr.tax_withhold ? '적용' : '미적용'),
+      cell('근무일수', `${pay.days}일`),
+      cell('총 근무시간', `${fmtAttMinutes(pay.totalMinutes)} (총 ${pay.totalMinutes}분)`),
+      cell('근무기록', `${pay.recordCount}건`)
+    );
+    host.append(grid);
+
+    const amt = document.createElement('table');
+    amt.className = 'ps-table ps-amount';
+    const ab = document.createElement('tbody');
+    const addAmt = (label, value, cls) => {
+      const tr = document.createElement('tr');
+      if (cls) tr.className = cls;
+      const th = document.createElement('th');
+      th.textContent = label;
+      const td = document.createElement('td');
+      td.textContent = value;
+      tr.append(th, td);
+      ab.append(tr);
+    };
+    addAmt('기본급', fmtWon(pay.basePay));
+    addAmt('주휴수당', fmtWon(pay.holidayPay));
+    addAmt('지급 합계', fmtWon(pay.total), 'is-total');
+    if (pr.tax_withhold) addAmt('공제 (3.3% 사업소득)', `-${fmtWon(pay.withholding)}`);
+    else addAmt('공제', '없음 (3.3% 원천징수 미적용)');
+    addAmt('실수령 예상액', fmtWon(pay.net), 'is-net');
+    amt.append(ab);
+    host.append(amt);
+
+    host.append(div('ps-sec-title', '주별 내역 (월~일)'));
+    const weekRows = pay.weeks.length
+      ? pay.weeks.map((w) => [w.label, w.rangeLabel, fmtAttMinutes(w.minutes), w.qualified ? `${Number(w.holidayHours.toFixed(1))}시간` : '—', w.qualified ? fmtWon(w.holidayPay) : '0원 (주 15시간 미만)'])
+      : [['—', '이 달 근무 기록 없음', '—', '—', '—']];
+    host.append(psTable(['주차', '기간', '근무시간', '주휴시간', '주휴수당'], weekRows, 'ps-weeks'));
+
+    host.append(div('ps-sec-title', '일자별 상세'));
+    const dailyItems = (Array.isArray(info.items) ? info.items : []).slice()
+      .sort((a, b) => String(a.work_date).localeCompare(String(b.work_date)) || String(a.clock_in || '').localeCompare(String(b.clock_in || '')));
+    const dailyRows = dailyItems.length ? dailyItems.map((it) => {
+      const d = pay.byId[it.id] || { pay: 0, holidayPay: 0 };
+      return [
+        String(it.work_date || '').slice(0, 10),
+        fmtAttClock(it.clock_in),
+        (it.working || !it.clock_out) ? '근무 중' : fmtAttClock(it.clock_out),
+        fmtAttMinutes(it.minutes),
+        pr.hourly_wage > 0 ? fmtWon(pr.hourly_wage) : '—',
+        fmtWon(d.pay),
+        d.holidayPay > 0 ? fmtWon(d.holidayPay) : '—',
+        fmtWon(d.pay + d.holidayPay),
+        it.memo || ''
+      ];
+    }) : [['—', '—', '—', '—', '—', '—', '—', '—', '이 달 근무 기록 없음']];
+    host.append(psTable(['날짜', '출근', '퇴근', '근무', '시급', '기본급', '주휴수당', '합계', '메모'], dailyRows, 'ps-daily'));
+
+    host.append(div('ps-note', '* 기본급 = 근무 분 ÷ 60 × 시급 (원 단위 반올림). 주휴수당은 월~일 주 단위로 주 15시간 이상 근무 시 min(주간시간, 40) ÷ 40 × 8시간 × 시급이며, 월 경계에 걸친 주는 이 달에 포함된 기록만 합산합니다. * 3.3% 공제는 사업소득 원천징수 미리보기 예상액입니다.'));
+  }
+  function openPayslipFor(info) {
+    if (!info) return;
+    const ym = info.ym || attCalNowYm();
+    const items = (Array.isArray(info.items) ? info.items : []).filter((it) => it && String(it.work_date || '').startsWith(ym + '-'));
+    const payroll = attPayrollNormalize(info.payroll);
+    const pay = calcAttPayrollOne(items, payroll);
+    state.payslip = { accountId: info.accountId, nickname: info.nickname, ym, payroll, pay };
+    renderPayslip({ accountId: info.accountId, nickname: info.nickname, ym, payroll, pay, items });
+    openOverlay($('payslipOverlay'));
+  }
+  function openAdminPayslip(userId) {
+    if (!isAdminUser()) return;
+    const row = attRoleRowsAll().find((r) => r.userId === userId);
+    if (!row) return;
+    const att = adminAttSummaryFor(userId);
+    const payroll = attPayrollNormalize({
+      hourly_wage: row.hourlyWage || (att && att.hourly_wage) || 0,
+      weekly_holiday_pay: row.weeklyHolidayPay != null ? row.weeklyHolidayPay : (att && att.weekly_holiday_pay),
+      tax_withhold: row.taxWithhold != null ? row.taxWithhold : (att && att.tax_withhold)
+    });
+    const ym = attCalNowYm();
+    const items = adminAttItemsFor(userId).filter((it) => String(it.work_date || '').startsWith(ym + '-'));
+    openPayslipFor({ accountId: userId, nickname: row.nickname || userId, ym, items, payroll });
+  }
+  function openSelfPayslip() {
+    const s = state.session;
+    if (!s) return;
+    const att = state.attendance || {};
+    const payroll = attPayrollNormalize(att.payroll || att);
+    if (payroll.hourly_wage <= 0) {
+      toast('시급이 설정되어 있지 않아요.', 'error');
+      return;
+    }
+    const ym = attCalNowYm();
+    const items = (att.items || []).filter((it) => String(it.work_date || '').startsWith(ym + '-'));
+    openPayslipFor({ accountId: normalizeUserId(s.userId), nickname: s.nickname || s.userId, ym, items, payroll });
+  }
+  function renderProfileAttPay() {
+    const el = $('profileAttPay');
+    const btn = $('profilePayslipBtn');
+    const att = state.attendance;
+    const payroll = attPayrollNormalize(att && (att.payroll || att));
+    const has = payroll.hourly_wage > 0 && Boolean(att);
+    let text = '';
+    if (has) {
+      const ym = attCalNowYm();
+      const items = (att.items || []).filter((it) => String(it.work_date || '').startsWith(ym + '-'));
+      const pay = calcAttPayrollOne(items, payroll);
+      text = `💰 이번 달 예상 급여 ${fmtWon(pay.total)}${pay.holidayPay > 0 ? ` (기본 ${fmtWon(pay.basePay)} + 주휴 ${fmtWon(pay.holidayPay)})` : ''}${pay.withholding > 0 ? ` · 3.3% 공제 후 ${fmtWon(pay.net)}` : ''}`;
+    }
+    if (el) {
+      el.hidden = !has;
+      el.textContent = text;
+    }
+    if (btn) btn.hidden = !has;
   }
 
   function isAttendanceHomeOn() {
@@ -7307,6 +8350,8 @@
     if (pBtn) { pBtn.textContent = label; pBtn.classList.toggle('is-working', working); pBtn.disabled = Boolean(state.attendanceBusy); }
     // v2.27.0 📅 출퇴근 달력 (프로필 기본 · 홈 📅 달력 토글)
     renderAttCalendars();
+    // v2.28.0 💰 본인 이번 달 예상 급여 · 급여명세서 버튼
+    renderProfileAttPay();
   }
   function renderHomeAttendance() {
     const card = $('homeAttendanceCard');
@@ -7327,7 +8372,8 @@
     if (!state.session || state.session.userId !== sess.userId) return null;
     if (res && res.ok) {
       const items = Array.isArray(res.items) ? res.items : [];
-      state.attendance = { today: res.today || null, month: res.month || null, items, from: res.from, to: res.to };
+      const payNow = attPayrollNormalize(res.payroll || res);
+      state.attendance = { today: res.today || null, month: res.month || null, items, from: res.from, to: res.to, payroll: payNow, hourly_wage: payNow.hourly_wage, weekly_holiday_pay: payNow.weekly_holiday_pay, tax_withhold: payNow.tax_withhold };
       // v2.27.0 📅 달력도 이번 달 목록으로 맞춰 둡니다 (다른 달을 보고 있으면 유지)
       const curYm = attCalNowYm();
       const curCal = state.attCal || {};
@@ -7358,7 +8404,8 @@
         const prevItems = (state.attendance && state.attendance.items) || [];
         const rec = res.record;
         const items = [rec].concat(prevItems.filter((it) => it.id !== rec.id));
-        state.attendance = { today: res.today || null, month: res.month || null, items };
+        const payNow = attPayrollNormalize(res.payroll || res);
+        state.attendance = { today: res.today || null, month: res.month || null, items, payroll: payNow, hourly_wage: payNow.hourly_wage, weekly_holiday_pay: payNow.weekly_holiday_pay, tax_withhold: payNow.tax_withhold };
         // v2.27.0 📅 달력에 방금 기록을 바로 반영
         const recYm = String((rec && rec.work_date) || '').slice(0, 7);
         const curCal = state.attCal || {};
@@ -7686,9 +8733,16 @@
     const userId = row.userId;
     const bar = div('role-admin-row');
     const att = adminAttSummaryFor(userId);
-    const attText = att
+    const payInfo = attPayrollNormalize({ hourly_wage: row.hourlyWage, weekly_holiday_pay: row.weeklyHolidayPay, tax_withhold: row.taxWithhold });
+    let payText = '';
+    if (payInfo.hourly_wage > 0) {
+      const payItems = adminAttItemsFor(userId).filter((it) => String(it.work_date || '').startsWith(attCalNowYm() + '-'));
+      const pay = calcAttPayrollOne(payItems, payInfo);
+      payText = ` · 예상 급여 ${fmtWon(pay.total)}${pay.holidayPay > 0 ? ` (기본 ${fmtWon(pay.basePay)} + 주휴 ${fmtWon(pay.holidayPay)})` : ''}${pay.withholding > 0 ? ` · 실수령 ${fmtWon(pay.net)}` : ''}`;
+    }
+    const attText = (att
       ? `⏱️ 이번 달 ${att.work_days}일 · ${fmtAttMinutes(att.total_minutes)}${att.working ? ' · 근무 중' : ''}`
-      : '⏱️ 이번 달 출퇴근 없음';
+      : '⏱️ 이번 달 출퇴근 없음') + payText;
     const attEl = span('role-admin-att' + (att && att.working ? ' is-working' : ''), attText);
     attEl.dataset.adminAttSummary = userId;
     bar.append(attEl);
@@ -7710,7 +8764,7 @@
       mk('sessions-toggle', (state.adminSessions[userId] ? '🛡️ 기기 닫기' : '🛡️ 기기'), '로그인한 기기·강제 로그아웃')
     );
     bar.append(btns);
-    wrap.append(bar);
+    wrap.append(bar, buildRolePayrollBox(row));
 
     if (state.adminNoteEditing === userId) {
       const form = div('admin-note-form');
@@ -7758,6 +8812,7 @@
         scope: 'adminMember', userId, ym: calYm, today: kstTodayStr(),
         selected: calState.selected || null,
         items: calState.items || [],
+        payroll: calState.payroll || { hourly_wage: row.hourlyWage, weekly_holiday_pay: row.weeklyHolidayPay, tax_withhold: row.taxWithhold },
         loading: Boolean(calState.loading),
         error: calState.error || ''
       }));
@@ -8298,14 +9353,16 @@
     }
     state.roleQuery = '';
     state.adminNoteEditing = null;
-    state.adminAttOpen = null;
-    // v2.27.0 📅 달력 패널 상태 초기화 (회원별 · 전체)
+    const savedMemberOpen = readAttCalOpenPrefs().memberOpen || '';
+    state.adminAttOpen = savedMemberOpen ? savedMemberOpen : null;
+    // v2.27.0 📅 달력 패널 상태 초기화 (회원별 · 전체) · v2.28.0 접기/펼치기 상태 localStorage 복원
     state.adminAttCal = {};
     adminAllAttSeq += 1;
     Object.keys(adminMemberAttSeq).forEach((k) => { adminMemberAttSeq[k] += 1; });
-    state.adminAllAtt = { open: false, ym: null, selected: null, items: [], loading: false, error: '', loaded: false };
+    const allAttOpen = attCalOpenOf('adminAll', false);
+    state.adminAllAtt = { open: allAttOpen, ym: null, selected: null, items: [], loading: false, error: '', loaded: false, payrollByAccount: {}, byAccount: [] };
     const allAttSecReset = $('adminAllAttSection');
-    if (allAttSecReset) allAttSecReset.open = false;
+    if (allAttSecReset) allAttSecReset.open = allAttOpen;
     state.adminSessions = {};
     state.signupCodeCreated = '';
     state.signupCodeError = '';
@@ -8318,7 +9375,14 @@
     renderRoleList();
     openOverlay($('roleOverlay'));
     if (!PREVIEW_MODE) loadAccountsFromServer();
-    loadAdminAttendance().then(() => { if (state.roleTab === 'members' && !$('roleOverlay').hidden) renderRoleList(); });
+    loadAdminAttendance().then(() => {
+      if (state.roleTab === 'members' && !$('roleOverlay').hidden) renderRoleList();
+      if (allAttSecReset && allAttSecReset.open) ensureAdminAllCalendarLoaded();
+    });
+    if (state.adminAttOpen) {
+      const curOpen = adminMemberCalOf(state.adminAttOpen);
+      loadAdminMemberCalendar(state.adminAttOpen, (curOpen && curOpen.ym) || attCalNowYm());
+    }
   }
 
   async function handleRoleAddSubmit(event) {
@@ -10627,6 +11691,8 @@
           $('subOverlay').hidden && $('consentOverlay').hidden &&
           (!$('noticeOverlay') || $('noticeOverlay').hidden) &&
           (!$('secondPwOverlay') || $('secondPwOverlay').hidden) &&
+          (!$('payslipOverlay') || $('payslipOverlay').hidden) &&
+          (!$('attEditOverlay') || $('attEditOverlay').hidden) &&
           (!$('btGroupOverlay') || $('btGroupOverlay').hidden)) {
         document.body.classList.remove('modal-open');
       }
@@ -20570,8 +21636,13 @@
           renderRoleList();
         } else if (action === 'note-save') {
           await saveAdminNote(userId);
+        } else if (action === 'payroll-save') {
+          await saveAdminPayroll(userId, btn);
+        } else if (action === 'payslip') {
+          openAdminPayslip(userId);
         } else if (action === 'att-toggle') {
           state.adminAttOpen = state.adminAttOpen === userId ? null : userId;
+          setAttCalOpenPref('memberOpen', state.adminAttOpen || '');
           if (state.adminAttOpen) {
             const cur = adminMemberCalOf(userId);
             const ym = (cur && cur.ym) || attCalNowYm();
@@ -20605,6 +21676,7 @@
     if (homeAttCalToggle) {
       homeAttCalToggle.addEventListener('click', () => {
         state.attCalHomeOpen = !state.attCalHomeOpen;
+        setAttCalOpenPref('home', state.attCalHomeOpen);
         if (state.attCalHomeOpen) {
           const curYm = attCalNowYm();
           const cal = state.attCal || {};
@@ -20621,21 +21693,34 @@
         }
       });
     }
+    const profAttCalToggle = $('profileAttCalToggle');
+    if (profAttCalToggle) {
+      profAttCalToggle.addEventListener('click', () => {
+        state.attCalProfileOpen = !(state.attCalProfileOpen !== false);
+        setAttCalOpenPref('profile', state.attCalProfileOpen);
+        if (state.attCalProfileOpen) {
+          const cal = state.attCal || {};
+          if (!cal.ym) {
+            state.attCal = { ym: attCalNowYm(), selected: kstTodayStr(), items: [], loading: true, error: '', loaded: false, payroll: (state.attendance && state.attendance.payroll) || null };
+            loadSelfAttCalendar(attCalNowYm());
+          } else if (!cal.loaded && !cal.loading) {
+            loadSelfAttCalendar(cal.ym);
+          } else {
+            renderAttCalendars();
+          }
+        } else {
+          renderAttCalendars();
+        }
+      });
+    }
     const adminAllAttSec = $('adminAllAttSection');
     if (adminAllAttSec) {
       adminAllAttSec.addEventListener('toggle', () => {
         state.adminAllAtt.open = adminAllAttSec.open;
-        if (!adminAllAttSec.open) return;
+        setAttCalOpenPref('adminAll', adminAllAttSec.open);
+        if (!adminAllAttSec.open) { updateAdminAllAttSummary(); return; }
         if (!state.session || !isAdminUser()) return;
-        const curYm = attCalNowYm();
-        if (!state.adminAllAtt.ym) {
-          state.adminAllAtt = { open: true, ym: curYm, selected: kstTodayStr(), items: [], loading: true, error: '', loaded: false };
-          loadAdminAllCalendar(curYm);
-        } else if (!state.adminAllAtt.loaded && !state.adminAllAtt.loading) {
-          loadAdminAllCalendar(state.adminAllAtt.ym);
-        } else {
-          renderAdminAllCalendar();
-        }
+        ensureAdminAllCalendarLoaded();
       });
     }
     document.addEventListener('click', (event) => {
@@ -20714,6 +21799,37 @@
         }
       }
     });
+    /* v2.28.0 💰 출퇴근 기록 수정/삭제/추가 · CSV · 급여명세서 버튼 */
+    document.addEventListener('click', (event) => {
+      const el = event.target && event.target.closest
+        ? event.target.closest('[data-att-edit],[data-att-del],[data-att-add],[data-att-csv]') : null;
+      if (!el || el.disabled) return;
+      const scope = el.dataset.attScope || el.dataset.attCalScope || 'adminAll';
+      const userId = el.dataset.attCalUser || '';
+      if (el.dataset.attCsv) { downloadAttCsv(); return; }
+      if (el.dataset.attAdd) { openAttEdit('add', { scope, userId, date: el.dataset.attAdd }); return; }
+      if (el.dataset.attEdit) {
+        const rec = findAttRecord(scope, userId, el.dataset.attEdit);
+        if (rec) openAttEdit('edit', { scope, userId, date: el.dataset.attDate || rec.work_date, record: rec });
+        return;
+      }
+      if (el.dataset.attDel) {
+        const rec = findAttRecord(scope, userId, el.dataset.attDel);
+        if (rec) requestDeleteAttendance(scope, userId, rec);
+      }
+    });
+    const attEditFormEl = $('attEditForm');
+    if (attEditFormEl) attEditFormEl.addEventListener('submit', handleAttEditSubmit);
+    ['attEditClose', 'attEditCancel'].forEach((id) => {
+      const b = $(id);
+      if (b) b.addEventListener('click', closeAttEdit);
+    });
+    const payslipCloseEl = $('payslipClose');
+    if (payslipCloseEl) payslipCloseEl.addEventListener('click', () => closeOverlay($('payslipOverlay')));
+    const payslipPrintEl = $('payslipPrintBtn');
+    if (payslipPrintEl) payslipPrintEl.addEventListener('click', () => { try { window.print(); } catch (e) { /* 무시 */ } });
+    const profilePayslipBtnEl = $('profilePayslipBtn');
+    if (profilePayslipBtnEl) profilePayslipBtnEl.addEventListener('click', openSelfPayslip);
     const revokeOtherBtn = $('revokeOtherSessionsBtn');
     if (revokeOtherBtn) revokeOtherBtn.addEventListener('click', revokeOtherSessions);
     const mySessionsListEl = $('mySessionsList');
@@ -21645,6 +22761,11 @@
     adminMemberAttCal: (userId) => JSON.parse(JSON.stringify(adminMemberCalOf(userId))),
     adminAllAtt: () => JSON.parse(JSON.stringify(state.adminAllAtt || null)),
     loadSelfAttCalendar: (ym) => loadSelfAttCalendar(ym),
+    // v2.28.0 💰 급여 계산·접기 상태 테스트·디버그용 핸들 (민감 정보 없음)
+    calcAttPayrollOne: (items, payroll) => calcAttPayrollOne(items, payroll),
+    calcAttPayrollByAccount: (items, payrollMap, ym) => calcAttPayrollByAccount(items, payrollMap, ym),
+    attCalOpenPrefs: () => readAttCalOpenPrefs(),
+    buildAttCsvText: (ym, items, payrollMap) => buildAttCsvText(ym, items, payrollMap),
     mySessions: () => (state.mySessions ? JSON.parse(JSON.stringify(state.mySessions)) : null),
     loadMySessions: () => loadMySessions(),
     roleTab: () => state.roleTab,

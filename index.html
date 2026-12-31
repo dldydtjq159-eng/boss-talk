@@ -26,9 +26,9 @@
 <meta name="description" content="김경영 요리연구소 사장님 톡 — 배달·자영업 사장님 소통방 &amp; 자료실. 매출·정산, 배민, 쿠팡, 식자재, 리뷰 대응·리뷰 자동 답글, 자료 공유까지">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-<link rel="stylesheet" href="style.css?v=2.27.0">
-<link rel="stylesheet" href="store-control.css?v=2.27.0">
-<link rel="stylesheet" href="layout-v2140.css?v=2.27.0">
+<link rel="stylesheet" href="style.css?v=2.28.0">
+<link rel="stylesheet" href="store-control.css?v=2.28.0">
+<link rel="stylesheet" href="layout-v2140.css?v=2.28.0">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2316181D'/%3E%3Crect x='0' y='0' width='8' height='64' fill='%23E23744'/%3E%3Cpath d='M18 20h34a5 5 0 0 1 5 5v17a5 5 0 0 1-5 5H37l-9 8v-8H18a5 5 0 0 1-5-5V25a5 5 0 0 1 5-5z' fill='%23F5C76A'/%3E%3Cpath d='M24 29h22M24 36h14' stroke='%2316181D' stroke-width='3.5' stroke-linecap='round'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -77,7 +77,7 @@
       </button>
     </div>
     <button class="auth-btn sb-login" id="sbLoginBtn" type="button">로그인</button>
-    <span class="sb-ver" id="sbVer">김경영 요리연구소 · 사장님 톡 v2.27.0</span>
+    <span class="sb-ver" id="sbVer">김경영 요리연구소 · 사장님 톡 v2.28.0</span>
   </div>
 </aside>
 
@@ -225,7 +225,7 @@
         </div>
         <div class="home-att-tools">
           <div class="home-att-month" id="homeAttMonth">이번 달 —</div>
-          <!-- v2.27.0 📅 출퇴근 달력 토글 -->
+          <!-- v2.28.0 📅 출퇴근 달력 접기/펼치기 토글 (상태 localStorage 기억) · v2.27.0 -->
           <button type="button" class="home-att-cal-btn" id="homeAttCalToggle" aria-expanded="false" aria-controls="homeAttCalendar">📅 달력</button>
         </div>
       </div>
@@ -789,7 +789,7 @@
     </div>
 
     <footer class="app-footer">
-      <p class="footer-brand">김경영 요리연구소 · 사장님 톡 <span class="footer-version" id="footerVersion">v2.27.0</span></p>
+      <p class="footer-brand">김경영 요리연구소 · 사장님 톡 <span class="footer-version" id="footerVersion">v2.28.0</span></p>
       <p class="footer-preview" id="previewNote" hidden>
         지금은 미리보기 모드예요. 작성한 글·댓글·계정·파일은 이 브라우저에만 저장돼요.
         실제 DB 연결 방법은 <code>README.md</code>를 참고하세요.
@@ -1023,7 +1023,13 @@
         <button class="btn btn-primary acct-att-btn" id="profileAttToggleBtn" type="button" data-att-toggle>⏱️ 출근</button>
       </div>
       <p class="acct-att-month" id="profileAttMonth">이번 달 —</p>
-      <!-- v2.27.0 📅 출퇴근 달력 (프로필 기본 표시) -->
+      <!-- v2.28.0 💰 본인 이번 달 예상 급여 · 급여명세서 -->
+      <div class="acct-att-payrow">
+        <p class="acct-att-pay" id="profileAttPay" hidden></p>
+        <button type="button" class="btn btn-sm btn-quiet acct-payslip-btn" id="profilePayslipBtn" hidden>📄 급여명세서</button>
+      </div>
+      <!-- v2.28.0 📅 달력 접기/펼치기 토글 (상태 localStorage 기억) · v2.27.0 출퇴근 달력 -->
+      <button type="button" class="acct-att-cal-toggle" id="profileAttCalToggle" aria-expanded="true" aria-controls="profileAttCalendar">📅 달력 접기</button>
       <div class="acct-att-cal" id="profileAttCalendar"></div>
     </section>
 
@@ -1761,6 +1767,59 @@
   </div>
 </div>
 
+<!-- ================= v2.28.0 ✏️ 출퇴근 기록 수정 · 추가 (관리자) ================= -->
+<div class="overlay overlay-center" id="attEditOverlay" hidden>
+  <div class="dialog att-edit-dialog" role="dialog" aria-modal="true" aria-labelledby="attEditTitle">
+    <div class="att-edit-head">
+      <h2 id="attEditTitle">✏️ 출퇴근 기록 수정</h2>
+      <button type="button" class="icon-btn" id="attEditClose" aria-label="출퇴근 기록 수정 닫기">✕</button>
+    </div>
+    <form id="attEditForm" class="att-edit-form" novalidate>
+      <div class="att-edit-field" id="attEditMemberRow" hidden>
+        <label class="label" for="attEditMember">회원</label>
+        <select id="attEditMember" class="input"></select>
+      </div>
+      <div class="att-edit-grid">
+        <div class="att-edit-field">
+          <label class="label" for="attEditClockIn">출근 시각 (KST)</label>
+          <input id="attEditClockIn" class="input" type="datetime-local">
+        </div>
+        <div class="att-edit-field">
+          <label class="label" for="attEditClockOut">퇴근 시각 (KST · 비우면 근무 중)</label>
+          <input id="attEditClockOut" class="input" type="datetime-local">
+        </div>
+      </div>
+      <div class="att-edit-field">
+        <label class="label" for="attEditMemo">메모 (선택)</label>
+        <input id="attEditMemo" class="input" type="text" maxlength="100" placeholder="예: 오전 알바" autocomplete="off">
+      </div>
+      <div class="att-edit-field">
+        <label class="label" for="attEditReason">수정 사유 (선택)</label>
+        <input id="attEditReason" class="input" type="text" maxlength="200" placeholder="예: 퇴근 찍기 깜빡함" autocomplete="off">
+      </div>
+      <p class="att-edit-error" id="attEditError" role="alert"></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-quiet" id="attEditCancel">취소</button>
+        <button type="submit" class="btn btn-primary" id="attEditSave">저장</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- ================= v2.28.0 📄 급여명세서 (A4 한 장 · PDF 저장/인쇄) ================= -->
+<div class="overlay overlay-center" id="payslipOverlay" hidden>
+  <div class="dialog payslip-dialog" role="dialog" aria-modal="true" aria-labelledby="payslipTitle">
+    <div class="payslip-toolbar">
+      <h2 id="payslipTitle" class="payslip-toolbar-title">📄 급여명세서 미리보기</h2>
+      <button type="button" class="btn btn-sm btn-primary payslip-print-btn" id="payslipPrintBtn">🖨️ PDF 저장 / 인쇄</button>
+      <button type="button" class="icon-btn" id="payslipClose" aria-label="급여명세서 닫기">✕</button>
+    </div>
+    <div class="payslip-scroll">
+      <div class="payslip-sheet" id="payslipSheet"></div>
+    </div>
+  </div>
+</div>
+
 <!-- ================= 삭제 확인 다이얼로그 ================= -->
 <div class="overlay overlay-center" id="confirmOverlay" hidden>
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
@@ -1929,10 +1988,10 @@
   </div>
 </div>
 
-<script src="config.js?v=2.27.0"></script>
-<script src="dashboard.js?v=2.27.0"></script>
-<script src="menu-catalog.js?v=2.27.0"></script>
-<script src="store-control.js?v=2.27.0"></script>
-<script src="app.js?v=2.27.0"></script>
+<script src="config.js?v=2.28.0"></script>
+<script src="dashboard.js?v=2.28.0"></script>
+<script src="menu-catalog.js?v=2.28.0"></script>
+<script src="store-control.js?v=2.28.0"></script>
+<script src="app.js?v=2.28.0"></script>
 </body>
 </html>
