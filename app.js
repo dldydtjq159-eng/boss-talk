@@ -49,7 +49,7 @@
 
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
   // v2.16.0 새 버전 자동 알림 배너 — 이 스크립트가 실행 중인 버전과 배포된 index.html 의 버전을 비교합니다
-  const APP_VERSION = '2.28.0';
+  const APP_VERSION = '2.28.1';
 
   /* ===================== 게시판(카테고리) =====================
      · 고정 시스템 탭: 전체 / 원가율 계산 / 매장 ON·OFF / 배민 / 쿠팡 / 자료실 (삭제 불가)
@@ -7202,6 +7202,36 @@
   function fmtWon(n) {
     return `${Math.round(Number(n) || 0).toLocaleString('ko-KR')}원`;
   }
+  /* v2.28.1 💰 달력 날짜 칸 일당 축약 — 좁은 칸(모바일 390/320px)에서 넘치지 않게 만/천 단위로 줄여 표시합니다 */
+  function fmtAttPayShort(n) {
+    const v = Math.max(0, Math.round(Number(n) || 0));
+    if (v <= 0) return '';
+    if (v < 9950) {
+      if (v < 1000) return `${v}원`;
+      const k = Math.round(v / 100) / 10;
+      return `${Number.isInteger(k) ? k : k.toFixed(1)}천`;
+    }
+    const m = Math.round(v / 1000) / 10;
+    if (m < 100) return `${Number.isInteger(m) ? m : m.toFixed(1)}만`;
+    return `${Math.round(v / 10000).toLocaleString('ko-KR')}만`;
+  }
+  /* v2.28.1 💰 하루 일당 — 그 날 기록 중 시급이 설정된 인원의 당일 기본급 합계(round(분/60 × 시급))입니다.
+     주휴수당은 주 단위로 계산되므로 합계에는 넣지 않고 anyWeekly 로 '(주휴 별도)' 표시만 합니다. */
+  function attCalDayPay(rows, payAll) {
+    let base = 0;
+    let anyWeekly = false;
+    const seen = new Set();
+    (Array.isArray(rows) ? rows : []).forEach((r) => {
+      const key = r.account_id || 'self';
+      const acc = payAll && payAll.accounts ? payAll.accounts[key] : null;
+      if (!acc || !(acc.payroll && acc.payroll.hourly_wage > 0)) return;
+      const info = (acc.byId && acc.byId[r.id]) || null;
+      if (info) base += Math.max(0, Math.round(Number(info.pay) || 0));
+      if (acc.payroll.weekly_holiday_pay) anyWeekly = true;
+      seen.add(key);
+    });
+    return { base, anyWeekly, people: seen.size };
+  }
   function attCalDateShort(dateStr) {
     const p = attCalDateParts(dateStr);
     return p ? `${p.m}/${p.d}` : '';
@@ -7482,7 +7512,9 @@
       const rows = byDate.get(dateStr) || [];
       const wd = new Date(Date.UTC(yy, mm - 1, day)).getUTCDay();
       const working = rows.some((r) => r.working || !r.clock_out);
+      const dayPay = rows.length ? attCalDayPay(rows, payAll) : { base: 0, anyWeekly: false, people: 0 };
       const cls = ['att-cal-cell', rows.length ? 'has-record' : 'no-record'];
+      if (dayPay.base > 0) cls.push('has-pay');
       if (wd === 0) cls.push('is-sun');
       if (wd === 6) cls.push('is-sat');
       if (dateStr === today) cls.push('is-today');
@@ -7502,6 +7534,7 @@
         const mins = rows.reduce((s, r) => s + Math.max(0, Number(r.minutes) || 0), 0);
         summaryLabel = working ? '근무 중' : fmtAttMinutes(mins);
         if (scope === 'adminAll') summaryLabel = `${ppl}명 · ${summaryLabel}`;
+        if (dayPay.base > 0) summaryLabel += ` · ${scope === 'adminAll' ? '당일 일당 합계' : '당일 일당'} ${fmtWon(dayPay.base)}${dayPay.anyWeekly ? ' (주휴 별도)' : ''}`;
       }
       cell.setAttribute('aria-label', `${mm}월 ${day}일 ${ATT_CAL_WEEKDAYS[wd]}요일 ${summaryLabel}`);
       cell.append(span('att-cal-day', String(day)));
@@ -7518,6 +7551,16 @@
           const badge = span('att-cal-badge is-done');
           badge.append(span('att-cal-dot'), document.createTextNode(fmtAttHoursShort(mins)));
           cell.append(badge);
+        }
+        // v2.28.1 💰 날짜 칸 일당 — PC 는 정확한 원 단위, 좁은 화면은 만/천 단위 축약(둘 다 title 에는 정확한 금액)
+        if (dayPay.base > 0) {
+          const payEl = span('att-cal-pay');
+          payEl.dataset.attCellPay = String(dayPay.base);
+          payEl.title = scope === 'adminAll'
+            ? `당일 일당 합계 ${fmtWon(dayPay.base)}${dayPay.anyWeekly ? ' (주휴 별도)' : ''}`
+            : `당일 일당 ${fmtWon(dayPay.base)}${dayPay.anyWeekly ? ' (주휴 별도)' : ''}`;
+          payEl.append(span('att-cal-pay-full', fmtWon(dayPay.base)), span('att-cal-pay-short', fmtAttPayShort(dayPay.base)));
+          cell.append(payEl);
         }
       }
       grid.append(cell);
@@ -7539,6 +7582,16 @@
         head.append(span('att-cal-detail-badge' + (workingAny ? ' is-working' : ''), workingAny ? '근무 중' : '근무 완료'));
       }
       detail.append(head);
+      // v2.28.1 💰 상세 카드 상단 강조 — 그 날 시급 설정 인원의 당일 총 일당(기본급 합계 · 주휴 별도 안내)
+      const dayTotalPay = rows.length ? attCalDayPay(rows, payAll) : { base: 0, anyWeekly: false, people: 0 };
+      if (rows.length && dayTotalPay.base > 0) {
+        const tp = div('att-cal-total-pay');
+        tp.dataset.attDayTotal = String(dayTotalPay.base);
+        tp.title = `당일 총 일당 ${fmtWon(dayTotalPay.base)}${dayTotalPay.anyWeekly ? ' (주휴 별도)' : ''} · 시급 설정 ${dayTotalPay.people}명 기준`;
+        tp.append(span('att-cal-total-pay-k', '당일 총 일당 '), span('att-cal-total-pay-v', fmtWon(dayTotalPay.base)));
+        if (dayTotalPay.anyWeekly) tp.append(span('att-cal-total-pay-note', ' (주휴 별도)'));
+        detail.append(tp);
+      }
       if (!rows.length) {
         detail.append(div('att-cal-empty', '이 날 출퇴근 기록이 없어요'));
       } else {
