@@ -59,6 +59,38 @@ comment on column public.posts.deleted_at is '소프트 삭제 시각 (NULL = �
 comment on column public.posts.deleted_by_user_id is '글을 삭제한 계정 아이디 (휴지통)';
 comment on column public.posts.deleted_by_nickname is '글을 삭제한 계정 닉네임 (휴지통)';
 
+-- ---------------------------------------------------------
+-- 2) posts 테이블 — 이미지 · 개별 권한 · 링크 컬럼 (기존 행 기본값 유지)
+-- ---------------------------------------------------------
+alter table public.posts add column if not exists images jsonb not null default '[]'::jsonb;
+alter table public.posts add column if not exists read_role text;
+alter table public.posts add column if not exists comment_role text;
+alter table public.posts add column if not exists link_url text;
+alter table public.posts add column if not exists link_label text;
+
+alter table public.posts drop constraint if exists posts_images_array_check;
+alter table public.posts add constraint posts_images_array_check
+  check (jsonb_typeof(images) = 'array' and jsonb_array_length(images) <= 20);
+alter table public.posts drop constraint if exists posts_read_role_check;
+alter table public.posts add constraint posts_read_role_check
+  check (read_role is null or read_role in ('guest', 'member', 'vip', 'admin'));
+alter table public.posts drop constraint if exists posts_comment_role_check;
+alter table public.posts add constraint posts_comment_role_check
+  check (comment_role is null or comment_role in ('member', 'vip', 'admin'));
+alter table public.posts drop constraint if exists posts_link_url_check;
+alter table public.posts add constraint posts_link_url_check
+  check (link_url is null or link_url ~* '^https?://[^[:space:]]+$');
+alter table public.posts drop constraint if exists posts_link_label_check;
+alter table public.posts add constraint posts_link_label_check
+  check (link_label is null or char_length(link_label) between 1 and 40);
+
+comment on column public.posts.images is '업로드한 이미지 배열 [{name, dataUrl, width, height}] — 클라이언트에서 리사이즈·JPEG 압축한 dataUrl';
+comment on column public.posts.read_role is '개별 글 읽기 등급 오버라이드 (NULL = 게시판 read_role 따름)';
+comment on column public.posts.comment_role is '개별 글 댓글쓰기 등급 오버라이드 (NULL = 게시판 comment_role 따름)';
+comment on column public.posts.link_url is '바로가기 링크 URL (http:// 또는 https:// 만 허용)';
+comment on column public.posts.link_label is '바로가기 버튼에 표시할 이름 (선택 · 없으면 도메인 표시)';
+
+
 -- 기존 DB의 카테고리 체크 제약을 '1~12자 이름이면 모두 허용'으로 완화합니다.
 -- · 이전 통합 카테고리('배민·쿠팡') 글이 있으면 지우지 않고 '배민'으로 옮겨 보존합니다.
 -- · 빈 게시판이면 바뀌는 행이 없습니다.
@@ -120,6 +152,93 @@ alter table public.boards
   foreign key (parent_name) references public.boards(name)
   on update cascade on delete set null;
 
+-- ---------------------------------------------------------
+-- 1) boards 테이블 — 게시판 상세 설정 컬럼 (기존 행 기본값 유지)
+-- ---------------------------------------------------------
+do $$
+declare
+  v_new boolean := false;
+begin
+  select not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'boards' and column_name = 'board_type'
+  ) into v_new;
+
+  alter table public.boards add column if not exists board_type text not null default 'general';
+  alter table public.boards add column if not exists max_images integer not null default 5;
+  alter table public.boards add column if not exists allow_files boolean not null default false;
+  alter table public.boards add column if not exists read_role text not null default 'member';
+  alter table public.boards add column if not exists write_role text not null default 'member';
+  alter table public.boards add column if not exists comment_role text not null default 'member';
+
+  if v_new then
+    -- 최초 마이그레이션 때만: 기존 게시판 권한을 지금 등급 정책과 같게 매핑
+    --  · 레시피 · 식자재(및 그 하위) → VIP / 자료실(및 그 하위) → 일반 / 그 외 → 관리자
+    --  · 기존에 파일 첨부가 가능했으므로 allow_files = true 유지
+    with recursive tree as (
+      select b.name, b.name as root
+      from public.boards b
+      where b.parent_name is null
+         or not exists (select 1 from public.boards p where p.name = b.parent_name)
+      union all
+      select c.name, t.root
+      from public.boards c
+      join tree t on c.parent_name = t.name
+      where c.name <> t.root
+    )
+    update public.boards b
+    set allow_files = true,
+        board_type = case
+          when coalesce(t.root, b.name) = '식자재' then 'ingredient'
+          when coalesce(t.root, b.name) = '레시피' then 'recipe'
+          when coalesce(t.root, b.name) = '자료실' then 'files'
+          else 'general'
+        end,
+        read_role = case
+          when coalesce(t.root, b.name) in ('레시피', '식자재') then 'vip'
+          when coalesce(t.root, b.name) = '자료실' then 'member'
+          else 'admin'
+        end,
+        write_role = case
+          when b.writable is not true then 'admin'
+          when coalesce(t.root, b.name) in ('레시피', '식자재') then 'vip'
+          when coalesce(t.root, b.name) = '자료실' then 'member'
+          else 'admin'
+        end,
+        comment_role = case
+          when coalesce(t.root, b.name) in ('레시피', '식자재') then 'vip'
+          when coalesce(t.root, b.name) = '자료실' then 'member'
+          else 'admin'
+        end
+    from tree t
+    where t.name = b.name;
+  end if;
+end $$;
+
+alter table public.boards drop constraint if exists boards_board_type_check;
+alter table public.boards add constraint boards_board_type_check
+  check (board_type in ('general', 'recipe', 'cost', 'files', 'image', 'chat', 'ingredient', 'link'));
+alter table public.boards drop constraint if exists boards_max_images_check;
+alter table public.boards add constraint boards_max_images_check
+  check (max_images between 1 and 20);
+alter table public.boards drop constraint if exists boards_read_role_check;
+alter table public.boards add constraint boards_read_role_check
+  check (read_role in ('guest', 'member', 'vip', 'admin'));
+alter table public.boards drop constraint if exists boards_write_role_check;
+alter table public.boards add constraint boards_write_role_check
+  check (write_role in ('member', 'vip', 'admin'));
+alter table public.boards drop constraint if exists boards_comment_role_check;
+alter table public.boards add constraint boards_comment_role_check
+  check (comment_role in ('member', 'vip', 'admin'));
+
+comment on column public.boards.board_type is '게시판 유형: general | recipe | cost | files | image | chat | ingredient | link';
+comment on column public.boards.max_images is '글 1개당 최대 이미지 개수 (1~20)';
+comment on column public.boards.allow_files is '파일 첨부 허용 여부 (files 유형은 항상 true)';
+comment on column public.boards.read_role is '읽기 가능 등급: guest | member | vip | admin';
+comment on column public.boards.write_role is '글쓰기 가능 등급: member | vip | admin';
+comment on column public.boards.comment_role is '댓글쓰기 가능 등급: member | vip | admin';
+
+
 -- 탭·게시판 표시 이름(사용자 지정 라벨)
 -- · 내부 키(고정 탭 이름 / boards.name)는 그대로 두고 화면에 보이는 이름만 바꿉니다.
 --   target_key = 고정 탭('전체','원가율 계산','매장 ON·OFF','배민','쿠팡','자료실') 또는 boards.name
@@ -131,6 +250,33 @@ create table if not exists public.site_tab_labels (
   label text not null check (char_length(btrim(label)) between 1 and 16),
   updated_at timestamptz not null default now()
 );
+
+-- ---------------------------------------------------------
+-- 3) site_settings — 메인 히어로 배너 문구 (RLS 잠금 · RPC 로만 읽기/쓰기)
+-- ---------------------------------------------------------
+create table if not exists public.site_settings (
+  id text primary key default 'main',
+  hero_eyebrow text,
+  hero_title text,
+  hero_subtitle_accent text,
+  hero_subtitle_rest text,
+  hero_desc text,
+  updated_at timestamptz not null default now()
+);
+alter table public.site_settings enable row level security;
+revoke all on public.site_settings from anon, authenticated;
+
+insert into public.site_settings (id, hero_eyebrow, hero_title, hero_subtitle_accent, hero_subtitle_rest, hero_desc)
+values (
+  'main',
+  'KIM KYUNG YOUNG FOOD LAB',
+  '김경영 요리연구소',
+  '사장님 톡',
+  '배달·자영업 소통방 & 자료실',
+  '매출·정산, 배민, 쿠팡, 식자재, 리뷰 대응, 자료 공유까지 — 혼자 고민하지 말고 같이 이야기해요.'
+)
+on conflict (id) do nothing;
+
 
 -- 회원 계정 (랜덤 솔트 + SHA-256 해시, 세션 토큰)
 -- ※ 비밀번호 평문은 어디에도 저장하지 않습니다.
@@ -363,11 +509,12 @@ revoke all on public.review_auto_settings from anon, authenticated;
 revoke all on public.account_sessions from anon, authenticated;
 revoke all on public.login_challenges from anon, authenticated;
 
-grant select (id, category, title, body, nickname, author_id, created_at) on public.posts to anon, authenticated;
-grant insert (category, title, body, nickname, author_id) on public.posts to anon, authenticated;
+grant select (id, category, title, body, nickname, author_id, created_at, images, read_role, comment_role, link_url, link_label) on public.posts to anon, authenticated;
+-- v2.15.0: 글·댓글 생성은 서버 권한 검증 RPC(create_post_as / create_comment_as)로만 (직접 INSERT 권한 회수)
+revoke insert on public.posts from anon, authenticated;
 
 grant select (id, post_id, body, nickname, author_id, created_at) on public.comments to anon, authenticated;
-grant insert (post_id, body, nickname, author_id) on public.comments to anon, authenticated;
+revoke insert on public.comments from anon, authenticated;
 
 grant select (post_id, client_id, created_at) on public.post_likes to anon, authenticated;
 grant insert (post_id, client_id) on public.post_likes to anon, authenticated;
@@ -377,7 +524,7 @@ grant select (id, post_id, file_name, mime_type, size_bytes, storage_path, creat
 grant insert (post_id, file_name, mime_type, size_bytes, storage_path) on public.files to anon, authenticated;
 
 -- 게시판 목록은 읽기만 허용 (추가·삭제는 관리자 RPC 로만)
-grant select (name, description, sort_order, writable, created_at, parent_name) on public.boards to anon, authenticated;
+grant select (name, description, sort_order, writable, created_at, parent_name, board_type, max_images, allow_files, read_role, write_role, comment_role) on public.boards to anon, authenticated;
 
 -- 탭·게시판 표시 이름도 읽기만 허용 (이름 수정은 관리자 RPC 로만)
 grant select (target_key, label, updated_at) on public.site_tab_labels to anon, authenticated;
@@ -416,6 +563,307 @@ alter table public.login_challenges enable row level security;
 alter table public.memos enable row level security;
 alter table public.review_auto_settings enable row level security;
 
+-- ---------------------------------------------------------
+-- 0) 내부 helper 함수 (등급 · 요청 토큰 · 게시판 정책)
+-- ---------------------------------------------------------
+create or replace function public.bt_role_rank(p_role text)
+returns integer
+language sql
+immutable
+as $$
+  select case lower(coalesce(p_role, 'guest'))
+    when 'admin' then 3
+    when 'vip' then 2
+    when 'member' then 1
+    else 0
+  end;
+$$;
+
+-- 세션 토큰 → 계정 등급 (없거나 만료 → 'guest')
+create or replace function public.bt_token_role(p_token text)
+returns text
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_role text;
+begin
+  if p_token is null or btrim(p_token) = '' then
+    return 'guest';
+  end if;
+  select a.role into v_role
+  from public.account_sessions s
+  join public.accounts a on a.user_id = s.user_id
+  where s.token = p_token
+    and s.expires_at > now()
+  limit 1;
+  return coalesce(v_role, 'guest');
+end;
+$$;
+
+create or replace function public.bt_token_user_id(p_token text)
+returns text
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select s.user_id
+  from public.account_sessions s
+  where s.token = coalesce(p_token, '')
+    and s.expires_at > now()
+  limit 1;
+$$;
+
+-- 요청 헤더 x-bt-token (PostgREST request.headers)
+create or replace function public.bt_header_token()
+returns text
+language sql
+stable
+as $$
+  select nullif(btrim(coalesce(nullif(current_setting('request.headers', true), '')::jsonb ->> 'x-bt-token', '')), '');
+$$;
+
+-- 이 요청을 보낸 사용자의 등급 (헤더 없음/무효 토큰 → 'guest')
+create or replace function public.bt_request_role()
+returns text
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select public.bt_token_role(public.bt_header_token());
+$$;
+
+create or replace function public.bt_request_user_id()
+returns text
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select public.bt_token_user_id(public.bt_header_token());
+$$;
+
+-- 게시판/고정 탭 정책 기본값 (boards 행이 없으면 고정 탭 규칙)
+create or replace function public.bt_board_read_role(p_category text)
+returns text
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select coalesce(
+    (select read_role from public.boards where name = p_category),
+    case p_category
+      when '자료실' then 'member'
+      when '원가율 계산' then 'vip'
+      else 'admin'
+    end
+  );
+$$;
+
+create or replace function public.bt_board_write_role(p_category text)
+returns text
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select coalesce(
+    (select write_role from public.boards where name = p_category),
+    case p_category
+      when '자료실' then 'member'
+      when '원가율 계산' then 'vip'
+      else 'admin'
+    end
+  );
+$$;
+
+create or replace function public.bt_board_comment_role(p_category text)
+returns text
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select coalesce(
+    (select comment_role from public.boards where name = p_category),
+    case p_category
+      when '자료실' then 'member'
+      when '원가율 계산' then 'vip'
+      else 'admin'
+    end
+  );
+$$;
+
+create or replace function public.bt_board_max_images(p_category text)
+returns integer
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select coalesce((select max_images from public.boards where name = p_category), 5);
+$$;
+
+create or replace function public.bt_board_allow_files(p_category text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select coalesce((select allow_files from public.boards where name = p_category), p_category = '자료실');
+$$;
+
+create or replace function public.bt_board_type(p_category text)
+returns text
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select coalesce(
+    (select board_type from public.boards where name = p_category),
+    case p_category
+      when '레시피' then 'recipe'
+      when '자료실' then 'files'
+      when '원가율 계산' then 'cost'
+      when '식자재' then 'ingredient'
+      else 'general'
+    end
+  );
+$$;
+
+-- 글 읽기 권한: 요청 등급 >= coalesce(글 개별 read_role, 게시판 read_role)
+create or replace function public.bt_post_readable(p_category text, p_read_role text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select public.bt_role_rank(public.bt_request_role()) >=
+         public.bt_role_rank(coalesce(p_read_role, public.bt_board_read_role(p_category)));
+$$;
+
+create or replace function public.bt_post_id_readable(p_post_id bigint)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.posts p
+    where p.id = p_post_id
+      and p.deleted_at is null
+      and public.bt_post_readable(p.category, p.read_role)
+  );
+$$;
+
+create or replace function public.bt_post_author_id(p_post_id bigint)
+returns text
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select author_id from public.posts where id = p_post_id limit 1;
+$$;
+
+-- 링크 URL 정리: http:// · https:// 만 허용 (그 외 스킴·공백·제어문자·따옴표·백슬래시 거부)
+create or replace function public.bt_clean_link_url(p_url text)
+returns text
+language plpgsql
+immutable
+as $$
+declare
+  v text := btrim(coalesce(p_url, ''));
+begin
+  if v = '' or char_length(v) > 500 then
+    return null;
+  end if;
+  if v !~* '^https?://' then
+    return null;
+  end if;
+  if v ~ '[[:space:][:cntrl:]"''<>\\]' then
+    return null;
+  end if;
+  if v !~* '^https?://[^/?#]+' then
+    return null;
+  end if;
+  return v;
+end;
+$$;
+
+-- 이미지 배열 정리/검증 (dataUrl 이미지만 · 개수 <= p_max · 개별 크기 상한)
+create or replace function public.bt_clean_images(p_images jsonb, p_max integer)
+returns jsonb
+language plpgsql
+immutable
+as $$
+declare
+  v_out jsonb := '[]'::jsonb;
+  v_item jsonb;
+  v_url text;
+  v_name text;
+  v_max integer := greatest(1, least(20, coalesce(p_max, 5)));
+begin
+  if p_images is null then
+    return v_out;
+  end if;
+  if jsonb_typeof(p_images) <> 'array' then
+    raise exception 'invalid_image';
+  end if;
+  if jsonb_array_length(p_images) > v_max then
+    raise exception 'too_many_images';
+  end if;
+  for v_item in select value from jsonb_array_elements(p_images) loop
+    if jsonb_typeof(v_item) <> 'object' then
+      raise exception 'invalid_image';
+    end if;
+    v_url := coalesce(v_item ->> 'dataUrl', '');
+    if v_url !~ '^data:image/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$' then
+      raise exception 'invalid_image';
+    end if;
+    if char_length(v_url) > 1500000 then
+      raise exception 'image_too_large';
+    end if;
+    v_name := left(coalesce(v_item ->> 'name', ''), 80);
+    v_out := v_out || jsonb_build_array(jsonb_build_object(
+      'name', v_name,
+      'dataUrl', v_url,
+      'width', greatest(0, least(20000, coalesce(nullif(v_item ->> 'width', '')::numeric, 0)::integer)),
+      'height', greatest(0, least(20000, coalesce(nullif(v_item ->> 'height', '')::numeric, 0)::integer))
+    ));
+  end loop;
+  return v_out;
+end;
+$$;
+
+revoke all on function public.bt_token_role(text) from public, anon, authenticated;
+revoke all on function public.bt_token_user_id(text) from public, anon, authenticated;
+revoke all on function public.bt_clean_images(jsonb, integer) from public, anon, authenticated;
+grant execute on function public.bt_role_rank(text) to anon, authenticated;
+grant execute on function public.bt_header_token() to anon, authenticated;
+grant execute on function public.bt_request_role() to anon, authenticated;
+grant execute on function public.bt_request_user_id() to anon, authenticated;
+grant execute on function public.bt_board_read_role(text) to anon, authenticated;
+grant execute on function public.bt_board_write_role(text) to anon, authenticated;
+grant execute on function public.bt_board_comment_role(text) to anon, authenticated;
+grant execute on function public.bt_board_max_images(text) to anon, authenticated;
+grant execute on function public.bt_board_allow_files(text) to anon, authenticated;
+grant execute on function public.bt_board_type(text) to anon, authenticated;
+grant execute on function public.bt_post_readable(text, text) to anon, authenticated;
+grant execute on function public.bt_post_id_readable(bigint) to anon, authenticated;
+grant execute on function public.bt_post_author_id(bigint) to anon, authenticated;
+grant execute on function public.bt_clean_link_url(text) to anon, authenticated;
+
+
 -- v2.14.3 휴지통: 삭제되지 않은 글인지 확인하는 내부 helper (RLS 정책 전용 · SECURITY DEFINER)
 create or replace function public.post_is_live(p_post_id bigint)
 returns boolean
@@ -432,39 +880,43 @@ $$;
 revoke all on function public.post_is_live(bigint) from public;
 grant execute on function public.post_is_live(bigint) to anon, authenticated;
 
--- v2.14.3 휴지통: 삭제된 글(deleted_at is not null)은 anon/authenticated 에게 절대 노출되지 않습니다.
+-- ---------------------------------------------------------
+-- 5) RLS 정책 — 등급 기반 읽기 차단 + RPC 전용 쓰기
+-- ---------------------------------------------------------
+-- 글 읽기: 삭제되지 않았고, 요청 등급이 coalesce(개별 read_role, 게시판 read_role) 이상일 때만
 drop policy if exists "posts_select_anon" on public.posts;
 create policy "posts_select_anon"
   on public.posts for select
   to anon, authenticated
-  using (deleted_at is null);
+  using (
+    deleted_at is null
+    and public.bt_post_readable(category, read_role)
+  );
 
+-- 직접 INSERT 정책 제거 (GRANT 도 회수 — create_post_as RPC 만 허용)
 drop policy if exists "posts_insert_anon" on public.posts;
-create policy "posts_insert_anon"
-  on public.posts for insert
-  to anon, authenticated
-  with check (char_length(btrim(author_id)) between 1 and 20);
 
+-- 댓글 읽기: 삭제되지 않았고, 부모 글을 읽을 수 있을 때만
 drop policy if exists "comments_select_anon" on public.comments;
 create policy "comments_select_anon"
   on public.comments for select
   to anon, authenticated
-  using (public.post_is_live(post_id));
-
-drop policy if exists "comments_insert_anon" on public.comments;
-create policy "comments_insert_anon"
-  on public.comments for insert
-  to anon, authenticated
-  with check (
-    char_length(btrim(author_id)) between 1 and 20
-    and public.post_is_live(post_id)
+  using (
+    public.post_is_live(post_id)
+    and public.bt_post_id_readable(post_id)
   );
+
+-- 댓글 INSERT 정책 제거 (GRANT 도 회수 — create_comment_as RPC 가 comment_role 검증)
+drop policy if exists "comments_insert_anon" on public.comments;
 
 drop policy if exists "post_likes_select_anon" on public.post_likes;
 create policy "post_likes_select_anon"
   on public.post_likes for select
   to anon, authenticated
-  using (public.post_is_live(post_id));
+  using (
+    public.post_is_live(post_id)
+    and public.bt_post_id_readable(post_id)
+  );
 
 drop policy if exists "post_likes_insert_anon" on public.post_likes;
 create policy "post_likes_insert_anon"
@@ -474,6 +926,7 @@ create policy "post_likes_insert_anon"
     client_id is not null
     and char_length(client_id) between 4 and 64
     and public.post_is_live(post_id)
+    and public.bt_post_id_readable(post_id)
   );
 
 drop policy if exists "post_likes_delete_anon" on public.post_likes;
@@ -486,7 +939,10 @@ drop policy if exists "files_select_anon" on public.files;
 create policy "files_select_anon"
   on public.files for select
   to anon, authenticated
-  using (public.post_is_live(post_id));
+  using (
+    public.post_is_live(post_id)
+    and public.bt_post_id_readable(post_id)
+  );
 
 drop policy if exists "files_insert_anon" on public.files;
 create policy "files_insert_anon"
@@ -497,7 +953,13 @@ create policy "files_insert_anon"
     and size_bytes > 0
     and char_length(storage_path) between 1 and 300
     and public.post_is_live(post_id)
+    and public.bt_post_id_readable(post_id)
+    and (
+      public.bt_request_role() = 'admin'
+      or public.bt_post_author_id(post_id) = public.bt_request_user_id()
+    )
   );
+
 
 -- ---------------------------------------------------------
 -- 4-1) boards RLS 정책: 누구나 읽기만 (INSERT/UPDATE/DELETE 정책 없음)
@@ -1259,14 +1721,22 @@ begin
 end;
 $$;
 
--- 5-4b) 글 수정(제목·본문): 세션 토큰이 작성자 본인 또는 관리자일 때만
---    · 레시피 게시판 글의 구조화 데이터(재료/소스·그램수)는 body 안의
---      <!--RECIPE_V1:{...}--> 마커에 함께 저장되어 이 RPC 로 같이 수정됩니다.
+-- ---------------------------------------------------------
+-- 8) RPC — 글 수정 확장 (제목·본문 + 이미지·개별 권한·링크)
+--    · p_images null = 기존 유지 · p_read_role / p_comment_role null·'' = 유지 · 'board' = 게시판 설정으로 되돌림
+--    · p_link_url null = 유지 · '' = 삭제
+-- ---------------------------------------------------------
+drop function if exists public.update_post_as(bigint, text, text, text);
 create or replace function public.update_post_as(
   p_post_id bigint,
   p_token text,
   p_title text,
-  p_body text
+  p_body text,
+  p_images jsonb default null,
+  p_read_role text default null,
+  p_comment_role text default null,
+  p_link_url text default null,
+  p_link_label text default null
 )
 returns jsonb
 language plpgsql
@@ -1276,36 +1746,134 @@ as $$
 declare
   v_acc public.accounts%rowtype;
   v_title text := btrim(coalesce(p_title, ''));
+  v_body text := coalesce(p_body, '');
   v_row public.posts%rowtype;
+  v_target public.posts%rowtype;
+  v_read_default text;
+  v_comment_default text;
+  v_read text;
+  v_comment text;
+  v_read_in text := btrim(coalesce(p_read_role, ''));
+  v_comment_in text := btrim(coalesce(p_comment_role, ''));
+  v_images jsonb;
+  v_url text;
+  v_label text;
+  v_link_in text := btrim(coalesce(p_link_url, ''));
+  v_label_in text := btrim(coalesce(p_link_label, ''));
+  v_max integer;
 begin
   select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
   if not found then
     return jsonb_build_object('ok', false, 'reason', 'invalid_token');
   end if;
 
-  if char_length(v_title) < 1 or char_length(v_title) > 80 then
-    return jsonb_build_object('ok', false, 'reason', 'invalid_title');
-  end if;
-  if char_length(btrim(coalesce(p_body, ''))) < 1 or char_length(coalesce(p_body, '')) > 5000 then
-    return jsonb_build_object('ok', false, 'reason', 'invalid_body');
-  end if;
-
   if v_acc.role = 'admin' then
-    update public.posts set title = v_title, body = p_body
-    where id = p_post_id and deleted_at is null
-    returning * into v_row;
+    select * into v_target from public.posts where id = p_post_id and deleted_at is null;
   else
-    update public.posts set title = v_title, body = p_body
-    where id = p_post_id and author_id = v_acc.user_id and deleted_at is null
-    returning * into v_row;
+    select * into v_target from public.posts where id = p_post_id and author_id = v_acc.user_id and deleted_at is null;
   end if;
-
-  if v_row.id is null then
+  if v_target.id is null then
     if exists (select 1 from public.posts where id = p_post_id and deleted_at is null) then
       return jsonb_build_object('ok', false, 'reason', 'forbidden');
     end if;
     return jsonb_build_object('ok', false, 'reason', 'not_found');
   end if;
+
+  if char_length(btrim(v_body)) < 1 or char_length(v_body) > 5000 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_body');
+  end if;
+  if v_title = '' then
+    v_title := left(btrim(regexp_replace(v_body, '\s+', ' ', 'g')), 60);
+  end if;
+  if char_length(v_title) < 1 or char_length(v_title) > 80 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_title');
+  end if;
+
+  -- 이미지 (null = 유지)
+  if p_images is null then
+    v_images := v_target.images;
+  else
+    v_max := public.bt_board_max_images(v_target.category);
+    begin
+      v_images := public.bt_clean_images(p_images, v_max);
+    exception when others then
+      return jsonb_build_object('ok', false, 'reason', sqlerrm);
+    end;
+  end if;
+
+  -- 읽기 등급
+  v_read_default := public.bt_board_read_role(v_target.category);
+  v_read := v_target.read_role;
+  if v_read_in = 'board' then
+    v_read := null;
+  elsif v_read_in <> '' then
+    v_read_in := lower(v_read_in);
+    if v_read_in not in ('guest', 'member', 'vip', 'admin') then
+      return jsonb_build_object('ok', false, 'reason', 'invalid_role');
+    end if;
+    if v_acc.role <> 'admin' then
+      if public.bt_role_rank(v_read_in) < public.bt_role_rank(v_read_default)
+         or public.bt_role_rank(v_read_in) > public.bt_role_rank(v_acc.role) then
+        return jsonb_build_object('ok', false, 'reason', 'forbidden_read_role');
+      end if;
+    end if;
+    v_read := v_read_in;
+  end if;
+
+  -- 댓글 등급
+  v_comment_default := public.bt_board_comment_role(v_target.category);
+  v_comment := v_target.comment_role;
+  if v_comment_in = 'board' then
+    v_comment := null;
+  elsif v_comment_in <> '' then
+    v_comment_in := lower(v_comment_in);
+    if v_comment_in not in ('member', 'vip', 'admin') then
+      return jsonb_build_object('ok', false, 'reason', 'invalid_role');
+    end if;
+    if v_acc.role <> 'admin' then
+      if public.bt_role_rank(v_comment_in) < public.bt_role_rank(v_comment_default)
+         or public.bt_role_rank(v_comment_in) > public.bt_role_rank(v_acc.role) then
+        return jsonb_build_object('ok', false, 'reason', 'forbidden_comment_role');
+      end if;
+    end if;
+    v_comment := v_comment_in;
+  end if;
+
+  -- 링크 (null = 유지 · '' = 삭제)
+  v_url := v_target.link_url;
+  v_label := v_target.link_label;
+  if p_link_url is not null then
+    if v_link_in = '' then
+      v_url := null;
+      v_label := null;
+    else
+      v_url := public.bt_clean_link_url(v_link_in);
+      if v_url is null then
+        return jsonb_build_object('ok', false, 'reason', 'invalid_link_url');
+      end if;
+      if char_length(v_label_in) > 40 then
+        return jsonb_build_object('ok', false, 'reason', 'invalid_link_label');
+      end if;
+      v_label := nullif(v_label_in, '');
+    end if;
+  elsif p_link_label is not null then
+    if char_length(v_label_in) > 40 then
+      return jsonb_build_object('ok', false, 'reason', 'invalid_link_label');
+    end if;
+    v_label := nullif(v_label_in, '');
+  end if;
+
+  update public.posts
+  set title = v_title,
+      body = v_body,
+      images = v_images,
+      read_role = v_read,
+      comment_role = v_comment,
+      link_url = v_url,
+      link_label = v_label
+  where id = p_post_id
+    and deleted_at is null
+  returning * into v_row;
 
   return jsonb_build_object(
     'ok', true,
@@ -1313,10 +1881,16 @@ begin
     'category', v_row.category,
     'title', v_row.title,
     'body', v_row.body,
-    'created_at', v_row.created_at
+    'created_at', v_row.created_at,
+    'images', v_row.images,
+    'read_role', v_row.read_role,
+    'comment_role', v_row.comment_role,
+    'link_url', v_row.link_url,
+    'link_label', v_row.link_label
   );
 end;
 $$;
+
 
 -- 5-5) 댓글 삭제: 세션 토큰이 작성자 본인 또는 관리자일 때만
 create or replace function public.delete_comment_as(p_comment_id bigint, p_token text)
@@ -1584,16 +2158,22 @@ begin
 end;
 $$;
 
--- 5-9) 게시판 추가: 관리자 토큰일 때만. 고정 탭 이름·중복·1~12자 벗어나면 거부
---      p_parent_name 이 있으면 해당 게시판(레벨 0~2)의 '하위 메뉴'로 추가 (최대 하위 3단계 허용)
---      시그니처가 4인자 → 5인자로 바뀌었으므로 예전 함수를 먼저 지웁니다.
-drop function if exists public.add_board_as_admin(text, text, text, boolean);
+-- ---------------------------------------------------------
+-- 9) RPC — 게시판 추가 확장 (유형 · 이미지 개수 · 파일 · 등급 3종)
+-- ---------------------------------------------------------
+drop function if exists public.add_board_as_admin(text, text, text, boolean, text);
 create or replace function public.add_board_as_admin(
   p_token text,
   p_name text,
   p_description text default '',
   p_writable boolean default true,
-  p_parent_name text default null
+  p_parent_name text default null,
+  p_board_type text default 'general',
+  p_max_images integer default 5,
+  p_allow_files boolean default null,
+  p_read_role text default 'member',
+  p_write_role text default 'member',
+  p_comment_role text default 'member'
 )
 returns jsonb
 language plpgsql
@@ -1607,6 +2187,12 @@ declare
   v_parent text := nullif(btrim(coalesce(p_parent_name, '')), '');
   v_parent_depth int := 0;
   v_sort int;
+  v_type text := lower(btrim(coalesce(p_board_type, 'general')));
+  v_max int := coalesce(p_max_images, 5);
+  v_allow boolean;
+  v_read text := lower(btrim(coalesce(p_read_role, 'member')));
+  v_write text := lower(btrim(coalesce(p_write_role, 'member')));
+  v_comment text := lower(btrim(coalesce(p_comment_role, 'member')));
   v_board public.boards%rowtype;
 begin
   select role into v_role
@@ -1621,10 +2207,23 @@ begin
     return jsonb_build_object('ok', false, 'reason', 'invalid_name');
   end if;
 
-  -- 고정 시스템 탭 이름(및 예전 통합 카테고리)은 게시판으로 추가할 수 없음
   if v_name in ('전체', '원가율 계산', '매장 ON·OFF', '배민', '쿠팡', '자료실', '배민·쿠팡') then
     return jsonb_build_object('ok', false, 'reason', 'locked');
   end if;
+
+  if v_type not in ('general', 'recipe', 'cost', 'files', 'image', 'chat', 'ingredient', 'link') then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_board_type');
+  end if;
+  if v_max < 1 or v_max > 20 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_max_images');
+  end if;
+  if v_read not in ('guest', 'member', 'vip', 'admin') then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_role');
+  end if;
+  if v_write not in ('member', 'vip', 'admin') or v_comment not in ('member', 'vip', 'admin') then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_role');
+  end if;
+  v_allow := (v_type = 'files') or coalesce(p_allow_files, false);
 
   if char_length(v_desc) > 80 then
     v_desc := left(v_desc, 80);
@@ -1643,7 +2242,6 @@ begin
       return jsonb_build_object('ok', false, 'reason', 'parent_not_found');
     end if;
 
-    -- 부모의 레벨(최상위 = 0)을 재귀 CTE 로 계산
     with recursive up as (
       select b.name, b.parent_name, 0 as depth
       from public.boards b
@@ -1656,7 +2254,6 @@ begin
     )
     select coalesce(max(depth), 0) into v_parent_depth from up;
 
-    -- 새 게시판의 레벨 = 부모 레벨 + 1. 3단계 하위(레벨 3)를 넘으면 거부
     if v_parent_depth >= 3 then
       return jsonb_build_object('ok', false, 'reason', 'max_depth_exceeded');
     end if;
@@ -1664,8 +2261,14 @@ begin
 
   select coalesce(max(sort_order), 0) + 10 into v_sort from public.boards;
 
-  insert into public.boards (name, description, sort_order, writable, parent_name)
-  values (v_name, v_desc, v_sort, coalesce(p_writable, true), v_parent)
+  insert into public.boards (
+    name, description, sort_order, writable, parent_name,
+    board_type, max_images, allow_files, read_role, write_role, comment_role
+  )
+  values (
+    v_name, v_desc, v_sort, coalesce(p_writable, true), v_parent,
+    v_type, v_max, v_allow, v_read, v_write, v_comment
+  )
   returning * into v_board;
 
   return jsonb_build_object(
@@ -1676,11 +2279,18 @@ begin
       'sort_order', v_board.sort_order,
       'writable', v_board.writable,
       'parent_name', v_board.parent_name,
-      'created_at', v_board.created_at
+      'created_at', v_board.created_at,
+      'board_type', v_board.board_type,
+      'max_images', v_board.max_images,
+      'allow_files', v_board.allow_files,
+      'read_role', v_board.read_role,
+      'write_role', v_board.write_role,
+      'comment_role', v_board.comment_role
     )
   );
 end;
 $$;
+
 
 -- 5-9-2) 게시판의 상위 메뉴 지정/해제: 관리자 토큰일 때만 (최대 하위 3단계 · 순환 참조 차단)
 --        · p_parent_name 이 null/빈칸 → 최상위 메뉴로 승격
@@ -2665,7 +3275,7 @@ revoke all on function public.set_my_second_password_as(text, text, text) from p
 revoke all on function public.get_my_security_status_as(text) from public;
 revoke all on function public.resolve_account_by_token(text) from public, anon, authenticated;
 revoke all on function public.delete_post_as(bigint, text) from public;
-revoke all on function public.update_post_as(bigint, text, text, text) from public;
+revoke all on function public.update_post_as(bigint, text, text, text, jsonb, text, text, text, text) from public;
 revoke all on function public.list_trash_posts_as(text) from public;
 revoke all on function public.restore_post_as(text, text) from public;
 revoke all on function public.permanently_delete_post_as(text, text) from public;
@@ -2681,7 +3291,7 @@ revoke all on function public.save_review_auto_settings_as(text, boolean, text, 
 revoke all on function public.set_account_role_as_admin(text, text, text) from public;
 revoke all on function public.get_my_role(text) from public;
 revoke all on function public.delete_account_as_admin(text, text) from public;
-revoke all on function public.add_board_as_admin(text, text, text, boolean, text) from public;
+revoke all on function public.add_board_as_admin(text, text, text, boolean, text, text, integer, boolean, text, text, text) from public;
 revoke all on function public.set_board_parent_as_admin(text, text, text) from public;
 revoke all on function public.delete_board_as_admin(text, text) from public;
 revoke all on function public.reorder_boards_as_admin(text, text[]) from public;
@@ -2702,7 +3312,7 @@ grant execute on function public.change_my_password_as(text, text, text) to anon
 grant execute on function public.set_my_second_password_as(text, text, text) to anon, authenticated;
 grant execute on function public.get_my_security_status_as(text) to anon, authenticated;
 grant execute on function public.delete_post_as(bigint, text) to anon, authenticated;
-grant execute on function public.update_post_as(bigint, text, text, text) to anon, authenticated;
+grant execute on function public.update_post_as(bigint, text, text, text, jsonb, text, text, text, text) to anon, authenticated;
 grant execute on function public.list_trash_posts_as(text) to anon, authenticated;
 grant execute on function public.restore_post_as(text, text) to anon, authenticated;
 grant execute on function public.permanently_delete_post_as(text, text) to anon, authenticated;
@@ -2717,7 +3327,7 @@ grant execute on function public.save_review_auto_settings_as(text, boolean, tex
 grant execute on function public.set_account_role_as_admin(text, text, text) to anon, authenticated;
 grant execute on function public.get_my_role(text) to anon, authenticated;
 grant execute on function public.delete_account_as_admin(text, text) to anon, authenticated;
-grant execute on function public.add_board_as_admin(text, text, text, boolean, text) to anon, authenticated;
+grant execute on function public.add_board_as_admin(text, text, text, boolean, text, text, integer, boolean, text, text, text) to anon, authenticated;
 grant execute on function public.set_board_parent_as_admin(text, text, text) to anon, authenticated;
 grant execute on function public.delete_board_as_admin(text, text) to anon, authenticated;
 grant execute on function public.reorder_boards_as_admin(text, text[]) to anon, authenticated;
@@ -2751,13 +3361,13 @@ on conflict (user_id) do nothing;
 --    · 고정 탭(전체·원가율 계산·배민·쿠팡·자료실)은 boards 에 넣지 않습니다.
 --    · 매출·정산은 읽기 전용(writable = false)
 -- ---------------------------------------------------------
-insert into public.boards (name, description, sort_order, writable) values
-  ('자유', '일상·운영 이야기', 10, true),
-  ('식자재', '재료·시세·구매처', 20, true),
-  ('리뷰·CS', '리뷰·고객 응대', 30, true),
-  ('질문', '궁금한 점 질문', 40, true),
-  ('매출·정산', '매출·정산 이야기 (읽기 전용)', 50, false),
-  ('레시피', '소스·재료 그램수 레시피', 35, true)
+insert into public.boards (name, description, sort_order, writable, allow_files, board_type, read_role, write_role, comment_role) values
+  ('자유', '일상·운영 이야기', 10, true, true, 'general', 'admin', 'admin', 'admin'),
+  ('식자재', '재료·시세·구매처', 20, true, true, 'ingredient', 'vip', 'vip', 'vip'),
+  ('리뷰·CS', '리뷰·고객 응대', 30, true, true, 'general', 'admin', 'admin', 'admin'),
+  ('질문', '궁금한 점 질문', 40, true, true, 'general', 'admin', 'admin', 'admin'),
+  ('매출·정산', '매출·정산 이야기 (읽기 전용)', 50, false, true, 'general', 'admin', 'admin', 'admin'),
+  ('레시피', '소스·재료 그램수 레시피', 35, true, true, 'recipe', 'vip', 'vip', 'vip')
 on conflict (name) do nothing;
 
 -- ---------------------------------------------------------
@@ -2813,6 +3423,458 @@ end $$;
 --    · 실제 사용자가 쓴 글(author_id 가 'seed' 가 아닌 글)은 건드리지 않습니다.
 -- ---------------------------------------------------------
 delete from public.posts where author_id = 'seed';
+
+-- ---------------------------------------------------------
+-- 6) RPC — 글 작성 (권한 · 이미지 개수 · 링크 · 개별 등급 검증)
+-- ---------------------------------------------------------
+create or replace function public.create_post_as(
+  p_token text,
+  p_category text,
+  p_title text,
+  p_body text,
+  p_images jsonb default '[]'::jsonb,
+  p_read_role text default null,
+  p_comment_role text default null,
+  p_link_url text default null,
+  p_link_label text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_cat text := btrim(coalesce(p_category, ''));
+  v_title text := btrim(coalesce(p_title, ''));
+  v_body text := coalesce(p_body, '');
+  v_board public.boards%rowtype;
+  v_write_role text;
+  v_read_default text;
+  v_comment_default text;
+  v_read text := null;
+  v_comment text := null;
+  v_read_in text := btrim(coalesce(p_read_role, ''));
+  v_comment_in text := btrim(coalesce(p_comment_role, ''));
+  v_images jsonb := '[]'::jsonb;
+  v_max integer;
+  v_url text := null;
+  v_label text := null;
+  v_link_in text := btrim(coalesce(p_link_url, ''));
+  v_label_in text := btrim(coalesce(p_link_label, ''));
+  v_row public.posts%rowtype;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+
+  if v_cat = '' or v_cat in ('전체', '휴지통', '매장 ON·OFF', '리뷰 자동 답글') then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_category');
+  end if;
+
+  select * into v_board from public.boards where name = v_cat;
+  if found then
+    if v_board.writable is not true then
+      return jsonb_build_object('ok', false, 'reason', 'write_forbidden');
+    end if;
+    v_write_role := v_board.write_role;
+  else
+    if v_cat = '자료실' then
+      v_write_role := 'member';
+    elsif v_cat = '원가율 계산' then
+      v_write_role := 'vip';
+    elsif v_cat in ('배민', '쿠팡') then
+      return jsonb_build_object('ok', false, 'reason', 'write_forbidden');
+    else
+      return jsonb_build_object('ok', false, 'reason', 'invalid_category');
+    end if;
+  end if;
+
+  if public.bt_role_rank(v_acc.role) < public.bt_role_rank(v_write_role) then
+    return jsonb_build_object('ok', false, 'reason', 'write_forbidden');
+  end if;
+
+  if char_length(btrim(v_body)) < 1 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_body');
+  end if;
+  if char_length(v_body) > 5000 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_body');
+  end if;
+  -- 채팅(한줄 수다)처럼 제목 없이 보내면 본문에서 자동 제목 생성
+  if v_title = '' then
+    v_title := left(btrim(regexp_replace(v_body, '\s+', ' ', 'g')), 60);
+  end if;
+  if char_length(v_title) < 1 or char_length(v_title) > 80 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_title');
+  end if;
+
+  -- 개별 읽기 등급 (NULL = 게시판 설정 따름)
+  v_read_default := public.bt_board_read_role(v_cat);
+  if v_read_in <> '' and v_read_in <> 'board' then
+    v_read_in := lower(v_read_in);
+    if v_read_in not in ('guest', 'member', 'vip', 'admin') then
+      return jsonb_build_object('ok', false, 'reason', 'invalid_role');
+    end if;
+    if v_acc.role <> 'admin' then
+      if public.bt_role_rank(v_read_in) < public.bt_role_rank(v_read_default)
+         or public.bt_role_rank(v_read_in) > public.bt_role_rank(v_acc.role) then
+        return jsonb_build_object('ok', false, 'reason', 'forbidden_read_role');
+      end if;
+    end if;
+    v_read := v_read_in;
+  end if;
+
+  -- 개별 댓글 등급 (NULL = 게시판 설정 따름)
+  v_comment_default := public.bt_board_comment_role(v_cat);
+  if v_comment_in <> '' and v_comment_in <> 'board' then
+    v_comment_in := lower(v_comment_in);
+    if v_comment_in not in ('member', 'vip', 'admin') then
+      return jsonb_build_object('ok', false, 'reason', 'invalid_role');
+    end if;
+    if v_acc.role <> 'admin' then
+      if public.bt_role_rank(v_comment_in) < public.bt_role_rank(v_comment_default)
+         or public.bt_role_rank(v_comment_in) > public.bt_role_rank(v_acc.role) then
+        return jsonb_build_object('ok', false, 'reason', 'forbidden_comment_role');
+      end if;
+    end if;
+    v_comment := v_comment_in;
+  end if;
+
+  -- 이미지: 게시판 max_images 이하 + dataUrl 이미지만
+  v_max := public.bt_board_max_images(v_cat);
+  begin
+    v_images := public.bt_clean_images(coalesce(p_images, '[]'::jsonb), v_max);
+  exception when others then
+    return jsonb_build_object('ok', false, 'reason', sqlerrm);
+  end;
+
+  -- 링크: http:// · https:// 만 허용
+  if v_link_in <> '' then
+    v_url := public.bt_clean_link_url(v_link_in);
+    if v_url is null then
+      return jsonb_build_object('ok', false, 'reason', 'invalid_link_url');
+    end if;
+    if char_length(v_label_in) > 40 then
+      return jsonb_build_object('ok', false, 'reason', 'invalid_link_label');
+    end if;
+    v_label := nullif(v_label_in, '');
+  end if;
+
+  insert into public.posts (
+    category, title, body, nickname, author_id,
+    images, read_role, comment_role, link_url, link_label
+  )
+  values (
+    v_cat, v_title, v_body, v_acc.nickname, v_acc.user_id,
+    v_images, v_read, v_comment, v_url, v_label
+  )
+  returning * into v_row;
+
+  return jsonb_build_object(
+    'ok', true,
+    'post', jsonb_build_object(
+      'id', v_row.id,
+      'category', v_row.category,
+      'title', v_row.title,
+      'body', v_row.body,
+      'nickname', v_row.nickname,
+      'author_id', v_row.author_id,
+      'created_at', v_row.created_at,
+      'images', v_row.images,
+      'read_role', v_row.read_role,
+      'comment_role', v_row.comment_role,
+      'link_url', v_row.link_url,
+      'link_label', v_row.link_label
+    )
+  );
+end;
+$$;
+
+-- ---------------------------------------------------------
+-- 7) RPC — 댓글 작성 (글/게시판 comment_role 검증 · 미달 시 comment_forbidden)
+-- ---------------------------------------------------------
+create or replace function public.create_comment_as(
+  p_token text,
+  p_post_id bigint,
+  p_body text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_post public.posts%rowtype;
+  v_body text := btrim(coalesce(p_body, ''));
+  v_need text;
+  v_row public.comments%rowtype;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+
+  select * into v_post from public.posts where id = p_post_id and deleted_at is null;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  -- 글을 읽을 수 없는 등급이면 댓글도 달 수 없음 (존재 여부도 숨김)
+  if public.bt_role_rank(v_acc.role) < public.bt_role_rank(coalesce(v_post.read_role, public.bt_board_read_role(v_post.category))) then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  v_need := coalesce(v_post.comment_role, public.bt_board_comment_role(v_post.category));
+  if public.bt_role_rank(v_acc.role) < public.bt_role_rank(v_need) then
+    return jsonb_build_object('ok', false, 'reason', 'comment_forbidden', 'required_role', v_need);
+  end if;
+
+  if char_length(v_body) < 1 or char_length(v_body) > 500 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_body');
+  end if;
+
+  insert into public.comments (post_id, body, nickname, author_id)
+  values (p_post_id, v_body, v_acc.nickname, v_acc.user_id)
+  returning * into v_row;
+
+  return jsonb_build_object(
+    'ok', true,
+    'comment', jsonb_build_object(
+      'id', v_row.id,
+      'post_id', v_row.post_id,
+      'body', v_row.body,
+      'nickname', v_row.nickname,
+      'author_id', v_row.author_id,
+      'created_at', v_row.created_at
+    )
+  );
+end;
+$$;
+
+-- ---------------------------------------------------------
+-- 10) RPC — 게시판 상세 설정 수정 (관리자 전용 · null 인 항목은 기존 값 유지)
+-- ---------------------------------------------------------
+create or replace function public.update_board_as_admin(
+  p_token text,
+  p_board_name text,
+  p_description text default null,
+  p_writable boolean default null,
+  p_board_type text default null,
+  p_max_images integer default null,
+  p_allow_files boolean default null,
+  p_read_role text default null,
+  p_write_role text default null,
+  p_comment_role text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_role text;
+  v_name text := btrim(coalesce(p_board_name, ''));
+  v_board public.boards%rowtype;
+  v_desc text;
+  v_writable boolean;
+  v_type text;
+  v_max integer;
+  v_allow boolean;
+  v_read text;
+  v_write text;
+  v_comment text;
+begin
+  select role into v_role
+  from public.resolve_account_by_token(p_token)
+  limit 1;
+
+  if v_role is null or v_role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  if v_name in ('전체', '원가율 계산', '매장 ON·OFF', '배민', '쿠팡', '자료실') then
+    return jsonb_build_object('ok', false, 'reason', 'locked');
+  end if;
+
+  select * into v_board from public.boards where name = v_name;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  v_desc := coalesce(left(btrim(p_description), 80), v_board.description);
+  v_writable := coalesce(p_writable, v_board.writable);
+
+  v_type := coalesce(lower(btrim(p_board_type)), v_board.board_type);
+  if v_type not in ('general', 'recipe', 'cost', 'files', 'image', 'chat', 'ingredient', 'link') then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_board_type');
+  end if;
+
+  v_max := coalesce(p_max_images, v_board.max_images);
+  if v_max < 1 or v_max > 20 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_max_images');
+  end if;
+
+  v_allow := case when v_type = 'files' then true else coalesce(p_allow_files, v_board.allow_files) end;
+
+  v_read := coalesce(lower(btrim(p_read_role)), v_board.read_role);
+  if v_read not in ('guest', 'member', 'vip', 'admin') then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_role');
+  end if;
+  v_write := coalesce(lower(btrim(p_write_role)), v_board.write_role);
+  v_comment := coalesce(lower(btrim(p_comment_role)), v_board.comment_role);
+  if v_write not in ('member', 'vip', 'admin') or v_comment not in ('member', 'vip', 'admin') then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_role');
+  end if;
+
+  update public.boards
+  set description = v_desc,
+      writable = v_writable,
+      board_type = v_type,
+      max_images = v_max,
+      allow_files = v_allow,
+      read_role = v_read,
+      write_role = v_write,
+      comment_role = v_comment
+  where name = v_name
+  returning * into v_board;
+
+  return jsonb_build_object(
+    'ok', true,
+    'board', jsonb_build_object(
+      'name', v_board.name,
+      'description', v_board.description,
+      'sort_order', v_board.sort_order,
+      'writable', v_board.writable,
+      'parent_name', v_board.parent_name,
+      'created_at', v_board.created_at,
+      'board_type', v_board.board_type,
+      'max_images', v_board.max_images,
+      'allow_files', v_board.allow_files,
+      'read_role', v_board.read_role,
+      'write_role', v_board.write_role,
+      'comment_role', v_board.comment_role
+    )
+  );
+end;
+$$;
+
+-- ---------------------------------------------------------
+-- 11) RPC — 사이트 문구(히어로 배너) 읽기(공개) · 저장(관리자 전용)
+-- ---------------------------------------------------------
+create or replace function public.get_site_settings()
+returns jsonb
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select coalesce(
+    (
+      select jsonb_build_object(
+        'hero_eyebrow', coalesce(hero_eyebrow, 'KIM KYUNG YOUNG FOOD LAB'),
+        'hero_title', coalesce(hero_title, '김경영 요리연구소'),
+        'hero_subtitle_accent', coalesce(hero_subtitle_accent, '사장님 톡'),
+        'hero_subtitle_rest', coalesce(hero_subtitle_rest, '배달·자영업 소통방 & 자료실'),
+        'hero_desc', coalesce(hero_desc, '매출·정산, 배민, 쿠팡, 식자재, 리뷰 대응, 자료 공유까지 — 혼자 고민하지 말고 같이 이야기해요.'),
+        'updated_at', updated_at
+      )
+      from public.site_settings
+      where id = 'main'
+    ),
+    jsonb_build_object(
+      'hero_eyebrow', 'KIM KYUNG YOUNG FOOD LAB',
+      'hero_title', '김경영 요리연구소',
+      'hero_subtitle_accent', '사장님 톡',
+      'hero_subtitle_rest', '배달·자영업 소통방 & 자료실',
+      'hero_desc', '매출·정산, 배민, 쿠팡, 식자재, 리뷰 대응, 자료 공유까지 — 혼자 고민하지 말고 같이 이야기해요.'
+    )
+  );
+$$;
+
+create or replace function public.save_site_settings_as_admin(
+  p_token text,
+  p_hero_eyebrow text,
+  p_hero_title text,
+  p_hero_subtitle_accent text,
+  p_hero_subtitle_rest text,
+  p_hero_desc text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_role text;
+  v_eyebrow text := btrim(coalesce(p_hero_eyebrow, ''));
+  v_title text := btrim(coalesce(p_hero_title, ''));
+  v_accent text := btrim(coalesce(p_hero_subtitle_accent, ''));
+  v_rest text := btrim(coalesce(p_hero_subtitle_rest, ''));
+  v_desc text := btrim(coalesce(p_hero_desc, ''));
+  v_row public.site_settings%rowtype;
+begin
+  select role into v_role
+  from public.resolve_account_by_token(p_token)
+  limit 1;
+
+  if v_role is null or v_role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  if char_length(v_eyebrow) > 60 then v_eyebrow := left(v_eyebrow, 60); end if;
+  if char_length(v_title) < 1 or char_length(v_title) > 40 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_title');
+  end if;
+  if char_length(v_accent) > 20 then v_accent := left(v_accent, 20); end if;
+  if char_length(v_rest) > 50 then v_rest := left(v_rest, 50); end if;
+  if char_length(v_desc) > 200 then v_desc := left(v_desc, 200); end if;
+
+  insert into public.site_settings (id, hero_eyebrow, hero_title, hero_subtitle_accent, hero_subtitle_rest, hero_desc, updated_at)
+  values ('main', v_eyebrow, v_title, v_accent, v_rest, v_desc, now())
+  on conflict (id) do update
+    set hero_eyebrow = excluded.hero_eyebrow,
+        hero_title = excluded.hero_title,
+        hero_subtitle_accent = excluded.hero_subtitle_accent,
+        hero_subtitle_rest = excluded.hero_subtitle_rest,
+        hero_desc = excluded.hero_desc,
+        updated_at = now()
+  returning * into v_row;
+
+  return jsonb_build_object(
+    'ok', true,
+    'settings', jsonb_build_object(
+      'hero_eyebrow', v_row.hero_eyebrow,
+      'hero_title', v_row.hero_title,
+      'hero_subtitle_accent', v_row.hero_subtitle_accent,
+      'hero_subtitle_rest', v_row.hero_subtitle_rest,
+      'hero_desc', v_row.hero_desc,
+      'updated_at', v_row.updated_at
+    )
+  );
+end;
+$$;
+
+-- ---------------------------------------------------------
+-- 12) 실행 권한
+-- ---------------------------------------------------------
+revoke all on function public.create_post_as(text, text, text, text, jsonb, text, text, text, text) from public;
+revoke all on function public.create_comment_as(text, bigint, text) from public;
+revoke all on function public.update_post_as(bigint, text, text, text, jsonb, text, text, text, text) from public;
+revoke all on function public.add_board_as_admin(text, text, text, boolean, text, text, integer, boolean, text, text, text) from public;
+revoke all on function public.update_board_as_admin(text, text, text, boolean, text, integer, boolean, text, text, text) from public;
+revoke all on function public.save_site_settings_as_admin(text, text, text, text, text, text) from public;
+
+grant execute on function public.create_post_as(text, text, text, text, jsonb, text, text, text, text) to anon, authenticated;
+grant execute on function public.create_comment_as(text, bigint, text) to anon, authenticated;
+grant execute on function public.update_post_as(bigint, text, text, text, jsonb, text, text, text, text) to anon, authenticated;
+grant execute on function public.add_board_as_admin(text, text, text, boolean, text, text, integer, boolean, text, text, text) to anon, authenticated;
+grant execute on function public.update_board_as_admin(text, text, text, boolean, text, integer, boolean, text, text, text) to anon, authenticated;
+grant execute on function public.get_site_settings() to anon, authenticated;
+grant execute on function public.save_site_settings_as_admin(text, text, text, text, text, text) to anon, authenticated;
+
+notify pgrst, 'reload schema';
 
 -- PostgREST 스키마 캐시 새로고침
 notify pgrst, 'reload schema';

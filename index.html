@@ -26,9 +26,9 @@
 <meta name="description" content="김경영 요리연구소 사장님 톡 — 배달·자영업 사장님 소통방 &amp; 자료실. 매출·정산, 배민, 쿠팡, 식자재, 리뷰 대응·리뷰 자동 답글, 자료 공유까지">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-<link rel="stylesheet" href="style.css?v=2.14.8">
-<link rel="stylesheet" href="store-control.css?v=2.14.8">
-<link rel="stylesheet" href="layout-v2140.css?v=2.14.8">
+<link rel="stylesheet" href="style.css?v=2.15.0">
+<link rel="stylesheet" href="store-control.css?v=2.15.0">
+<link rel="stylesheet" href="layout-v2140.css?v=2.15.0">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2316181D'/%3E%3Crect x='0' y='0' width='8' height='64' fill='%23E23744'/%3E%3Cpath d='M18 20h34a5 5 0 0 1 5 5v17a5 5 0 0 1-5 5H37l-9 8v-8H18a5 5 0 0 1-5-5V25a5 5 0 0 1 5-5z' fill='%23F5C76A'/%3E%3Cpath d='M24 29h22M24 36h14' stroke='%2316181D' stroke-width='3.5' stroke-linecap='round'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -77,7 +77,7 @@
       </button>
     </div>
     <button class="auth-btn sb-login" id="sbLoginBtn" type="button">로그인</button>
-    <span class="sb-ver" id="sbVer">김경영 요리연구소 · 사장님 톡 v2.14.8</span>
+    <span class="sb-ver" id="sbVer">김경영 요리연구소 · 사장님 톡 v2.15.0</span>
   </div>
 </aside>
 
@@ -180,11 +180,12 @@
     <!-- PC(시안 B) 페이지 헤드: 현재 위치 제목 · 설명 · 글/댓글 수 -->
     <section class="bt-pagehead" id="btPageHead" hidden aria-label="현재 페이지">
       <div>
-        <p class="page-eyebrow">KIM KYUNG YOUNG FOOD LAB · 사장님 톡</p>
+        <p class="page-eyebrow" id="pageHeadEyebrow">KIM KYUNG YOUNG FOOD LAB · 사장님 톡</p>
         <h1 id="btPageTitle">전체</h1>
         <p class="page-desc" id="btPageDesc">모든 게시판 글 모아보기</p>
       </div>
       <div class="page-stats" aria-label="커뮤니티 현황">
+        <button type="button" class="hero-edit-btn-pc" id="heroEditBtnPc" hidden aria-label="메인 배너 문구 수정" title="메인 배너 문구 수정 (관리자)">✏️ 문구 수정</button>
         <button type="button" class="pstat pstat--btn" id="pageStatPostsBtn" aria-label="전체 글 보기" title="전체 글 보기"><strong id="btStatPosts">0</strong><span>글</span></button>
         <button type="button" class="pstat pstat--btn" id="pageStatCommentsBtn" aria-label="전체 댓글·글 보기" title="전체 댓글·글 보기"><strong id="btStatComments">0</strong><span>댓글</span></button>
       </div>
@@ -192,10 +193,11 @@
 
     <div class="hero">
       <div class="hero-main">
-        <p class="hero-eyebrow"><span class="pulse-dot" aria-hidden="true"></span>KIM KYUNG YOUNG FOOD LAB</p>
+        <button class="hero-edit-btn" id="heroEditBtn" type="button" hidden aria-label="메인 배너 문구 수정" title="메인 배너 문구 수정 (관리자)">✏️ 문구 수정</button>
+        <p class="hero-eyebrow"><span class="pulse-dot" aria-hidden="true"></span><span id="heroEyebrowText">KIM KYUNG YOUNG FOOD LAB</span></p>
         <h1 class="hero-title hero-title--home" id="heroHomeTitle" role="button" tabindex="0" title="메인 화면으로" aria-label="김경영 요리연구소 — 메인 화면으로">김경영 요리연구소</h1>
-        <p class="hero-subtitle"><span class="hero-brand">사장님 톡</span> · 배달·자영업 소통방 &amp; 자료실</p>
-        <p class="hero-desc">매출·정산, 배민, 쿠팡, 식자재, 리뷰 대응, 자료 공유까지 — 혼자 고민하지 말고 같이 이야기해요.</p>
+        <p class="hero-subtitle"><span class="hero-brand" id="heroSubtitleAccent">사장님 톡</span><span id="heroSubtitleRest"> · 배달·자영업 소통방 &amp; 자료실</span></p>
+        <p class="hero-desc" id="heroDesc">매출·정산, 배민, 쿠팡, 식자재, 리뷰 대응, 자료 공유까지 — 혼자 고민하지 말고 같이 이야기해요.</p>
       </div>
       <div class="hero-stats" aria-label="커뮤니티 현황">
         <button type="button" class="stat stat--btn" id="heroStatPostsBtn" aria-label="전체 글 보기" title="전체 글 보기"><strong id="statPosts">0</strong><span>글</span></button>
@@ -662,6 +664,13 @@
       <span id="feedCount" class="feed-count"></span>
     </div>
 
+    <!-- v2.15.0 채팅 게시판: 한줄 입력창 -->
+    <form class="chat-composer" id="chatComposer" hidden novalidate>
+      <input id="chatComposerInput" class="input chat-composer-input" type="text" maxlength="500" placeholder="한 줄로 가볍게 남겨보세요" autocomplete="off" aria-label="한줄 메시지">
+      <button class="btn btn-primary chat-composer-send" id="chatComposerSend" type="submit">보내기</button>
+      <p class="field-error chat-composer-error" id="chatComposerError" role="alert"></p>
+    </form>
+
     <div id="feedList" class="feed-list" aria-live="polite"></div>
 
     <div id="feedEmpty" class="empty" hidden>
@@ -674,7 +683,7 @@
     </div>
 
     <footer class="app-footer">
-      <p class="footer-brand">김경영 요리연구소 · 사장님 톡 <span class="footer-version" id="footerVersion">v2.14.8</span></p>
+      <p class="footer-brand">김경영 요리연구소 · 사장님 톡 <span class="footer-version" id="footerVersion">v2.15.0</span></p>
       <p class="footer-preview" id="previewNote" hidden>
         지금은 미리보기 모드예요. 작성한 글·댓글·계정·파일은 이 브라우저에만 저장돼요.
         실제 DB 연결 방법은 <code>README.md</code>를 참고하세요.
@@ -1054,13 +1063,28 @@
         <strong>식자재 글 작성 팁</strong>
         <span id="composeIngredientTipText">품목 · 구매처 · 참고 가격 · 단가 변동을 함께 적어주세요.</span>
       </div>
-      <div class="field">
+      <div class="field" id="composeTitleField">
         <label class="label" for="postTitle" id="postTitleLabel">제목</label>
         <input id="postTitle" class="input" type="text" maxlength="80" placeholder="예: 수수료 빼면 얼마 남으세요?" autocomplete="off">
         <div class="field-foot">
           <span class="field-error" id="postTitleError" role="alert"></span>
           <span class="counter" id="postTitleCount">0/80</span>
         </div>
+      </div>
+      <!-- v2.15.0 링크 (모든 게시판에서 선택 · 링크 게시판은 강조) -->
+      <div class="compose-link-extra" id="composeLinkExtra">
+        <div class="compose-link-head"><strong>🔗 링크</strong><span>바로가기를 누르면 새 탭에서 열려요. http:// 또는 https:// 주소만 넣을 수 있어요.</span></div>
+        <div class="field">
+          <label class="label" for="composeLinkUrl">링크 주소 <em class="label-opt" id="composeLinkOpt">선택 · https://...</em></label>
+          <input id="composeLinkUrl" class="input" type="url" inputmode="url" maxlength="500" placeholder="https://..." autocomplete="off">
+          <p class="field-error" id="composeLinkUrlError" role="alert"></p>
+        </div>
+        <div class="field">
+          <label class="label" for="composeLinkLabel">링크 이름 <em class="label-opt">선택 · 비우면 도메인 표시</em></label>
+          <input id="composeLinkLabel" class="input" type="text" maxlength="40" placeholder="예: 쿠팡 최저가 보기" autocomplete="off">
+          <p class="field-error" id="composeLinkLabelError" role="alert"></p>
+        </div>
+        <p class="compose-link-preview" id="composeLinkPreview" hidden></p>
       </div>
       <!-- v2.14.1 레시피 전용 입력 (레시피 카테고리일 때만) -->
       <div class="compose-recipe-extra" id="composeRecipeExtra" hidden>
@@ -1083,8 +1107,19 @@
           <span class="counter" id="postBodyCount">0/5000</span>
         </div>
       </div>
-      <div class="field field-plain">
-        <span class="label">파일 첨부 <em class="label-opt">선택</em></span>
+      <!-- v2.15.0 다중 이미지 업로더 -->
+      <div class="compose-images" id="composeImageBlock">
+        <div class="compose-images-head">
+          <span class="label">🖼 이미지 <em class="label-opt" id="composeImageOpt">최대 5장 · 자동 리사이즈/압축(JPEG ~1280px)</em></span>
+          <span class="compose-images-count" id="composeImageCount">0 / 5장</span>
+        </div>
+        <div class="compose-image-list" id="composeImageList"></div>
+        <label class="btn btn-quiet btn-sm compose-image-add" id="composeImageAddLabel" for="composeImageInput">+ 이미지 추가</label>
+        <input id="composeImageInput" class="file-input-hidden" type="file" accept="image/*" multiple>
+        <p class="field-error" id="composeImageError" role="alert"></p>
+      </div>
+      <div class="field field-plain" id="composeFileField">
+        <span class="label" id="composeFileLabel">파일 첨부 <em class="label-opt">선택</em></span>
         <label class="file-zone" for="composeFileInput" id="composeFileZone">
           <span class="file-zone-ic" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.4 11.1 12.3 20a5.5 5.5 0 0 1-7.8-7.8l9.2-9.2a3.7 3.7 0 0 1 5.2 5.2l-9.2 9.2a1.8 1.8 0 0 1-2.6-2.6l8.5-8.5"/></svg>
@@ -1095,6 +1130,15 @@
         <div class="file-selected" id="composeFileSelected" hidden></div>
         <p class="field-error" id="postFileError" role="alert"></p>
       </div>
+      <!-- v2.15.0 개별 글 권한 -->
+      <details class="compose-perms" id="composePerms">
+        <summary>🔒 글 권한 설정 <span class="compose-perms-state" id="composePermsState">읽기 게시판 따름 · 댓글 게시판 따름</span></summary>
+        <div class="compose-perms-grid">
+          <label class="compose-perm-field" for="composeReadRole"><span>읽기 가능 등급</span><select id="composeReadRole" class="input"></select></label>
+          <label class="compose-perm-field" for="composeCommentRole"><span>댓글쓰기 가능 등급</span><select id="composeCommentRole" class="input"></select></label>
+        </div>
+        <p class="form-hint compose-perms-hint">비워 두면 게시판 설정을 따릅니다. 게시판 기본보다 낮거나 내 등급보다 높은 등급은 고를 수 없어요.</p>
+      </details>
       <p class="form-hint writer-note" id="composeWriter"></p>
       <div class="sheet-actions">
         <button type="button" class="btn btn-quiet" id="composeCancel">취소</button>
@@ -1250,6 +1294,33 @@
       <select id="boardParentInput" class="input board-parent-input" aria-label="상위 메뉴 선택">
         <option value="">없음 — 최상위 메뉴</option>
       </select>
+      <div class="board-type-field">
+        <span class="label">게시판 유형 <em class="label-opt">용도에 맞게 골라 주세요</em></span>
+        <div class="board-type-picker" id="boardTypePicker" role="radiogroup" aria-label="게시판 유형 선택"></div>
+      </div>
+      <div class="board-add-grid">
+        <label class="board-field" for="boardMaxImagesInput"><span>최대 이미지 개수 <em class="label-opt">1~20장</em></span>
+          <div class="board-stepper">
+            <button type="button" class="board-step-btn" id="boardMaxImagesMinus" aria-label="이미지 개수 줄이기">−</button>
+            <input id="boardMaxImagesInput" class="input board-step-input" type="number" min="1" max="20" value="5" inputmode="numeric">
+            <button type="button" class="board-step-btn" id="boardMaxImagesPlus" aria-label="이미지 개수 늘리기">+</button>
+          </div>
+        </label>
+        <label class="board-field" for="boardReadRoleInput"><span>읽기 가능 등급</span>
+          <select id="boardReadRoleInput" class="input"><option value="guest">전체(비회원)</option><option value="member" selected>일반 회원</option><option value="vip">VIP</option><option value="admin">관리자</option></select>
+        </label>
+        <label class="board-field" for="boardWriteRoleInput"><span>글쓰기 가능 등급</span>
+          <select id="boardWriteRoleInput" class="input"><option value="member" selected>일반 회원</option><option value="vip">VIP</option><option value="admin">관리자</option></select>
+        </label>
+        <label class="board-field" for="boardCommentRoleInput"><span>댓글쓰기 가능 등급</span>
+          <select id="boardCommentRoleInput" class="input"><option value="member" selected>일반 회원</option><option value="vip">VIP</option><option value="admin">관리자</option></select>
+        </label>
+      </div>
+      <label class="board-check" for="boardAllowFilesInput">
+        <input type="checkbox" id="boardAllowFilesInput">
+        <span class="board-check-text">파일 첨부 허용</span>
+        <small>자료실 유형을 고르면 자동으로 켜져요</small>
+      </label>
       <label class="board-check" for="boardWritableInput">
         <input type="checkbox" id="boardWritableInput" checked>
         <span class="board-check-text">글쓰기 허용</span>
@@ -1392,6 +1463,48 @@
   </div>
 </div>
 
+<!-- ================= v2.15.0 메인 히어로 문구 수정 (관리자 전용) ================= -->
+<div class="overlay overlay-center" id="siteSettingsOverlay" hidden>
+  <div class="dialog site-settings-dialog" role="dialog" aria-modal="true" aria-labelledby="ssHeading">
+    <div class="role-head">
+      <div>
+        <h2 id="ssHeading">✏️ 메인 배너 문구 수정</h2>
+        <p class="dialog-desc">홈 화면 맨 위 배너에 보이는 문구예요. 저장하면 PC·모바일 모두 바로 바뀌고 새로고침해도 유지돼요.</p>
+      </div>
+      <div class="role-head-actions">
+        <button class="icon-btn" id="ssClose" type="button" aria-label="문구 수정 닫기">✕</button>
+      </div>
+    </div>
+    <div class="ss-form">
+      <label class="ss-field" for="ssEyebrow"><span>1줄 · 영문 소제목</span><input id="ssEyebrow" class="input" type="text" maxlength="60" autocomplete="off"></label>
+      <label class="ss-field" for="ssTitle"><span>2줄 · 제목 (가게 이름)</span><input id="ssTitle" class="input" type="text" maxlength="40" autocomplete="off"></label>
+      <div class="ss-row">
+        <label class="ss-field" for="ssAccent"><span>3줄 · 강조 이름</span><input id="ssAccent" class="input" type="text" maxlength="20" autocomplete="off"></label>
+        <label class="ss-field" for="ssRest"><span>3줄 · 뒤 설명</span><input id="ssRest" class="input" type="text" maxlength="50" autocomplete="off"></label>
+      </div>
+      <label class="ss-field" for="ssDesc"><span>4줄 · 소개 문구</span><input id="ssDesc" class="input" type="text" maxlength="200" autocomplete="off"></label>
+      <p class="field-error" id="ssError" role="alert"></p>
+    </div>
+    <div class="dialog-actions ss-actions">
+      <button type="button" class="btn btn-quiet" id="ssDefaults">기본값으로 되돌리기</button>
+      <span class="ss-actions-spacer"></span>
+      <button type="button" class="btn btn-quiet" id="ssCancel">취소</button>
+      <button type="button" class="btn btn-primary" id="ssSave">저장</button>
+    </div>
+  </div>
+</div>
+
+<!-- ================= v2.15.0 이미지 라이트박스 ================= -->
+<div class="lightbox" id="lightboxOverlay" hidden role="dialog" aria-modal="true" aria-label="이미지 크게 보기">
+  <div class="lightbox-stage" id="lightboxStage">
+    <button type="button" class="lightbox-btn lightbox-close" id="lightboxClose" aria-label="이미지 닫기">✕</button>
+    <button type="button" class="lightbox-btn lightbox-nav lightbox-prev" id="lightboxPrev" aria-label="이전 이미지">‹</button>
+    <img id="lightboxImg" class="lightbox-img" alt="">
+    <button type="button" class="lightbox-btn lightbox-nav lightbox-next" id="lightboxNext" aria-label="다음 이미지">›</button>
+    <div class="lightbox-foot"><span class="lightbox-count" id="lightboxCount">1 / 1</span><span class="lightbox-caption" id="lightboxCaption"></span></div>
+  </div>
+</div>
+
 <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="true"></div>
 
 <!-- ================= 모바일(시안 A): 그룹 바텀 시트 ================= -->
@@ -1449,10 +1562,10 @@
   </div>
 </div>
 
-<script src="config.js?v=2.14.8"></script>
-<script src="dashboard.js?v=2.14.8"></script>
-<script src="menu-catalog.js?v=2.14.8"></script>
-<script src="store-control.js?v=2.14.8"></script>
-<script src="app.js?v=2.14.8"></script>
+<script src="config.js?v=2.15.0"></script>
+<script src="dashboard.js?v=2.15.0"></script>
+<script src="menu-catalog.js?v=2.15.0"></script>
+<script src="store-control.js?v=2.15.0"></script>
+<script src="app.js?v=2.15.0"></script>
 </body>
 </html>

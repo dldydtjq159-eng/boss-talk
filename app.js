@@ -89,13 +89,104 @@
   // 일반 게시판이지만 관리자에게는 배민+쿠팡 통합 매출·정산 대시보드 탭으로 보이는 게시판(내부 키 고정)
   const COMBINED_TAB = '매출·정산';
   const DEFAULT_BOARDS = [
-    { name: '자유', description: '일상·운영 이야기', sort_order: 10, writable: true, parent_name: null },
-    { name: '식자재', description: '재료·시세·구매처', sort_order: 20, writable: true, parent_name: null },
-    { name: '리뷰·CS', description: '리뷰·고객 응대', sort_order: 30, writable: true, parent_name: null },
-    { name: '질문', description: '궁금한 점 질문', sort_order: 40, writable: true, parent_name: null },
-    { name: '매출·정산', description: '매출·정산 이야기 (읽기 전용)', sort_order: 50, writable: false, parent_name: null },
-    { name: '레시피', description: '소스·재료 그램수 레시피', sort_order: 35, writable: true, parent_name: null }
+    { name: '자유', description: '일상·운영 이야기', sort_order: 10, writable: true, parent_name: null, board_type: 'general', max_images: 5, allow_files: true, read_role: 'admin', write_role: 'admin', comment_role: 'admin' },
+    { name: '식자재', description: '재료·시세·구매처', sort_order: 20, writable: true, parent_name: null, board_type: 'ingredient', max_images: 5, allow_files: true, read_role: 'vip', write_role: 'vip', comment_role: 'vip' },
+    { name: '리뷰·CS', description: '리뷰·고객 응대', sort_order: 30, writable: true, parent_name: null, board_type: 'general', max_images: 5, allow_files: true, read_role: 'admin', write_role: 'admin', comment_role: 'admin' },
+    { name: '질문', description: '궁금한 점 질문', sort_order: 40, writable: true, parent_name: null, board_type: 'general', max_images: 5, allow_files: true, read_role: 'admin', write_role: 'admin', comment_role: 'admin' },
+    { name: '매출·정산', description: '매출·정산 이야기 (읽기 전용)', sort_order: 50, writable: false, parent_name: null, board_type: 'general', max_images: 5, allow_files: true, read_role: 'admin', write_role: 'admin', comment_role: 'admin' },
+    { name: '레시피', description: '소스·재료 그램수 레시피', sort_order: 35, writable: true, parent_name: null, board_type: 'recipe', max_images: 5, allow_files: true, read_role: 'vip', write_role: 'vip', comment_role: 'vip' }
   ];
+  /* ===================== v2.15.0 게시판 상세 설정 · 이미지 · 링크 · 등급 권한 =====================
+     · 게시판마다 유형(board_type) · 최대 이미지 개수(max_images) · 파일 첨부(allow_files)
+       · 읽기/글쓰기/댓글쓰기 등급(read_role/write_role/comment_role)을 정할 수 있습니다.
+     · 글에는 이미지 배열(images) · 개별 권한(read_role/comment_role) · 링크(link_url/link_label)를 저장합니다.
+     · 서버(RLS + RPC)와 화면 모두 같은 규칙(등급 순위 guest 0 < member 1 < vip 2 < admin 3)으로 검증합니다. */
+  const BOARD_TYPES = [
+    { value: 'general', label: '일반 글', icon: '📝', badge: '일반', desc: '제목·본문·이미지·링크·파일' },
+    { value: 'recipe', label: '레시피 전용', icon: '🍳', badge: '레시피', desc: '재료·소스 그램수 + 배수 환산' },
+    { value: 'cost', label: '원가율 계산', icon: '🧮', badge: '원가율', desc: '판매가·원가 계산 입력' },
+    { value: 'files', label: '자료실 (파일 첨부)', icon: '📁', badge: '자료실', desc: '파일 첨부 강조' },
+    { value: 'image', label: '이미지 갤러리', icon: '🖼️', badge: '이미지', desc: '사진 여러 장 · 목록에서 바로 미리보기' },
+    { value: 'chat', label: '채팅 · 한줄 수다', icon: '💬', badge: '채팅', desc: '제목 없이 짧게 한줄로' },
+    { value: 'ingredient', label: '식자재', icon: '🥬', badge: '식자재', desc: '품목·구매처·참고 가격' },
+    { value: 'link', label: '링크 (바로가기)', icon: '🔗', badge: '링크', desc: 'URL 모음 + 바로가기 버튼' }
+  ];
+  const BOARD_TYPE_VALUES = BOARD_TYPES.map((t) => t.value);
+  const BT_ROLE_LABEL = { guest: '전체(비회원)', member: '일반 회원', vip: 'VIP', admin: '관리자' };
+  const BT_ROLE_SHORT = { guest: '전체', member: '일반', vip: 'VIP', admin: '관리자' };
+  const BT_ROLE_RANK = { guest: 0, member: 1, vip: 2, admin: 3 };
+  const BT_READ_ROLES = ['guest', 'member', 'vip', 'admin'];
+  const BT_WRITE_ROLES = ['member', 'vip', 'admin'];
+  const MAX_IMAGE_LIMIT = 20;
+  const IMAGE_MAX_DIM = 1280;
+  const IMAGE_QUALITY = 0.74;
+  const IMAGE_MAX_DATAURL = 1400000;
+  const LINK_LABEL_MAX = 40;
+  const SITE_SETTINGS_LABEL = 'bossTalk.siteSettings.v1';
+
+  const DEFAULT_SITE_SETTINGS = {
+    hero_eyebrow: 'KIM KYUNG YOUNG FOOD LAB',
+    hero_title: '김경영 요리연구소',
+    hero_subtitle_accent: '사장님 톡',
+    hero_subtitle_rest: '배달·자영업 소통방 & 자료실',
+    hero_desc: '매출·정산, 배민, 쿠팡, 식자재, 리뷰 대응, 자료 공유까지 — 혼자 고민하지 말고 같이 이야기해요.'
+  };
+
+  function roleRankOf(role) {
+    const r = String(role || 'guest').toLowerCase();
+    return BT_ROLE_RANK[r] != null ? BT_ROLE_RANK[r] : 0;
+  }
+  function normalizeBoardType(type) {
+    const t = String(type || '').toLowerCase();
+    return BOARD_TYPE_VALUES.includes(t) ? t : 'general';
+  }
+  function boardTypeMeta(type) {
+    const t = normalizeBoardType(type);
+    return BOARD_TYPES.find((x) => x.value === t) || BOARD_TYPES[0];
+  }
+  function validRole(role, allowGuest) {
+    const r = String(role || '').toLowerCase();
+    if (r === 'member' || r === 'vip' || r === 'admin') return r;
+    if (allowGuest && r === 'guest') return 'guest';
+    return null;
+  }
+  // v2.14.8 이전 등급 정책과 같은 기본값 (기존 게시판 매핑 · 미리보기 기본 게시판)
+  function legacyRolesForBoard(name) {
+    const n = String(name || '');
+    if (n === '레시피' || n === '식자재') return 'vip';
+    if (n === '자료실') return 'member';
+    return 'admin';
+  }
+  function legacyTypeForBoard(name) {
+    const n = String(name || '');
+    if (n === '레시피') return 'recipe';
+    if (n === '식자재') return 'ingredient';
+    if (n === '자료실') return 'files';
+    if (n === '원가율 계산') return 'cost';
+    return 'general';
+  }
+  function normalizeBoardRow(b) {
+    const type = b && b.board_type ? normalizeBoardType(b.board_type) : legacyTypeForBoard(b && b.name);
+    const legacy = legacyRolesForBoard(b && b.name);
+    const maxRaw = Number(b && b.max_images);
+    const maxImages = Number.isFinite(maxRaw) && maxRaw >= 1 ? Math.min(MAX_IMAGE_LIMIT, Math.round(maxRaw)) : 5;
+    const hasAllow = b && b.allow_files !== undefined && b.allow_files !== null;
+    return {
+      name: String(b.name),
+      description: String(b.description || ''),
+      sort_order: Number(b.sort_order) || 100,
+      writable: b.writable !== false,
+      parent_name: b.parent_name ? String(b.parent_name) : null,
+      created_at: b.created_at || null,
+      board_type: type,
+      max_images: maxImages,
+      allow_files: hasAllow ? (Boolean(b.allow_files) || type === 'files') : true,
+      read_role: validRole(b.read_role, true) || legacy,
+      write_role: validRole(b.write_role, false) || legacy,
+      comment_role: validRole(b.comment_role, false) || legacy
+    };
+  }
+
   const CATEGORY_CLASS = {
     '배민': 'cat-baemin',
     '쿠팡': 'cat-coupang',
@@ -176,19 +267,63 @@
   function sortBoards(list) {
     return (Array.isArray(list) ? list : [])
       .filter((b) => b && b.name)
-      .map((b) => ({
-        name: String(b.name),
-        description: String(b.description || ''),
-        sort_order: Number(b.sort_order) || 100,
-        writable: b.writable !== false,
-        parent_name: b.parent_name ? String(b.parent_name) : null,
-        created_at: b.created_at || null
-      }))
+      .map((b) => normalizeBoardRow(b))
       .sort((a, b) => (a.sort_order - b.sort_order) || a.name.localeCompare(b.name, 'ko'));
   }
 
   function boardByName(name) {
     return state.boards.find((b) => b.name === name) || null;
+  }
+
+  /* ----- v2.15.0 게시판 상세 설정값 읽기 (boards 행이 없으면 고정 탭 규칙) ----- */
+  function boardTypeOf(cat) {
+    const b = boardByName(cat);
+    return b ? b.board_type : legacyTypeForBoard(cat);
+  }
+  function boardMaxImages(cat) {
+    const b = boardByName(cat);
+    return b ? b.max_images : 5;
+  }
+  function boardAllowFiles(cat) {
+    const b = boardByName(cat);
+    if (b) return Boolean(b.allow_files) || b.board_type === 'files';
+    return cat === '자료실';
+  }
+  function boardReadRole(cat) {
+    const b = boardByName(cat);
+    if (b) return b.read_role;
+    if (cat === '자료실') return 'member';
+    if (cat === '원가율 계산') return 'vip';
+    return 'admin';
+  }
+  function boardWriteRole(cat) {
+    const b = boardByName(cat);
+    if (b) return b.write_role;
+    if (cat === '자료실') return 'member';
+    if (cat === '원가율 계산') return 'vip';
+    return 'admin';
+  }
+  function boardCommentRole(cat) {
+    const b = boardByName(cat);
+    if (b) return b.comment_role;
+    if (cat === '자료실') return 'member';
+    if (cat === '원가율 계산') return 'vip';
+    return 'admin';
+  }
+  function effectiveReadRole(post) {
+    if (!post) return 'admin';
+    return validRole(post.read_role, true) || boardReadRole(normalizeCategory(post.category || ''));
+  }
+  function effectiveCommentRole(post) {
+    if (!post) return 'admin';
+    return validRole(post.comment_role, false) || boardCommentRole(normalizeCategory(post.category || ''));
+  }
+  function canWriteBoard(cat, roleInput) {
+    const role = roleInput || currentRole();
+    if (!cat || role === 'guest') return false;
+    if (isWriteBlocked(cat)) return false;
+    if (!canAccessCategory(cat, role)) return false;
+    return roleRankOf(role) >= roleRankOf(boardWriteRole(cat));
   }
 
   /* ----- 하위 메뉴(게시판 최대 3단계 계층) -----
@@ -296,17 +431,19 @@
     return FIXED_TABS.concat(topLevelBoards().map((b) => b.name));
   }
 
-  // 글쓰기에서 고를 수 있는 카테고리: '원가율 계산' + 글쓰기 허용 게시판 (트리 순서) — 현재 등급 허용 범위 안에서만
+  // 글쓰기에서 고를 수 있는 카테고리: 게시판 write_role 기준 (기존 등급 정책은 마이그레이션 매핑으로 유지)
   function writeCategories(includeResource) {
     const role = currentRole();
     if (role === 'guest') return [];
-    if (role === 'member') return ['자료실'];
-    const writable = orderedBoards()
-      .filter((b) => b.writable && !FIXED_TABS.includes(b.name) && canAccessCategory(b.name, role))
-      .map((b) => b.name);
-    const base = ['원가율 계산'].concat(writable);
-    if (role === 'vip' && includeResource) return ['자료실'].concat(base);
-    return base;
+    const list = [];
+    const wantResource = canWriteBoard('자료실', role);
+    if (includeResource && wantResource) list.push('자료실');
+    else if (role === 'member' && wantResource) list.push('자료실');
+    if (canWriteBoard('원가율 계산', role)) list.push('원가율 계산');
+    orderedBoards()
+      .filter((b) => b.writable && !FIXED_TABS.includes(b.name) && canWriteBoard(b.name, role))
+      .forEach((b) => { if (!list.includes(b.name)) list.push(b.name); });
+    return list;
   }
 
   function isWriteBlocked(category) {
@@ -486,19 +623,10 @@
     if (cat === REVIEW_AUTO_TAB) return true;
     if (role === 'admin') return true;
     if (cat === '전체') return false;
-    if (role === 'member') return cat === '자료실';
-    // vip: 원가율 계산 · 식자재 · 레시피 · 자료실 (+ 식자재/레시피 하위 메뉴)
-    if (VIP_ALLOWED_TABS.includes(cat)) return true;
-    let cur = boardByName(cat);
-    const seen = new Set([cat]);
-    while (cur) {
-      const p = parentNameOf(cur);
-      if (!p || seen.has(p)) break;
-      seen.add(p);
-      if (VIP_ALLOWED_TABS.includes(p)) return true;
-      cur = boardByName(p);
-    }
-    return false;
+    // v2.15.0: 게시판 상세 설정의 '읽기 가능 등급'(read_role) 기준으로 접근을 정합니다.
+    //   기존 게시판은 마이그레이션에서 지금 정책과 같게 매핑해 두어(레시피·식자재 VIP / 자료실 일반 …)
+    //   예전과 같은 메뉴가 보입니다.
+    return roleRankOf(role) >= roleRankOf(boardReadRole(cat));
   }
 
   function categoriesForRole(roleInput) {
@@ -509,9 +637,13 @@
     if (role === 'admin') {
       list = all.slice();
     } else if (role === 'member') {
-      list = all.includes('자료실') ? ['자료실'] : [];
+      // 일반: 자료실이 먼저, 그 뒤에 일반 회원에게 열린 게시판(read_role 이 guest/member) 순서대로
+      const allowed = all.filter((c) => canAccessCategory(c, role));
+      const ordered = allowed.includes('자료실') ? ['자료실'] : [];
+      allowed.forEach((c) => { if (!ordered.includes(c)) ordered.push(c); });
+      list = ordered;
     } else {
-      // vip: 요청된 4개 탭 순서대로 (존재하는 탭만)
+      // vip: 원가율 계산 · 식자재 · 레시피 · 자료실 순서 뒤에, VIP 에게 열린 다른 게시판
       const allowed = all.filter((c) => canAccessCategory(c, role));
       const ordered = VIP_ALLOWED_TABS.filter((c) => allowed.includes(c));
       allowed.forEach((c) => { if (!ordered.includes(c)) ordered.push(c); });
@@ -529,14 +661,14 @@
     return '전체';
   }
 
-  // 글 열람 권한: 카테고리 허용 여부 + 자료실(파일 첨부 글)은 모든 로그인 등급이 열람 가능
+  // 글 열람 권한: 개별 글 read_role(없으면 게시판 read_role) 이상 + 게시판 접근 가능
   function canViewPost(post, roleInput) {
     if (!post) return false;
     const role = roleInput || currentRole();
     if (role === 'admin') return true;
     if (role === 'guest') return false;
-    if (canAccessCategory(normalizeCategory(post.category || ''), role)) return true;
-    return Boolean(post.file);
+    if (roleRankOf(role) < roleRankOf(effectiveReadRole(post))) return false;
+    return canAccessCategory(normalizeCategory(post.category || ''), role);
   }
 
   // 역할에 맞게 화면(탭·메인·쓰기 버튼·열린 글)을 다시 맞춥니다.
@@ -583,6 +715,120 @@
     maybeAutoShowCompetitorPopup();
   }
 
+  /* ===================== v2.15.0 메인 히어로 배너 문구 (관리자 편집) =====================
+     · DB public.site_settings('main') — 읽기는 공개 RPC(get_site_settings),
+       저장은 관리자 토큰 RPC(save_site_settings_as_admin) 로만 합니다.
+     · 화면에는 항상 textContent 로만 넣습니다 (XSS 방지). */
+  function normalizeSiteSettings(raw) {
+    const out = Object.assign({}, DEFAULT_SITE_SETTINGS);
+    if (raw && typeof raw === 'object') {
+      Object.keys(DEFAULT_SITE_SETTINGS).forEach((k) => {
+        if (typeof raw[k] === 'string') out[k] = raw[k];
+      });
+    }
+    return out;
+  }
+  function applySiteSettings() {
+    const st = normalizeSiteSettings(state.siteSettings);
+    const eyebrow = $('heroEyebrowText');
+    if (eyebrow) eyebrow.textContent = st.hero_eyebrow || DEFAULT_SITE_SETTINGS.hero_eyebrow;
+    const pcEyebrow = $('pageHeadEyebrow');
+    if (pcEyebrow) {
+      const e = (st.hero_eyebrow || DEFAULT_SITE_SETTINGS.hero_eyebrow).trim();
+      const a = (st.hero_subtitle_accent || DEFAULT_SITE_SETTINGS.hero_subtitle_accent).trim();
+      pcEyebrow.textContent = a ? `${e} · ${a}` : e;
+    }
+    const title = $('heroHomeTitle');
+    if (title) {
+      title.textContent = st.hero_title || DEFAULT_SITE_SETTINGS.hero_title;
+      title.setAttribute('aria-label', `${title.textContent} — 메인 화면으로`);
+    }
+    const accent = $('heroSubtitleAccent');
+    if (accent) accent.textContent = st.hero_subtitle_accent || DEFAULT_SITE_SETTINGS.hero_subtitle_accent;
+    const rest = $('heroSubtitleRest');
+    if (rest) rest.textContent = st.hero_subtitle_rest ? ` · ${st.hero_subtitle_rest}` : '';
+    const desc = $('heroDesc');
+    if (desc) desc.textContent = st.hero_desc || DEFAULT_SITE_SETTINGS.hero_desc;
+  }
+  async function loadSiteSettings() {
+    try {
+      state.siteSettings = normalizeSiteSettings(await api.getSiteSettings());
+    } catch (e) {
+      state.siteSettings = Object.assign({}, DEFAULT_SITE_SETTINGS);
+    }
+    applySiteSettings();
+  }
+  function updateHeroEditButton() {
+    const hide = !isAdminUser();
+    const btn = $('heroEditBtn');
+    if (btn) btn.hidden = hide;
+    const pcBtn = $('heroEditBtnPc');
+    if (pcBtn) pcBtn.hidden = hide;
+  }
+  function openSiteSettings() {
+    if (!ensureActiveSession()) return;
+    if (!isAdminUser()) {
+      toast('관리자 권한이 있는 계정만 문구를 바꿀 수 있어요.', 'error');
+      return;
+    }
+    const st = normalizeSiteSettings(state.siteSettings);
+    const set = (id, v) => { const el = $(id); if (el) el.value = v || ''; };
+    set('ssEyebrow', st.hero_eyebrow);
+    set('ssTitle', st.hero_title);
+    set('ssAccent', st.hero_subtitle_accent);
+    set('ssRest', st.hero_subtitle_rest);
+    set('ssDesc', st.hero_desc);
+    const err = $('ssError');
+    if (err) err.textContent = '';
+    const overlay = $('siteSettingsOverlay');
+    if (overlay) openOverlay(overlay);
+    setTimeout(() => { const t = $('ssTitle'); if (t && overlay && !overlay.hidden) t.focus({ preventScroll: true }); }, 60);
+  }
+  async function saveSiteSettingsFromModal() {
+    if (!ensureActiveSession()) return;
+    const err = $('ssError');
+    if (err) err.textContent = '';
+    const data = {
+      hero_eyebrow: String(($('ssEyebrow') || {}).value || '').trim().slice(0, 60),
+      hero_title: String(($('ssTitle') || {}).value || '').trim(),
+      hero_subtitle_accent: String(($('ssAccent') || {}).value || '').trim().slice(0, 20),
+      hero_subtitle_rest: String(($('ssRest') || {}).value || '').trim().slice(0, 50),
+      hero_desc: String(($('ssDesc') || {}).value || '').trim().slice(0, 200)
+    };
+    if (charLength(data.hero_title) < 1) { if (err) err.textContent = '제목(가게 이름)은 비울 수 없어요.'; return; }
+    if (charLength(data.hero_title) > 40) { if (err) err.textContent = '제목은 40자까지 입력할 수 있어요.'; return; }
+    const btn = $('ssSave');
+    if (btn) { btn.disabled = true; btn.textContent = '저장 중…'; }
+    try {
+      const res = await api.saveSiteSettingsAsAdmin(state.session, data);
+      if (!res || !res.ok) {
+        if (err) err.textContent = (res && res.reason === 'forbidden')
+          ? '관리자 권한이 있는 계정만 바꿀 수 있어요.'
+          : '문구를 저장하지 못했어요. 잠시 후 다시 시도해 주세요.';
+        return;
+      }
+      state.siteSettings = normalizeSiteSettings(res.settings || data);
+      applySiteSettings();
+      closeOverlay($('siteSettingsOverlay'));
+      toast('메인 문구를 저장했어요');
+    } catch (ex) {
+      console.warn('[사장님 톡] 메인 문구를 저장하지 못했어요', ex);
+      if (err) err.textContent = '문구를 저장하지 못했어요. 잠시 후 다시 시도해 주세요.';
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '저장'; }
+    }
+  }
+  function fillSiteSettingsDefaults() {
+    const set = (id, v) => { const el = $(id); if (el) el.value = v || ''; };
+    set('ssEyebrow', DEFAULT_SITE_SETTINGS.hero_eyebrow);
+    set('ssTitle', DEFAULT_SITE_SETTINGS.hero_title);
+    set('ssAccent', DEFAULT_SITE_SETTINGS.hero_subtitle_accent);
+    set('ssRest', DEFAULT_SITE_SETTINGS.hero_subtitle_rest);
+    set('ssDesc', DEFAULT_SITE_SETTINGS.hero_desc);
+    const err = $('ssError');
+    if (err) err.textContent = '';
+  }
+
   function maxFileMB() {
     return PREVIEW_MODE ? (Number(UPLOAD_CFG.previewMaxMB) || 2) : (Number(UPLOAD_CFG.supabaseMaxMB) || 10);
   }
@@ -605,6 +851,143 @@
   function isImageFile(file) {
     if (!file) return false;
     return String(file.mime_type || '').toLowerCase().startsWith('image/') || IMAGE_EXTS.has(fileExt(file.file_name));
+  }
+
+  /* ===================== v2.15.0 링크 · 이미지 도우미 ===================== */
+  function apiError(reason, extra) {
+    const err = new Error(String(reason || 'unknown'));
+    err.reason = String(reason || 'unknown');
+    if (extra && typeof extra === 'object') Object.assign(err, extra);
+    return err;
+  }
+  // http:// · https:// 만 허용 (javascript: 등 다른 스킴·공백·따옴표·제어문자 차단)
+  function sanitizeLinkUrl(raw) {
+    const s = String(raw == null ? '' : raw).trim();
+    if (!s || s.length > 500) return '';
+    if (!/^https?:\/\//i.test(s)) return '';
+    if (/[\s"'<>\\\u0000-\u001f\u007f]/.test(s)) return '';
+    try {
+      const u = new URL(s);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+      if (!u.hostname) return '';
+      return s;
+    } catch (e) { return ''; }
+  }
+  function linkHostOf(url) {
+    try { return new URL(String(url)).hostname.replace(/^www\./i, ''); } catch (e) { return ''; }
+  }
+  function linkDisplayLabel(post) {
+    const url = sanitizeLinkUrl(post && post.link_url);
+    if (!url) return '';
+    const label = String((post && post.link_label) || '').trim();
+    return label || linkHostOf(url) || url;
+  }
+  function postImagesOf(post) {
+    const raw = post && post.images;
+    if (!Array.isArray(raw)) return [];
+    return raw.filter((im) => im && typeof im.dataUrl === 'string' && /^data:image\/[a-z0-9.+-]+;base64,/i.test(im.dataUrl));
+  }
+  function validImageDataUrl(url) {
+    return /^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(String(url || ''));
+  }
+  function cleanImagesInput(rawList, maxImages) {
+    const list = Array.isArray(rawList) ? rawList : [];
+    const cap = Math.max(1, Math.min(MAX_IMAGE_LIMIT, Number(maxImages) || 5));
+    if (list.length > cap) throw apiError('too_many_images');
+    return list.map((im) => {
+      const url = String((im && im.dataUrl) || '');
+      if (!validImageDataUrl(url)) throw apiError('invalid_image');
+      if (url.length > IMAGE_MAX_DATAURL) throw apiError('image_too_large');
+      return {
+        name: String((im && im.name) || '').slice(0, 80),
+        dataUrl: url,
+        width: Number(im && im.width) || 0,
+        height: Number(im && im.height) || 0
+      };
+    });
+  }
+  function postErrorText(reason) {
+    switch (reason) {
+      case 'write_forbidden': return '이 게시판에 글을 쓸 수 있는 등급이 아니에요.';
+      case 'invalid_token': return '로그인이 만료됐어요. 다시 로그인해 주세요.';
+      case 'invalid_category': return '글을 쓸 수 없는 게시판이에요.';
+      case 'invalid_title': return '제목은 1~80자로 입력해 주세요.';
+      case 'invalid_body': return '본문을 입력해 주세요.';
+      case 'too_many_images': return '이미지가 너무 많아요. 게시판 최대 장수를 넘었어요.';
+      case 'image_too_large': return '이미지 한 장의 용량이 너무 커요. 더 작은 사진으로 올려 주세요.';
+      case 'invalid_image': return '이미지 파일만 올릴 수 있어요.';
+      case 'invalid_link_url': return '링크는 http:// 또는 https:// 주소만 넣을 수 있어요.';
+      case 'invalid_link_label': return '링크 이름은 40자까지 입력할 수 있어요.';
+      case 'forbidden_read_role': return '게시판 기본보다 낮거나 내 등급보다 높은 읽기 등급은 고를 수 없어요.';
+      case 'forbidden_comment_role': return '게시판 기본보다 낮거나 내 등급보다 높은 댓글 등급은 고를 수 없어요.';
+      case 'invalid_role': return '등급을 다시 골라 주세요.';
+      case 'comment_forbidden': return '댓글을 쓸 수 있는 등급이 아니에요.';
+      case 'forbidden': return '작성자 본인 또는 관리자만 바꿀 수 있어요.';
+      case 'not_found': return '글을 찾을 수 없어요.';
+      default: return '잠시 후 다시 시도해 주세요.';
+    }
+  }
+  function commentForbiddenText(post) {
+    const need = effectiveCommentRole(post);
+    if (roleRankOf(currentRole()) >= roleRankOf(need)) return '';
+    if (need === 'admin') return '🔒 관리자만 댓글을 작성할 수 있어요';
+    if (need === 'vip') return '🔒 VIP 이상만 댓글을 작성할 수 있어요';
+    return '🔒 일반 회원 이상만 댓글을 작성할 수 있어요';
+  }
+  function postPermBadges(post) {
+    const out = [];
+    const rr = validRole(post && post.read_role, true);
+    if (rr) out.push({ icon: '🔒', text: `${BT_ROLE_SHORT[rr]} 이상`, cls: 'read' });
+    const cr = validRole(post && post.comment_role, false);
+    if (cr) out.push({ icon: '💬', text: `${BT_ROLE_SHORT[cr]} 댓글`, cls: 'comment' });
+    return out;
+  }
+  // 업로드한 사진을 최대 1280px · JPEG 로 줄여 dataUrl 로 만듭니다 (용량 절감)
+  function compressImageFile(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const nw = img.naturalWidth || img.width || 1;
+          const nh = img.naturalHeight || img.height || 1;
+          const attempts = [
+            { max: IMAGE_MAX_DIM, q: IMAGE_QUALITY },
+            { max: 1024, q: 0.64 },
+            { max: 800, q: 0.56 }
+          ];
+          let last = '';
+          let dims = { w: nw, h: nh };
+          for (const a of attempts) {
+            const scale = Math.min(1, a.max / Math.max(nw, nh));
+            const w = Math.max(1, Math.round(nw * scale));
+            const h = Math.max(1, Math.round(nh * scale));
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+            last = canvas.toDataURL('image/jpeg', a.q);
+            dims = { w, h };
+            if (last.length <= IMAGE_MAX_DATAURL) break;
+          }
+          URL.revokeObjectURL(url);
+          if (!validImageDataUrl(last)) { reject(apiError('invalid_image')); return; }
+          if (last.length > IMAGE_MAX_DATAURL) { reject(apiError('image_too_large')); return; }
+          resolve({ name: String(file.name || 'image.jpg').slice(0, 80), dataUrl: last, width: dims.w, height: dims.h });
+        } catch (e) {
+          URL.revokeObjectURL(url);
+          reject(apiError('invalid_image'));
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(apiError('invalid_image'));
+      };
+      img.src = url;
+    });
   }
 
   function guessMime(name) {
@@ -1155,6 +1538,7 @@
   const previewApi = {
     async listPosts(clientId) {
       const db = previewDb.read();
+      const role = currentRole();
       const liked = new Set(db.likes.filter((l) => l.client_id === clientId).map((l) => l.post_id));
       const likeCounts = new Map();
       db.likes.forEach((l) => likeCounts.set(l.post_id, (likeCounts.get(l.post_id) || 0) + 1));
@@ -1172,18 +1556,47 @@
           nickname: p.nickname,
           author_id: p.author_id || '',
           created_at: p.created_at,
+          images: Array.isArray(p.images) ? p.images : [],
+          read_role: validRole(p.read_role, true),
+          comment_role: validRole(p.comment_role, false),
+          link_url: sanitizeLinkUrl(p.link_url) || null,
+          link_label: sanitizeLinkUrl(p.link_url) ? (String(p.link_label || '').trim() || null) : null,
           likeCount: likeCounts.get(p.id) || 0,
           commentCount: commentCounts.get(p.id) || 0,
           liked: liked.has(p.id),
           file: previewFileToClient(filesByPost.get(p.id))
         }))
+        .filter((p) => canViewPost(p, role))
         .sort((a, b) => (new Date(b.created_at) - new Date(a.created_at)) || (b.id - a.id));
     },
 
     async getPost(id, clientId) {
       const db = previewDb.read();
+      const role = currentRole();
       const p = db.posts.find((x) => x.id === id);
       if (!p || p.deleted_at) return null;
+      const mapped = {
+        id: p.id,
+        category: normalizeCategory(p.category),
+        title: p.title,
+        body: p.body,
+        nickname: p.nickname,
+        author_id: p.author_id || '',
+        created_at: p.created_at,
+        images: Array.isArray(p.images) ? p.images : [],
+        read_role: validRole(p.read_role, true),
+        comment_role: validRole(p.comment_role, false),
+        link_url: sanitizeLinkUrl(p.link_url) || null,
+        link_label: sanitizeLinkUrl(p.link_url) ? (String(p.link_label || '').trim() || null) : null,
+        file: previewFileToClient(db.files.find((f) => f.post_id === id))
+      };
+      const likes = db.likes.filter((l) => l.post_id === id);
+      mapped.likeCount = likes.length;
+      mapped.liked = likes.some((l) => l.client_id === clientId);
+      if (!canViewPost(mapped, role)) {
+        mapped.commentCount = 0;
+        return { post: mapped, comments: [] };
+      }
       const comments = db.comments
         .filter((c) => c.post_id === id)
         .sort((a, b) => (new Date(a.created_at) - new Date(b.created_at)) || (a.id - b.id))
@@ -1195,38 +1608,69 @@
           author_id: c.author_id || '',
           created_at: c.created_at
         }));
-      const likes = db.likes.filter((l) => l.post_id === id);
-      const file = db.files.find((f) => f.post_id === id);
-      return {
-        post: {
-          id: p.id,
-          category: normalizeCategory(p.category),
-          title: p.title,
-          body: p.body,
-          nickname: p.nickname,
-          author_id: p.author_id || '',
-          created_at: p.created_at,
-          likeCount: likes.length,
-          commentCount: comments.length,
-          liked: likes.some((l) => l.client_id === clientId),
-          file: previewFileToClient(file)
-        },
-        comments
-      };
+      mapped.commentCount = comments.length;
+      return { post: mapped, comments };
     },
 
     async createPost(input) {
+      const session = state.session;
+      if (!session || !session.userId) throw apiError('invalid_token');
+      const role = currentRole();
+      const category = normalizeCategory(input.category);
+      if (!canWriteBoard(category, role)) throw apiError('write_forbidden');
+      const vTitle = String(input.title == null ? '' : input.title).trim();
+      const vBody = String(input.body == null ? '' : input.body);
+      if (!vBody.trim() || vBody.length > 5000) throw apiError('invalid_body');
+      const finalTitle = vTitle || vBody.replace(/\s+/g, ' ').trim().slice(0, 60);
+      if (finalTitle.length < 1 || finalTitle.length > 80) throw apiError('invalid_title');
+      const images = cleanImagesInput(input.images, boardMaxImages(category));
+
+      const readIn = String(input.read_role == null ? '' : input.read_role).trim().toLowerCase();
+      let readRole = null;
+      if (readIn && readIn !== 'board') {
+        if (!validRole(readIn, true)) throw apiError('invalid_role');
+        if (role !== 'admin' && (roleRankOf(readIn) < roleRankOf(boardReadRole(category)) || roleRankOf(readIn) > roleRankOf(role))) {
+          throw apiError('forbidden_read_role');
+        }
+        readRole = readIn;
+      }
+      const commentIn = String(input.comment_role == null ? '' : input.comment_role).trim().toLowerCase();
+      let commentRole = null;
+      if (commentIn && commentIn !== 'board') {
+        if (!validRole(commentIn, false)) throw apiError('invalid_role');
+        if (role !== 'admin' && (roleRankOf(commentIn) < roleRankOf(boardCommentRole(category)) || roleRankOf(commentIn) > roleRankOf(role))) {
+          throw apiError('forbidden_comment_role');
+        }
+        commentRole = commentIn;
+      }
+
+      const linkRaw = String(input.link_url == null ? '' : input.link_url).trim();
+      let linkUrl = null;
+      let linkLabel = null;
+      if (linkRaw) {
+        linkUrl = sanitizeLinkUrl(linkRaw);
+        if (!linkUrl) throw apiError('invalid_link_url');
+        const lb = String(input.link_label == null ? '' : input.link_label).trim();
+        if (lb.length > LINK_LABEL_MAX) throw apiError('invalid_link_label');
+        linkLabel = lb || null;
+      }
+
       const db = previewDb.read();
       const postId = db.nextPostId++;
       const createdAt = new Date().toISOString();
       const post = {
         id: postId,
-        category: input.category,
-        title: input.title,
-        body: input.body,
-        nickname: input.nickname,
-        author_id: input.author_id,
-        created_at: createdAt
+        category,
+        title: finalTitle,
+        body: vBody,
+        nickname: session.nickname || session.userId,
+        author_id: session.userId,
+        created_at: createdAt,
+        images,
+        read_role: readRole,
+        comment_role: commentRole,
+        link_url: linkUrl,
+        link_label: linkLabel
       };
       db.posts.push(post);
       let fileRecord = null;
@@ -1251,6 +1695,11 @@
         nickname: post.nickname,
         author_id: post.author_id,
         created_at: post.created_at,
+        images: post.images,
+        read_role: post.read_role,
+        comment_role: post.comment_role,
+        link_url: post.link_url,
+        link_label: post.link_label,
         likeCount: 0,
         commentCount: 0,
         liked: false,
@@ -1263,10 +1712,72 @@
       const db = previewDb.read();
       const post = db.posts.find((p) => p.id === id);
       if (!post || post.deleted_at) return { ok: false, reason: 'not_found' };
-      const allowed = session.role === 'admin' || session.userId === post.author_id;
+      const allowed = isAdminUser(session) || session.userId === post.author_id;
       if (!allowed) return { ok: false, reason: 'forbidden' };
-      post.title = input.title;
-      post.body = input.body;
+      const role = currentRole();
+      const category = normalizeCategory(post.category);
+      const vTitle = String(input.title == null ? '' : input.title).trim();
+      const vBody = String(input.body == null ? '' : input.body);
+      if (!vBody.trim() || vBody.length > 5000) return { ok: false, reason: 'invalid_body' };
+      const finalTitle = vTitle || vBody.replace(/\s+/g, ' ').trim().slice(0, 60);
+      if (finalTitle.length < 1 || finalTitle.length > 80) return { ok: false, reason: 'invalid_title' };
+
+      let images = Array.isArray(post.images) ? post.images : [];
+      if (input.images !== undefined && input.images !== null) {
+        try { images = cleanImagesInput(input.images, boardMaxImages(category)); }
+        catch (e) { return { ok: false, reason: e.reason || 'invalid_image' }; }
+      }
+
+      let readRole = validRole(post.read_role, true);
+      if (input.read_role !== undefined) {
+        if (input.read_role === null || input.read_role === '' || input.read_role === 'board') readRole = null;
+        else {
+          const r = String(input.read_role).toLowerCase();
+          if (!validRole(r, true)) return { ok: false, reason: 'invalid_role' };
+          if (role !== 'admin' && (roleRankOf(r) < roleRankOf(boardReadRole(category)) || roleRankOf(r) > roleRankOf(role))) {
+            return { ok: false, reason: 'forbidden_read_role' };
+          }
+          readRole = r;
+        }
+      }
+      let commentRole = validRole(post.comment_role, false);
+      if (input.comment_role !== undefined) {
+        if (input.comment_role === null || input.comment_role === '' || input.comment_role === 'board') commentRole = null;
+        else {
+          const r = String(input.comment_role).toLowerCase();
+          if (!validRole(r, false)) return { ok: false, reason: 'invalid_role' };
+          if (role !== 'admin' && (roleRankOf(r) < roleRankOf(boardCommentRole(category)) || roleRankOf(r) > roleRankOf(role))) {
+            return { ok: false, reason: 'forbidden_comment_role' };
+          }
+          commentRole = r;
+        }
+      }
+
+      let linkUrl = sanitizeLinkUrl(post.link_url) || null;
+      let linkLabel = linkUrl ? (String(post.link_label || '').trim() || null) : null;
+      if (input.link_url !== undefined) {
+        const raw = String(input.link_url == null ? '' : input.link_url).trim();
+        if (!raw) { linkUrl = null; linkLabel = null; }
+        else {
+          linkUrl = sanitizeLinkUrl(raw);
+          if (!linkUrl) return { ok: false, reason: 'invalid_link_url' };
+          const lb = String(input.link_label == null ? '' : input.link_label).trim();
+          if (lb.length > LINK_LABEL_MAX) return { ok: false, reason: 'invalid_link_label' };
+          linkLabel = lb || null;
+        }
+      } else if (input.link_label !== undefined) {
+        const lb = String(input.link_label == null ? '' : input.link_label).trim();
+        if (lb.length > LINK_LABEL_MAX) return { ok: false, reason: 'invalid_link_label' };
+        linkLabel = lb || null;
+      }
+
+      post.title = finalTitle;
+      post.body = vBody;
+      post.images = images;
+      post.read_role = readRole;
+      post.comment_role = commentRole;
+      post.link_url = linkUrl;
+      post.link_label = linkLabel;
       previewDb.write(db);
       return {
         ok: true,
@@ -1274,7 +1785,12 @@
         category: post.category,
         title: post.title,
         body: post.body,
-        created_at: post.created_at
+        created_at: post.created_at,
+        images: post.images,
+        read_role: post.read_role || null,
+        comment_role: post.comment_role || null,
+        link_url: post.link_url || null,
+        link_label: post.link_label || null
       };
     },
 
@@ -1373,13 +1889,24 @@
     },
 
     async createComment(input) {
+      const session = state.session;
+      if (!session || !session.userId) throw apiError('invalid_token');
       const db = previewDb.read();
+      const post = db.posts.find((p) => p.id === input.post_id && !p.deleted_at);
+      if (!post) throw apiError('not_found');
+      const role = currentRole();
+      const mapped = { category: normalizeCategory(post.category), read_role: validRole(post.read_role, true) };
+      if (!canViewPost(mapped, role)) throw apiError('not_found');
+      const need = validRole(post.comment_role, false) || boardCommentRole(normalizeCategory(post.category));
+      if (roleRankOf(role) < roleRankOf(need)) throw apiError('comment_forbidden', { requiredRole: need });
+      const body = String(input.body || '').trim();
+      if (!body || body.length > 500) throw apiError('invalid_body');
       const comment = {
         id: db.nextCommentId++,
         post_id: input.post_id,
-        body: input.body,
-        nickname: input.nickname,
-        author_id: input.author_id,
+        body,
+        nickname: session.nickname || session.userId,
+        author_id: session.userId,
         created_at: new Date().toISOString()
       };
       db.comments.push(comment);
@@ -1421,20 +1948,19 @@
       return sortBoards(Array.isArray(db.boards) ? db.boards : cloneDefaultBoards());
     },
 
-    async addBoardAsAdmin(session, name, description, writable, parentName) {
-      if (!session || session.role !== 'admin') return { ok: false, reason: 'forbidden' };
+    async addBoardAsAdmin(session, name, description, writable, parentName, settings) {
+      if (!session || !isAdminUser(session)) return { ok: false, reason: 'forbidden' };
       const vName = String(name || '').trim();
       if (charLength(vName) < 1 || charLength(vName) > 12) return { ok: false, reason: 'invalid_name' };
       if (LOCKED_BOARD_NAMES.includes(vName)) return { ok: false, reason: 'locked' };
       const db = previewDb.read();
-      const boards = Array.isArray(db.boards) ? db.boards : cloneDefaultBoards();
+      const boards = Array.isArray(db.boards) ? db.boards.map((b) => normalizeBoardRow(b)) : cloneDefaultBoards();
       if (boards.some((b) => b.name === vName)) return { ok: false, reason: 'duplicate' };
       const parent = String(parentName || '').trim() || null;
       if (parent) {
         if (parent === vName) return { ok: false, reason: 'invalid_parent' };
         const p = boards.find((b) => b.name === parent);
         if (!p) return { ok: false, reason: 'parent_not_found' };
-        // 부모의 레벨(최상위 = 0) 계산 — 레벨 3 아래로는 새 메뉴를 만들 수 없음
         let pLevel = 0;
         let cur = p;
         const seen = new Set([p.name]);
@@ -1446,6 +1972,15 @@
         }
         if (pLevel >= MAX_BOARD_DEPTH) return { ok: false, reason: 'max_depth_exceeded' };
       }
+      const st = settings && typeof settings === 'object' ? settings : {};
+      const typeRaw = st.board_type === undefined || st.board_type === null || st.board_type === '' ? 'general' : String(st.board_type).toLowerCase();
+      if (!BOARD_TYPE_VALUES.includes(typeRaw)) return { ok: false, reason: 'invalid_board_type' };
+      const maxRaw = st.max_images === undefined || st.max_images === null || st.max_images === '' ? 5 : Number(st.max_images);
+      if (!Number.isFinite(maxRaw) || maxRaw < 1 || maxRaw > MAX_IMAGE_LIMIT) return { ok: false, reason: 'invalid_max_images' };
+      const readRole = validRole(st.read_role === undefined ? 'member' : st.read_role, true);
+      const writeRole = validRole(st.write_role === undefined ? 'member' : st.write_role, false);
+      const commentRole = validRole(st.comment_role === undefined ? 'member' : st.comment_role, false);
+      if (!readRole || !writeRole || !commentRole) return { ok: false, reason: 'invalid_role' };
       const maxSort = boards.reduce((m, b) => Math.max(m, Number(b.sort_order) || 0), 0);
       const board = {
         name: vName,
@@ -1453,9 +1988,63 @@
         sort_order: maxSort + 10,
         writable: writable !== false,
         parent_name: parent,
-        created_at: new Date().toISOString()
+        created_at: new Date().toISOString(),
+        board_type: typeRaw,
+        max_images: Math.round(maxRaw),
+        allow_files: typeRaw === 'files' ? true : Boolean(st.allow_files),
+        read_role: readRole,
+        write_role: writeRole,
+        comment_role: commentRole
       };
       db.boards = sortBoards(boards.concat(board));
+      previewDb.write(db);
+      return { ok: true, board };
+    },
+
+    async updateBoardAsAdmin(session, name, settings) {
+      if (!session || !isAdminUser(session)) return { ok: false, reason: 'forbidden' };
+      const vName = String(name || '').trim();
+      if (FIXED_TABS.includes(vName)) return { ok: false, reason: 'locked' };
+      const db = previewDb.read();
+      const boards = Array.isArray(db.boards) ? db.boards.map((b) => normalizeBoardRow(b)) : cloneDefaultBoards();
+      const board = boards.find((b) => b.name === vName);
+      if (!board) return { ok: false, reason: 'not_found' };
+      const st = settings && typeof settings === 'object' ? settings : {};
+      let type = board.board_type;
+      if (st.board_type !== undefined && st.board_type !== null && st.board_type !== '') {
+        type = String(st.board_type).toLowerCase();
+        if (!BOARD_TYPE_VALUES.includes(type)) return { ok: false, reason: 'invalid_board_type' };
+      }
+      let maxImages = board.max_images;
+      if (st.max_images !== undefined && st.max_images !== null && st.max_images !== '') {
+        const m = Number(st.max_images);
+        if (!Number.isFinite(m) || m < 1 || m > MAX_IMAGE_LIMIT) return { ok: false, reason: 'invalid_max_images' };
+        maxImages = Math.round(m);
+      }
+      let readRole = board.read_role;
+      if (st.read_role !== undefined && st.read_role !== null && st.read_role !== '') {
+        readRole = validRole(st.read_role, true);
+        if (!readRole) return { ok: false, reason: 'invalid_role' };
+      }
+      let writeRole = board.write_role;
+      if (st.write_role !== undefined && st.write_role !== null && st.write_role !== '') {
+        writeRole = validRole(st.write_role, false);
+        if (!writeRole) return { ok: false, reason: 'invalid_role' };
+      }
+      let commentRole = board.comment_role;
+      if (st.comment_role !== undefined && st.comment_role !== null && st.comment_role !== '') {
+        commentRole = validRole(st.comment_role, false);
+        if (!commentRole) return { ok: false, reason: 'invalid_role' };
+      }
+      board.board_type = type;
+      board.max_images = maxImages;
+      board.allow_files = type === 'files' ? true : (st.allow_files === undefined || st.allow_files === null ? board.allow_files : Boolean(st.allow_files));
+      board.read_role = readRole;
+      board.write_role = writeRole;
+      board.comment_role = commentRole;
+      if (st.description !== undefined && st.description !== null) board.description = Array.from(String(st.description).trim()).slice(0, 80).join('');
+      if (st.writable !== undefined && st.writable !== null) board.writable = Boolean(st.writable);
+      db.boards = sortBoards(boards);
       previewDb.write(db);
       return { ok: true, board };
     },
@@ -1966,6 +2555,38 @@
       return { ok: true, user_id: id, active: true, expires_date: info.expires_date, days_left: info.days_left, settings };
     },
 
+    /* ----- v2.15.0 사이트 문구(히어로 배너) — 미리보기: localStorage ----- */
+    async getSiteSettings() {
+      let saved = {};
+      try {
+        const raw = localStorage.getItem(SITE_SETTINGS_LABEL);
+        const parsed = raw ? JSON.parse(raw) : {};
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) saved = parsed;
+      } catch (e) { saved = {}; }
+      const out = Object.assign({}, DEFAULT_SITE_SETTINGS);
+      Object.keys(DEFAULT_SITE_SETTINGS).forEach((k) => {
+        if (typeof saved[k] === 'string' && saved[k].trim() !== '') out[k] = saved[k];
+      });
+      return out;
+    },
+
+    async saveSiteSettingsAsAdmin(session, data) {
+      if (!isAdminUser(session)) return { ok: false, reason: 'forbidden' };
+      const d = data || {};
+      const title = String(d.hero_title == null ? '' : d.hero_title).trim();
+      if (charLength(title) < 1 || charLength(title) > 40) return { ok: false, reason: 'invalid_title' };
+      const settings = {
+        hero_eyebrow: String(d.hero_eyebrow == null ? '' : d.hero_eyebrow).trim().slice(0, 60),
+        hero_title: title,
+        hero_subtitle_accent: String(d.hero_subtitle_accent == null ? '' : d.hero_subtitle_accent).trim().slice(0, 20),
+        hero_subtitle_rest: String(d.hero_subtitle_rest == null ? '' : d.hero_subtitle_rest).trim().slice(0, 50),
+        hero_desc: String(d.hero_desc == null ? '' : d.hero_desc).trim().slice(0, 200)
+      };
+      try { localStorage.setItem(SITE_SETTINGS_LABEL, JSON.stringify(settings)); }
+      catch (e) { return { ok: false, reason: 'storage' }; }
+      return { ok: true, settings };
+    },
+
     /* ----- 관리자 대시보드(미리보기 모드에서는 서버 DB 없음) ----- */
     async getDashboardSnapshot() {
       return null;
@@ -1987,6 +2608,10 @@
     }, opts.headers || {});
     if (opts.body) headers['Content-Type'] = 'application/json';
     if (opts.prefer) headers.Prefer = opts.prefer;
+    // v2.15.0: 로그인 세션 토큰을 x-bt-token 헤더로 보내 서버 RLS 가 읽기 등급을 판별합니다.
+    if (state && state.session && state.session.token && !opts.noAuth) {
+      headers['x-bt-token'] = String(state.session.token);
+    }
 
     const res = await fetch(`${SUPABASE_URL}${path}`, {
       method: opts.method || 'GET',
@@ -2094,7 +2719,7 @@
   const supabaseApi = {
     async listPosts(clientId) {
       const posts = await sbRequest(
-        '/rest/v1/posts?select=id,category,title,body,nickname,author_id,created_at,comments(count),post_likes(count),files(id,file_name,mime_type,size_bytes,storage_path,created_at)&order=created_at.desc&limit=200'
+        '/rest/v1/posts?select=id,category,title,body,nickname,author_id,created_at,images,read_role,comment_role,link_url,link_label,comments(count),post_likes(count),files(id,file_name,mime_type,size_bytes,storage_path,created_at)&order=created_at.desc&limit=200'
       );
       const mine = await sbRequest(
         `/rest/v1/post_likes?select=post_id&client_id=eq.${encodeURIComponent(clientId)}&limit=1000`
@@ -2108,6 +2733,11 @@
         nickname: p.nickname,
         author_id: p.author_id || '',
         created_at: p.created_at,
+        images: Array.isArray(p.images) ? p.images : [],
+        read_role: validRole(p.read_role, true),
+        comment_role: validRole(p.comment_role, false),
+        link_url: sanitizeLinkUrl(p.link_url) || null,
+        link_label: sanitizeLinkUrl(p.link_url) ? (String(p.link_label || '').trim() || null) : null,
         likeCount: embeddedCount(p.post_likes),
         commentCount: embeddedCount(p.comments),
         liked: likedSet.has(p.id),
@@ -2117,7 +2747,7 @@
 
     async getPost(id, clientId) {
       const rows = await sbRequest(
-        `/rest/v1/posts?id=eq.${id}&select=id,category,title,body,nickname,author_id,created_at,post_likes(count),files(id,file_name,mime_type,size_bytes,storage_path,created_at)&limit=1`
+        `/rest/v1/posts?id=eq.${id}&select=id,category,title,body,nickname,author_id,created_at,images,read_role,comment_role,link_url,link_label,post_likes(count),files(id,file_name,mime_type,size_bytes,storage_path,created_at)&limit=1`
       );
       if (!rows || !rows.length) return null;
       const p = rows[0];
@@ -2137,6 +2767,11 @@
           nickname: p.nickname,
           author_id: p.author_id || '',
           created_at: p.created_at,
+          images: Array.isArray(p.images) ? p.images : [],
+          read_role: validRole(p.read_role, true),
+          comment_role: validRole(p.comment_role, false),
+          link_url: sanitizeLinkUrl(p.link_url) || null,
+          link_label: sanitizeLinkUrl(p.link_url) ? (String(p.link_label || '').trim() || null) : null,
           likeCount: embeddedCount(p.post_likes),
           commentCount: list.length,
           liked: Array.isArray(likedRows) && likedRows.length > 0,
@@ -2154,27 +2789,39 @@
     },
 
     async createPost(input) {
+      const sess = state.session;
+      if (!sess || !sess.token) throw apiError('invalid_token');
       let uploadedPath = null;
       if (input.file && input.file.blob) {
         uploadedPath = storagePathFor(input.file.name);
         await sbUploadFile(input.file.blob, uploadedPath, input.file.mime);
       }
-      const rows = await sbRequest(
-        '/rest/v1/posts?select=id,category,title,body,nickname,author_id,created_at',
-        {
+      let data;
+      try {
+        data = await sbRequest('/rest/v1/rpc/create_post_as', {
           method: 'POST',
           prefer: 'return=representation',
           body: {
-            category: input.category,
-            title: input.title,
-            body: input.body,
-            nickname: input.nickname,
-            author_id: input.author_id
+            p_token: sess.token,
+            p_category: input.category,
+            p_title: input.title == null ? '' : String(input.title),
+            p_body: input.body == null ? '' : String(input.body),
+            p_images: Array.isArray(input.images)
+              ? input.images.map((im) => ({ name: im.name, dataUrl: im.dataUrl, width: im.width || 0, height: im.height || 0 }))
+              : [],
+            p_read_role: input.read_role ? String(input.read_role) : null,
+            p_comment_role: input.comment_role ? String(input.comment_role) : null,
+            p_link_url: input.link_url ? String(input.link_url) : null,
+            p_link_label: input.link_label ? String(input.link_label) : null
           }
-        }
-      );
-      const row = Array.isArray(rows) ? rows[0] : rows;
-      if (!row) throw new Error('글 등록 응답이 비어 있어요.');
+        });
+      } catch (err) {
+        if (isSchemaMissingError(err)) throw apiError('db_setup');
+        throw err;
+      }
+      const obj = parseRpcObject(data);
+      if (!obj || obj.ok !== true || !obj.post) throw apiError((obj && obj.reason) || 'unknown');
+      const row = obj.post;
 
       let file = null;
       if (input.file && uploadedPath) {
@@ -2197,12 +2844,17 @@
 
       return {
         id: row.id,
-        category: row.category,
+        category: normalizeCategory(row.category),
         title: row.title,
         body: row.body,
         nickname: row.nickname,
-        author_id: row.author_id || input.author_id,
+        author_id: row.author_id || sess.userId,
         created_at: row.created_at,
+        images: Array.isArray(row.images) ? row.images : [],
+        read_role: validRole(row.read_role, true),
+        comment_role: validRole(row.comment_role, false),
+        link_url: sanitizeLinkUrl(row.link_url) || null,
+        link_label: sanitizeLinkUrl(row.link_url) ? (String(row.link_label || '').trim() || null) : null,
         likeCount: 0,
         commentCount: 0,
         liked: false,
@@ -2286,17 +2938,35 @@
 
     async updatePost(id, input, session) {
       if (!session || !session.token) return { ok: false, reason: 'forbidden' };
+      const payload = {
+        p_post_id: id,
+        p_token: session.token,
+        p_title: input.title == null ? '' : String(input.title),
+        p_body: input.body == null ? '' : String(input.body)
+      };
+      if (input.images !== undefined && input.images !== null) {
+        payload.p_images = Array.isArray(input.images)
+          ? input.images.map((im) => ({ name: im.name, dataUrl: im.dataUrl, width: im.width || 0, height: im.height || 0 }))
+          : [];
+      }
+      if (input.read_role !== undefined) {
+        payload.p_read_role = (input.read_role === null || input.read_role === '' || input.read_role === 'board') ? 'board' : String(input.read_role);
+      }
+      if (input.comment_role !== undefined) {
+        payload.p_comment_role = (input.comment_role === null || input.comment_role === '' || input.comment_role === 'board') ? 'board' : String(input.comment_role);
+      }
+      if (input.link_url !== undefined) {
+        payload.p_link_url = input.link_url == null ? '' : String(input.link_url);
+        payload.p_link_label = input.link_label == null ? '' : String(input.link_label);
+      } else if (input.link_label !== undefined) {
+        payload.p_link_label = input.link_label == null ? '' : String(input.link_label);
+      }
       let data;
       try {
         data = await sbRequest('/rest/v1/rpc/update_post_as', {
           method: 'POST',
           prefer: 'return=representation',
-          body: {
-            p_post_id: id,
-            p_token: session.token,
-            p_title: input.title,
-            p_body: input.body
-          }
+          body: payload
         });
       } catch (err) {
         if (isSchemaMissingError(err)) return { ok: false, reason: 'db_setup' };
@@ -2309,29 +2979,24 @@
     },
 
     async createComment(input) {
-      const rows = await sbRequest(
-        '/rest/v1/comments?select=id,post_id,body,nickname,author_id,created_at',
-        {
+      const sess = state.session;
+      if (!sess || !sess.token) throw apiError('invalid_token');
+      let data;
+      try {
+        data = await sbRequest('/rest/v1/rpc/create_comment_as', {
           method: 'POST',
           prefer: 'return=representation',
-          body: {
-            post_id: input.post_id,
-            body: input.body,
-            nickname: input.nickname,
-            author_id: input.author_id
-          }
-        }
-      );
-      const row = Array.isArray(rows) ? rows[0] : rows;
-      if (!row) throw new Error('댓글 등록 응답이 비어 있어요.');
-      return {
-        id: row.id,
-        post_id: row.post_id,
-        body: row.body,
-        nickname: row.nickname,
-        author_id: row.author_id || input.author_id,
-        created_at: row.created_at
-      };
+          body: { p_token: sess.token, p_post_id: input.post_id, p_body: input.body }
+        });
+      } catch (err) {
+        if (isSchemaMissingError(err)) throw apiError('db_setup');
+        throw err;
+      }
+      const obj = parseRpcObject(data);
+      if (!obj || obj.ok !== true || !obj.comment) {
+        throw apiError((obj && obj.reason) || 'unknown', { requiredRole: obj && obj.required_role });
+      }
+      return obj.comment;
     },
 
     async deleteComment(id, session) {
@@ -2590,13 +3255,14 @@
     /* ----- 게시판 (공개 SELECT + 관리자 토큰 RPC) ----- */
     async listBoards() {
       const rows = await sbRequest(
-        '/rest/v1/boards?select=name,description,sort_order,writable,parent_name,created_at&order=sort_order.asc,name.asc&limit=200'
+        '/rest/v1/boards?select=name,description,sort_order,writable,parent_name,created_at,board_type,max_images,allow_files,read_role,write_role,comment_role&order=sort_order.asc,name.asc&limit=200'
       );
       return Array.isArray(rows) ? sortBoards(rows) : [];
     },
 
-    async addBoardAsAdmin(token, name, description, writable, parentName) {
+    async addBoardAsAdmin(token, name, description, writable, parentName, settings) {
       if (!token) return { ok: false, reason: 'forbidden' };
+      const st = settings && typeof settings === 'object' ? settings : {};
       const data = await sbRequest('/rest/v1/rpc/add_board_as_admin', {
         method: 'POST',
         prefer: 'return=representation',
@@ -2605,8 +3271,34 @@
           p_name: name,
           p_description: description || '',
           p_writable: writable !== false,
-          p_parent_name: parentName || null
+          p_parent_name: parentName || null,
+          p_board_type: st.board_type || 'general',
+          p_max_images: st.max_images === undefined || st.max_images === null || st.max_images === '' ? 5 : Number(st.max_images),
+          p_allow_files: Boolean(st.allow_files),
+          p_read_role: st.read_role || 'member',
+          p_write_role: st.write_role || 'member',
+          p_comment_role: st.comment_role || 'member'
         }
+      });
+      return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
+    },
+
+    async updateBoardAsAdmin(token, name, settings) {
+      if (!token) return { ok: false, reason: 'forbidden' };
+      const st = settings && typeof settings === 'object' ? settings : {};
+      const body = { p_token: token, p_board_name: name };
+      if (st.description !== undefined) body.p_description = st.description;
+      if (st.writable !== undefined) body.p_writable = Boolean(st.writable);
+      if (st.board_type !== undefined) body.p_board_type = st.board_type;
+      if (st.max_images !== undefined) body.p_max_images = Number(st.max_images);
+      if (st.allow_files !== undefined) body.p_allow_files = Boolean(st.allow_files);
+      if (st.read_role !== undefined) body.p_read_role = st.read_role;
+      if (st.write_role !== undefined) body.p_write_role = st.write_role;
+      if (st.comment_role !== undefined) body.p_comment_role = st.comment_role;
+      const data = await sbRequest('/rest/v1/rpc/update_board_as_admin', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body
       });
       return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
     },
@@ -2662,6 +3354,46 @@
         body: { p_token: token, p_target_key: targetKey, p_new_label: newLabel }
       });
       return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
+    },
+
+    /* ----- v2.15.0 사이트 문구(히어로 배너) — 공개 읽기 / 관리자 저장 RPC ----- */
+    async getSiteSettings() {
+      try {
+        const data = await sbRequest('/rest/v1/rpc/get_site_settings', { method: 'POST', body: {} });
+        const obj = (data && typeof data === 'object' && !Array.isArray(data)) ? data : {};
+        const out = Object.assign({}, DEFAULT_SITE_SETTINGS);
+        Object.keys(DEFAULT_SITE_SETTINGS).forEach((k) => {
+          if (typeof obj[k] === 'string' && obj[k].trim() !== '') out[k] = obj[k];
+        });
+        return out;
+      } catch (err) {
+        return Object.assign({}, DEFAULT_SITE_SETTINGS);
+      }
+    },
+
+    async saveSiteSettingsAsAdmin(session, data) {
+      const token = session && session.token;
+      if (!token) return { ok: false, reason: 'forbidden' };
+      const d = data || {};
+      try {
+        const res = await sbRequest('/rest/v1/rpc/save_site_settings_as_admin', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: {
+            p_token: token,
+            p_hero_eyebrow: String(d.hero_eyebrow == null ? '' : d.hero_eyebrow),
+            p_hero_title: String(d.hero_title == null ? '' : d.hero_title),
+            p_hero_subtitle_accent: String(d.hero_subtitle_accent == null ? '' : d.hero_subtitle_accent),
+            p_hero_subtitle_rest: String(d.hero_subtitle_rest == null ? '' : d.hero_subtitle_rest),
+            p_hero_desc: String(d.hero_desc == null ? '' : d.hero_desc)
+          }
+        });
+        const obj = parseRpcObject(res);
+        return obj || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        if (isSchemaMissingError(err)) return { ok: false, reason: 'db_setup' };
+        throw err;
+      }
     },
 
     /* ----- 메모장 (SECURITY DEFINER RPC · 서버 토큰 검증) ----- */
@@ -2760,13 +3492,21 @@
     tabLabelsFallback: false,
     renamingKey: null,
     renamingBusy: false,
+    boardSettingsKey: null,
+    boardAddType: 'general',
     sessionRemember: true,
     sessionAutoExpired: false,
     feedScrollY: 0,
     currentPostId: null,
+    lastViewedPostId: null,
+    returnFocusPostId: null,
     detail: null,
     composeCategory: '자유',
     resourceCategory: '자유',
+    composeImages: [],
+    composeReadRole: '',
+    composeCommentRole: '',
+    composeEditing: null,
     composing: false,
     resourcing: false,
     commenting: false,
@@ -2789,6 +3529,9 @@
     compLoading: null,
     compCategory: '김치찜',
     compAutoHandled: false,
+    siteSettings: Object.assign({}, DEFAULT_SITE_SETTINGS),
+    lightbox: null,
+    chatSending: false,
     trash: [],
     trashCount: 0,
     trashLoading: false,
@@ -2934,6 +3677,11 @@
     updateAuthUI();
     scheduleSessionExpiryTimer();
     applyRoleView({ resetCategory: true });
+    // v2.15.0: 서버 RLS 가 요청 토큰의 등급으로 글을 걸러 주므로 로그인/로그아웃 때 목록을 다시 불러옵니다.
+    if (typeof init !== 'function' || state.initDone) {
+      state.detail = null;
+      refreshPosts({ silent: true });
+    }
   }
 
   // 주요 보호 액션 진입 시 24시간 만료를 한 번 더 확인합니다.
@@ -2971,6 +3719,7 @@
     if (adminBarBoardBtn) adminBarBoardBtn.hidden = !admin;
     const adminBarTrashBtn = $('adminBarTrashBtn');
     if (adminBarTrashBtn) adminBarTrashBtn.hidden = !isOwnerUser();
+    updateHeroEditButton();
     const accountRoleBtn = $('accountRoleBtn');
     if (accountRoleBtn) accountRoleBtn.hidden = !admin;
     if (loggedIn) {
@@ -5339,8 +6088,324 @@
     if (reason === 'parent_not_found') return '상위 메뉴를 찾을 수 없어요. 새로고침 후 다시 시도해 주세요.';
     if (reason === 'max_depth_exceeded') return '하위 메뉴는 최대 3단계까지 만들 수 있어요. 하위 메뉴가 있는 메뉴는 더 깊은 곳으로 옮길 수 없어요.';
     if (reason === 'has_children') return '하위 메뉴가 있는 게시판은 삭제할 수 없어요. 하위 메뉴를 먼저 정리해 주세요.';
-    if (reason === 'db_setup') return '서버 DB에 게시판 저장소가 아직 없어요. Supabase SQL Editor에서 boss-talk-boards-migration.sql을 실행해 주세요.';
+    if (reason === 'invalid_board_type') return '게시판 유형을 다시 골라 주세요.';
+    if (reason === 'invalid_max_images') return '최대 이미지 개수는 1~20장 사이로 정해 주세요.';
+    if (reason === 'invalid_role') return '등급을 다시 골라 주세요. (글쓰기·댓글은 일반 회원 이상)';
+    if (reason === 'db_setup') return '서버 DB에 게시판 저장소가 아직 없어요. Supabase SQL Editor에서 boss-talk-board-image-perm-migration.sql을 실행해 주세요.';
     return '게시판을 바꾸지 못했어요. 잠시 후 다시 시도해 주세요.';
+  }
+
+  /* ===================== v2.15.0 게시판 상세 설정 UI ===================== */
+  const MAX_BOARD_IMAGES = 20;
+  function boardTypeBadgeText(board) {
+    const meta = boardTypeMeta(board && board.board_type);
+    if (meta.value === 'image') return `${meta.icon} ${meta.badge} · 최대 ${board.max_images}장`;
+    if (meta.value === 'link') return `${meta.icon} ${meta.badge}`;
+    if (meta.value === 'chat') return `${meta.icon} ${meta.badge}`;
+    if (meta.value === 'files') return `${meta.icon} ${meta.badge}`;
+    if (meta.value === 'recipe') return `${meta.icon} ${meta.badge}`;
+    if (meta.value === 'cost') return `${meta.icon} ${meta.badge}`;
+    if (meta.value === 'ingredient') return `${meta.icon} ${meta.badge}`;
+    return `${meta.icon} ${meta.badge}`;
+  }
+  function boardPermSummary(board) {
+    const r = board.read_role || 'member';
+    const w = board.write_role || 'member';
+    const c = board.comment_role || 'member';
+    const parts = [
+      `읽기 ${BT_ROLE_SHORT[r] || r}`,
+      `쓰기 ${BT_ROLE_SHORT[w] || w}`,
+      `댓글 ${BT_ROLE_SHORT[c] || c}`,
+      `이미지 최대 ${board.max_images || 5}장`,
+      board.allow_files ? '파일 첨부' : '파일 없음'
+    ];
+    return parts.join(' · ');
+  }
+  function buildRoleSelect(id, value, roles, ariaLabel) {
+    const sel = document.createElement('select');
+    sel.id = id;
+    sel.className = 'input board-settings-select';
+    sel.setAttribute('aria-label', ariaLabel);
+    roles.forEach((r) => {
+      const o = document.createElement('option');
+      o.value = r;
+      o.textContent = BT_ROLE_LABEL[r] || r;
+      sel.append(o);
+    });
+    sel.value = roles.includes(value) ? value : roles[0];
+    return sel;
+  }
+  function buildTypeSelect(id, value, ariaLabel) {
+    const sel = document.createElement('select');
+    sel.id = id;
+    sel.className = 'input board-settings-select';
+    sel.setAttribute('aria-label', ariaLabel);
+    BOARD_TYPES.forEach((t) => {
+      const o = document.createElement('option');
+      o.value = t.value;
+      o.textContent = `${t.icon} ${t.label}`;
+      sel.append(o);
+    });
+    sel.value = normalizeBoardType(value);
+    return sel;
+  }
+  function buildMaxImagesField(id, value) {
+    const wrap = div('board-stepper');
+    const minus = document.createElement('button');
+    minus.type = 'button';
+    minus.className = 'board-step-btn';
+    minus.dataset.boardStep = '-';
+    minus.dataset.boardStepTarget = id;
+    minus.textContent = '−';
+    minus.setAttribute('aria-label', '이미지 개수 줄이기');
+    const input = document.createElement('input');
+    input.id = id;
+    input.className = 'input board-step-input';
+    input.type = 'number';
+    input.min = '1';
+    input.max = String(MAX_BOARD_IMAGES);
+    input.inputMode = 'numeric';
+    input.value = String(Math.max(1, Math.min(MAX_BOARD_IMAGES, Number(value) || 5)));
+    input.setAttribute('aria-label', '최대 이미지 개수 (1~20장)');
+    const plus = document.createElement('button');
+    plus.type = 'button';
+    plus.className = 'board-step-btn';
+    plus.dataset.boardStep = '+';
+    plus.dataset.boardStepTarget = id;
+    plus.textContent = '+';
+    plus.setAttribute('aria-label', '이미지 개수 늘리기');
+    wrap.append(minus, input, plus);
+    return wrap;
+  }
+
+  function buildBoardSettingsRow(board) {
+    const li = document.createElement('li');
+    li.className = 'board-row board-row--settings';
+    li.dataset.boardName = board.name;
+    const label = labelOf(board.name);
+    const form = document.createElement('form');
+    form.className = 'board-settings-form';
+    form.dataset.boardSettingsForm = board.name;
+    form.noValidate = true;
+
+    const head = div('board-settings-head');
+    head.append(span('board-row-title', `‘${label}’ 상세 설정`));
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'btn btn-quiet btn-sm board-settings-cancel';
+    cancel.dataset.boardAction = 'settings-cancel';
+    cancel.dataset.boardName = board.name;
+    cancel.textContent = '닫기';
+    head.append(cancel);
+
+    const grid = div('board-settings-grid');
+    const field = (cap, node) => {
+      const lab = document.createElement('label');
+      lab.className = 'board-field board-settings-field';
+      lab.append(span('board-field-cap', cap), node);
+      return lab;
+    };
+    const typeSel = buildTypeSelect('boardSettingsType', board.board_type, `${label} 게시판 유형`);
+    const maxField = buildMaxImagesField('boardSettingsMaxImages', board.max_images);
+    const readSel = buildRoleSelect('boardSettingsReadRole', board.read_role, BT_READ_ROLES, `${label} 읽기 가능 등급`);
+    const writeSel = buildRoleSelect('boardSettingsWriteRole', board.write_role, BT_WRITE_ROLES, `${label} 글쓰기 가능 등급`);
+    const commentSel = buildRoleSelect('boardSettingsCommentRole', board.comment_role, BT_WRITE_ROLES, `${label} 댓글쓰기 가능 등급`);
+    const filesLab = document.createElement('label');
+    filesLab.className = 'board-check board-settings-files';
+    filesLab.htmlFor = 'boardSettingsAllowFiles';
+    const filesBox = document.createElement('input');
+    filesBox.type = 'checkbox';
+    filesBox.id = 'boardSettingsAllowFiles';
+    filesBox.checked = Boolean(board.allow_files) || board.board_type === 'files';
+    const filesText = document.createElement('span');
+    filesText.className = 'board-check-text';
+    filesText.textContent = '파일 첨부 허용';
+    const filesSmall = document.createElement('small');
+    filesSmall.textContent = '자료실 유형이면 항상 켜져요';
+    filesLab.append(filesBox, filesText, filesSmall);
+
+    grid.append(
+      field('게시판 유형', typeSel),
+      field('최대 이미지 개수 (1~20장)', maxField),
+      field('읽기 가능 등급', readSel),
+      field('글쓰기 가능 등급', writeSel),
+      field('댓글쓰기 가능 등급', commentSel),
+      filesLab
+    );
+    typeSel.addEventListener('change', () => {
+      if (typeSel.value === 'files') { filesBox.checked = true; filesBox.disabled = true; }
+      else filesBox.disabled = false;
+    });
+    if (typeSel.value === 'files') filesBox.disabled = true;
+
+    const foot = div('board-settings-foot');
+    const err = document.createElement('p');
+    err.className = 'field-error';
+    err.dataset.boardSettingsError = '1';
+    err.setAttribute('role', 'alert');
+    const save = document.createElement('button');
+    save.type = 'submit';
+    save.className = 'btn btn-primary btn-sm board-settings-save';
+    save.textContent = '저장';
+    foot.append(err, save);
+
+    form.append(head, grid, foot);
+    li.append(form);
+    return li;
+  }
+
+  function startBoardSettings(name) {
+    if (!ensureActiveSession()) return;
+    if (!isAdminUser()) {
+      toast('관리자 권한이 있는 계정만 게시판 설정을 바꿀 수 있어요.', 'error');
+      return;
+    }
+    if (state.boardFallback) {
+      toast(boardFailureMessage('db_setup'), 'error');
+      return;
+    }
+    state.boardSettingsKey = name;
+    state.renamingKey = null;
+    renderBoardList();
+    setTimeout(() => {
+      const form = document.querySelector(`form[data-board-settings-form]`);
+      if (form && !$('boardOverlay').hidden) {
+        const first = form.querySelector('select');
+        if (first) first.focus({ preventScroll: true });
+      }
+    }, 30);
+  }
+
+  function cancelBoardSettings() {
+    const key = state.boardSettingsKey;
+    state.boardSettingsKey = null;
+    renderBoardList();
+    if (!key) return;
+    const btn = Array.from($('boardOverlay').querySelectorAll('button[data-board-action="settings"]'))
+      .find((b) => b.dataset.boardName === key);
+    if (btn && !btn.disabled) btn.focus({ preventScroll: true });
+  }
+
+  async function handleBoardSettingsSubmit(event) {
+    const form = event.target;
+    if (!form || !form.dataset || !form.dataset.boardSettingsForm) return;
+    event.preventDefault();
+    if (!ensureActiveSession()) return;
+    const name = form.dataset.boardSettingsForm;
+    const errEl = form.querySelector('[data-board-settings-error]');
+    const saveBtn = form.querySelector('.board-settings-save');
+    const fail = (msg) => { if (errEl) errEl.textContent = msg; };
+    if (errEl) errEl.textContent = '';
+    if (state.boardUpdating || state.boardLoading || state.boardReordering || state.boardFallback) return;
+    const board = boardByName(name);
+    if (!board) { fail(boardFailureMessage('not_found')); return; }
+    const type = normalizeBoardType(form.querySelector('#boardSettingsType') ? form.querySelector('#boardSettingsType').value : board.board_type);
+    const maxImages = Number(form.querySelector('#boardSettingsMaxImages') ? form.querySelector('#boardSettingsMaxImages').value : board.max_images);
+    if (!Number.isFinite(maxImages) || maxImages < 1 || maxImages > MAX_BOARD_IMAGES) {
+      fail(boardFailureMessage('invalid_max_images'));
+      return;
+    }
+    const readRole = validRole(form.querySelector('#boardSettingsReadRole').value, true);
+    const writeRole = validRole(form.querySelector('#boardSettingsWriteRole').value, false);
+    const commentRole = validRole(form.querySelector('#boardSettingsCommentRole').value, false);
+    if (!readRole || !writeRole || !commentRole) { fail(boardFailureMessage('invalid_role')); return; }
+    const allowBox = form.querySelector('#boardSettingsAllowFiles');
+    const allowFiles = type === 'files' ? true : Boolean(allowBox && allowBox.checked);
+    const settings = {
+      board_type: type,
+      max_images: Math.round(maxImages),
+      allow_files: allowFiles,
+      read_role: readRole,
+      write_role: writeRole,
+      comment_role: commentRole
+    };
+    const previous = state.boards.map((b) => Object.assign({}, b));
+    state.boardUpdating = true;
+    state.boards = state.boards.map((b) => (b.name === name ? normalizeBoardRow(Object.assign({}, b, settings)) : b));
+    if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '저장 중…'; }
+    try {
+      const sess = state.session;
+      const res = PREVIEW_MODE
+        ? await api.updateBoardAsAdmin(sess, name, settings)
+        : await api.updateBoardAsAdmin(sess && sess.token, name, settings);
+      if (!res || !res.ok) {
+        state.boards = previous;
+        fail(boardFailureMessage((res && res.reason) || 'unknown'));
+        return;
+      }
+      const raw = res.board || Object.assign({}, board, settings);
+      state.boards = sortBoards(state.boards.map((b) => (b.name === name ? normalizeBoardRow(Object.assign({}, b, raw)) : b)));
+      state.boardSettingsKey = null;
+      state.boardUpdating = false;
+      refreshBoardViews();
+      renderFeed({ animate: false });
+      toast(`‘${labelOf(name)}’ 게시판 설정을 저장했어요`);
+    } catch (ex) {
+      console.warn('[사장님 톡] 게시판 설정을 저장하지 못했어요', ex);
+      state.boards = previous;
+      fail(boardFailureMessage(isSchemaMissingError(ex) ? 'db_setup' : 'network'));
+    } finally {
+      state.boardUpdating = false;
+      if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = '저장'; }
+    }
+  }
+
+  /* ----- 새 게시판 추가 폼: 유형 카드 · 이미지 개수 · 등급 ----- */
+  function renderBoardAddTypePicker() {
+    const box = $('boardTypePicker');
+    if (!box) return;
+    box.textContent = '';
+    BOARD_TYPES.forEach((t) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'board-type-option' + (state.boardAddType === t.value ? ' active' : '');
+      btn.setAttribute('role', 'radio');
+      btn.setAttribute('aria-checked', String(state.boardAddType === t.value));
+      btn.dataset.boardType = t.value;
+      btn.disabled = Boolean(state.boardFallback);
+      const ic = span('board-type-ic', t.icon);
+      ic.setAttribute('aria-hidden', 'true');
+      const tx = span('board-type-tx');
+      const labelEl = document.createElement('strong');
+      labelEl.textContent = t.label;
+      tx.append(labelEl, span('board-type-desc', t.desc));
+      btn.append(ic, tx);
+      btn.addEventListener('click', () => {
+        state.boardAddType = t.value;
+        renderBoardAddTypePicker();
+        const allow = $('boardAllowFilesInput');
+        if (allow) {
+          if (t.value === 'files') { allow.checked = true; allow.disabled = true; }
+          else allow.disabled = Boolean(state.boardFallback);
+        }
+        $('boardAddError').textContent = '';
+      });
+      box.append(btn);
+    });
+  }
+  function collectBoardAddSettings() {
+    const maxRaw = Number(($('boardMaxImagesInput') || {}).value);
+    const allowEl = $('boardAllowFilesInput');
+    const type = normalizeBoardType(state.boardAddType);
+    return {
+      board_type: type,
+      max_images: maxRaw,
+      allow_files: type === 'files' ? true : Boolean(allowEl && allowEl.checked),
+      read_role: ($('boardReadRoleInput') || {}).value || 'member',
+      write_role: ($('boardWriteRoleInput') || {}).value || 'member',
+      comment_role: ($('boardCommentRoleInput') || {}).value || 'member'
+    };
+  }
+  function resetBoardAddSettings() {
+    state.boardAddType = 'general';
+    renderBoardAddTypePicker();
+    const max = $('boardMaxImagesInput');
+    if (max) max.value = '5';
+    const allow = $('boardAllowFilesInput');
+    if (allow) { allow.checked = false; allow.disabled = false; }
+    const rr = $('boardReadRoleInput'); if (rr) rr.value = 'member';
+    const wr = $('boardWriteRoleInput'); if (wr) wr.value = 'member';
+    const cr = $('boardCommentRoleInput'); if (cr) cr.value = 'member';
   }
 
   async function loadTabLabels() {
@@ -5537,6 +6602,7 @@
 
   function buildBoardRow(board, index, total) {
     if (state.renamingKey === board.name) return buildBoardRenameRow(board.name, labelOf(board.name));
+    if (state.boardSettingsKey === board.name) return buildBoardSettingsRow(board);
     const depth = boardLevel(board.name);
     const parentName = parentNameOf(board);
     const li = document.createElement('li');
@@ -5554,10 +6620,12 @@
     if (depth > 0) nameRow.append(span('board-badge depth', `하위${depth}`));
     if (kids.length) nameRow.append(span('board-badge child', `하위 메뉴 ${kids.length}`));
     nameRow.append(span('board-badge ' + (board.writable ? 'write' : 'locked'), board.writable ? '글쓰기 허용' : '읽기 전용'));
+    nameRow.append(span('board-badge type board-type-' + board.board_type, boardTypeBadgeText(board)));
     info.append(nameRow);
     if (board.description) info.append(span('board-row-desc', board.description));
     const count = state.posts.filter((p) => normalizeCategory(p.category) === board.name).length;
     info.append(span('board-row-meta', count ? `글 ${count}개` : '아직 글이 없어요'));
+    info.append(span('board-row-perms', boardPermSummary(board)));
 
     const busy = Boolean(state.boardFallback) || Boolean(state.boardLoading) || Boolean(state.boardReordering) || Boolean(state.boardUpdating);
     const actions = div('board-row-actions');
@@ -5574,6 +6642,16 @@
       return moveBtn;
     };
     actions.append(makeBoardRenameBtn(board.name, label, busy));
+    const settingsBtn = document.createElement('button');
+    settingsBtn.type = 'button';
+    settingsBtn.className = 'btn-board-settings';
+    settingsBtn.textContent = '⚙ 설정';
+    settingsBtn.dataset.boardAction = 'settings';
+    settingsBtn.dataset.boardName = board.name;
+    settingsBtn.disabled = busy;
+    settingsBtn.setAttribute('aria-label', `${label} 게시판 상세 설정`);
+    settingsBtn.title = `${label} 게시판 유형 · 이미지 개수 · 등급 설정`;
+    actions.append(settingsBtn);
     actions.append(
       makeMoveBtn('up', '↑', `${label} 게시판 위로 이동`, index <= 0),
       makeMoveBtn('down', '↓', `${label} 게시판 아래로 이동`, index >= total - 1)
@@ -5696,6 +6774,13 @@
       parentInput.disabled = disabled;
     }
     if (addBtn) addBtn.disabled = disabled;
+    const maxInput = $('boardMaxImagesInput');
+    if (maxInput) maxInput.disabled = disabled;
+    renderBoardAddTypePicker();
+    ['boardMaxImagesMinus', 'boardMaxImagesPlus'].forEach((id) => { const b = $(id); if (b) b.disabled = disabled; });
+    ['boardReadRoleInput', 'boardWriteRoleInput', 'boardCommentRoleInput'].forEach((id) => { const el = $(id); if (el) el.disabled = disabled; });
+    const allowInput = $('boardAllowFilesInput');
+    if (allowInput) allowInput.disabled = disabled || state.boardAddType === 'files';
   }
 
   function openBoardModal() {
@@ -5709,6 +6794,7 @@
     const nameInput = $('boardNameInput');
     if (nameInput) nameInput.classList.remove('invalid');
     state.renamingKey = null;
+    state.boardSettingsKey = null;
     renderBoardList();
     openOverlay($('boardOverlay'));
     loadBoards({ spinner: true });
@@ -5726,6 +6812,7 @@
     const description = String(descInput.value || '').trim();
     const writable = Boolean(writableInput.checked);
     const parentName = String((parentInput && parentInput.value) || '').trim() || null;
+    const settings = collectBoardAddSettings();
     err.textContent = '';
     nameInput.classList.remove('invalid');
     const invalid = (msg) => {
@@ -5741,6 +6828,13 @@
     if (LOCKED_BOARD_NAMES.includes(name)) return invalid('고정 탭 이름은 게시판으로 쓸 수 없어요.');
     if (state.boards.some((b) => b.name === name)) return invalid('이미 있는 게시판 이름이에요.');
     if (charLength(description) > 80) return invalid('설명은 80자까지 입력할 수 있어요.');
+    if (!Number.isFinite(settings.max_images) || settings.max_images < 1 || settings.max_images > MAX_BOARD_IMAGES) {
+      return invalid(boardFailureMessage('invalid_max_images'));
+    }
+    settings.max_images = Math.round(settings.max_images);
+    if (!validRole(settings.read_role, true) || !validRole(settings.write_role, false) || !validRole(settings.comment_role, false)) {
+      return invalid(boardFailureMessage('invalid_role'));
+    }
     if (parentName) {
       if (parentName === name) return invalid(boardFailureMessage('invalid_parent'));
       const parentBoard = boardByName(parentName);
@@ -5754,28 +6848,35 @@
     try {
       let res;
       if (PREVIEW_MODE) {
-        res = await api.addBoardAsAdmin(state.session, name, description, writable, parentName);
+        res = await api.addBoardAsAdmin(state.session, name, description, writable, parentName, settings);
       } else {
         if (!state.session.token) return invalid(boardFailureMessage('forbidden'));
-        res = await api.addBoardAsAdmin(state.session.token, name, description, writable, parentName);
+        res = await api.addBoardAsAdmin(state.session.token, name, description, writable, parentName, settings);
       }
       if (!res || !res.ok) {
         return invalid(boardFailureMessage((res && res.reason) || 'unknown'));
       }
       const raw = res.board || {};
-      const board = {
+      const board = normalizeBoardRow({
         name: String(raw.name || name),
         description: String(raw.description || ''),
         sort_order: Number(raw.sort_order) || 100,
         writable: raw.writable !== false,
         parent_name: raw.parent_name ? String(raw.parent_name) : parentName,
-        created_at: raw.created_at || new Date().toISOString()
-      };
+        created_at: raw.created_at || new Date().toISOString(),
+        board_type: raw.board_type || settings.board_type,
+        max_images: raw.max_images || settings.max_images,
+        allow_files: raw.allow_files === undefined ? settings.allow_files : raw.allow_files,
+        read_role: raw.read_role || settings.read_role,
+        write_role: raw.write_role || settings.write_role,
+        comment_role: raw.comment_role || settings.comment_role
+      });
       state.boards = sortBoards(state.boards.concat(board));
       nameInput.value = '';
       descInput.value = '';
       writableInput.checked = true;
       if (parentInput) parentInput.value = '';
+      resetBoardAddSettings();
       refreshBoardViews();
       const addedDepth = board.parent_name ? boardLevel(board.name) : 0;
       toast(board.parent_name
@@ -6087,12 +7188,27 @@
       cancelBoardRename();
       return;
     }
+    const stepBtn = event.target.closest('button[data-board-step]');
+    if (stepBtn && !stepBtn.disabled) {
+      const input = $(stepBtn.dataset.boardStepTarget);
+      if (input) {
+        const cur = Number(input.value) || 5;
+        const next = Math.max(1, Math.min(MAX_BOARD_IMAGES, cur + (stepBtn.dataset.boardStep === '+' ? 1 : -1)));
+        input.value = String(next);
+        const form = stepBtn.closest('form');
+        const err = form && form.querySelector('[data-board-settings-error]');
+        if (err) err.textContent = '';
+      }
+      return;
+    }
     const btn = event.target.closest('button[data-board-action]');
     if (!btn || btn.disabled) return;
     const action = btn.dataset.boardAction;
     if (action === 'delete') requestDeleteBoard(btn.dataset.boardName);
     else if (action === 'up' || action === 'down') moveBoard(btn.dataset.boardName, action);
     else if (action === 'rename') startBoardRename(btn.dataset.boardName);
+    else if (action === 'settings') startBoardSettings(btn.dataset.boardName);
+    else if (action === 'settings-cancel') cancelBoardSettings();
   }
 
   function logout() {
@@ -7285,10 +8401,90 @@
     return row;
   }
 
+  /* ===================== v2.15.0 이미지 갤러리 미리보기 · 링크 바로가기 ===================== */
+  function buildLinkShortcut(post, variant) {
+    const url = sanitizeLinkUrl(post && post.link_url);
+    if (!url) return null;
+    const a = document.createElement('a');
+    a.className = `link-shortcut link-shortcut--${variant || 'card'}`;
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    const label = linkDisplayLabel(post);
+    a.setAttribute('aria-label', `${label} 바로가기 (새 탭)`);
+    const ic = span('link-shortcut-ic', '🔗');
+    ic.setAttribute('aria-hidden', 'true');
+    a.append(ic, span('link-shortcut-label', label), span('link-shortcut-go', '바로가기 ↗'));
+    ['click', 'keydown', 'pointerdown'].forEach((ev) => {
+      a.addEventListener(ev, (event) => event.stopPropagation());
+    });
+    return a;
+  }
+
+  function buildImageGallery(post, variant) {
+    const images = postImagesOf(post);
+    if (!images.length) return null;
+    const total = images.length;
+    const title = noticeInfoOf(post).title || '글';
+    const wrap = div(`gallery gallery--${variant || 'card'}` + (total === 1 ? ' gallery--one' : total === 2 ? ' gallery--two' : ' gallery--many'));
+    wrap.setAttribute('role', 'group');
+    wrap.setAttribute('aria-label', `${title} 이미지 ${total}장 미리보기`);
+    const makeImg = (im, idx) => {
+      const img = document.createElement('img');
+      img.className = 'gallery-img';
+      img.src = im.dataUrl;
+      img.alt = `${title} 이미지 ${idx + 1}`;
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.draggable = false;
+      return img;
+    };
+    if (total === 1) {
+      wrap.append(makeImg(images[0], 0));
+    } else if (total === 2) {
+      images.slice(0, 2).forEach((im, idx) => wrap.append(makeImg(im, idx)));
+    } else {
+      const big = makeImg(images[0], 0);
+      big.className = 'gallery-img gallery-big';
+      const cell2 = div('gallery-cell');
+      cell2.append(makeImg(images[1], 1));
+      const cell3 = div('gallery-cell');
+      cell3.append(makeImg(images[2], 2));
+      const rest = total - 3;
+      if (rest > 0) {
+        const more = span('gallery-more', `+${rest}`);
+        more.setAttribute('aria-label', `이미지 ${rest}장 더 있음`);
+        cell3.append(more);
+      }
+      wrap.append(big, cell2, cell3);
+    }
+    return wrap;
+  }
+
+  function buildPermBadges(post, cls) {
+    const badges = postPermBadges(post);
+    if (!badges.length) return null;
+    const wrap = div('perm-badges' + (cls ? ' ' + cls : ''));
+    badges.forEach((b) => {
+      const s = span(`perm-badge perm-badge--${b.cls}`, `${b.icon} ${b.text}`);
+      s.title = b.cls === 'read' ? '이 글에만 정한 읽기 가능 등급' : '이 글에만 정한 댓글쓰기 가능 등급';
+      wrap.append(s);
+    });
+    return wrap;
+  }
+
   function buildPostCard(post, index, animate) {
     const noticeInfo = noticeInfoOf(post);
+    const images = postImagesOf(post);
+    const btype = boardTypeOf(normalizeCategory(post.category));
+    const isChat = btype === 'chat';
     const card = document.createElement('article');
-    card.className = 'post-card' + (noticeInfo.pinned ? ' is-notice' : '');
+    card.className = 'post-card'
+      + (noticeInfo.pinned ? ' is-notice' : '')
+      + (images.length ? ' has-images' : '')
+      + (isChat ? ' chat-card' : '')
+      + (btype === 'image' ? ' image-board-card' : '')
+      + (btype === 'link' ? ' link-board-card' : '');
     card.tabIndex = 0;
     card.setAttribute('role', 'button');
     card.setAttribute('aria-label', `${post.category} 글: ${noticeInfo.title}`);
@@ -7299,6 +8495,7 @@
     card.addEventListener('click', () => navigateToPost(post.id));
     card.addEventListener('keydown', (event) => {
       if (event.key === 'Enter' || event.key === ' ') {
+        if (event.target && event.target !== card && event.target.closest && event.target.closest('a')) return;
         event.preventDefault();
         navigateToPost(post.id);
       }
@@ -7308,15 +8505,22 @@
     const topLeft = div('card-top-left');
     topLeft.append(catBadge(post.category));
     if (noticeInfo.pinned) topLeft.append(span('pin-line', '📌 상단 고정'));
+    const permBadges = buildPermBadges(post, 'perm-badges--card');
+    if (permBadges) topLeft.append(permBadges);
     top.append(topLeft, timeEl(post.created_at));
 
+    // 이미지가 있으면 글을 누르지 않아도 목록에서 바로 크게 보입니다
+    const gallery = buildImageGallery(post, 'card');
+
     const title = document.createElement('h2');
-    title.className = 'card-title';
+    title.className = 'card-title' + (isChat ? ' card-title--chat' : '');
     title.textContent = noticeInfo.title;
 
     const body = document.createElement('p');
     body.className = 'card-body';
     body.textContent = post.body;
+
+    const shortcut = buildLinkShortcut(post, 'card');
 
     const foot = div('card-foot');
     const author = div('author');
@@ -7327,7 +8531,10 @@
     actions.append(buildLikeButton(post), buildCommentCount(post));
 
     foot.append(author, actions);
-    card.append(top, title, body);
+    card.append(top);
+    if (gallery) card.append(gallery);
+    card.append(title, body);
+    if (shortcut) card.append(shortcut);
     if (post.file) card.append(buildCardFile(post.file));
     card.append(foot);
     return card;
@@ -7354,7 +8561,9 @@
     const allowed = !guest && canAccessCategory(state.category, role);
     const isResource = state.category === '자료실' && allowed;
     const isRecipe = state.category === RECIPE_CATEGORY && allowed;
-    const blocked = guest || !allowed || isWriteBlocked(state.category);
+    // v2.15.0: 게시판 write_role 보다 낮은 등급이면 글쓰기 버튼을 숨깁니다
+    const canWriteHere = !guest && allowed && !isWriteBlocked(state.category) && canWriteBoard(state.category, role);
+    const blocked = !canWriteHere;
     const writeLabel = isResource ? '자료 올리기' : isRecipe ? '레시피 쓰기' : '글쓰기';
     $('headerWriteLabel').textContent = writeLabel;
     $('fabWriteLabel').textContent = writeLabel;
@@ -7435,6 +8644,16 @@
     if (guestGate) guestGate.hidden = !guest;
     // v2.14.3 휴지통 패널 (최고 관리자 전용) — 휴지통 탭에서는 필터 칩을 숨깁니다
     const trashOnly = !guest && state.category === TRASH_TAB && isOwnerUser();
+    // v2.15.0 채팅 게시판: 한줄 입력창 (메신저처럼 바로 전송)
+    const chatComposerEl = $('chatComposer');
+    if (chatComposerEl) {
+      const isChatBoard = !guest && boardTypeOf(state.category) === 'chat' && canAccessCategory(state.category, role);
+      chatComposerEl.hidden = !(isChatBoard && canWriteBoard(state.category, role));
+      const ci = $('chatComposerInput');
+      if (ci) ci.placeholder = `${labelOf(state.category)}에 한 줄로 가볍게 남겨보세요`;
+      const ce = $('chatComposerError');
+      if (ce) ce.textContent = '';
+    }
     const chipsWrap = $('chipsWrap');
     if (chipsWrap) chipsWrap.hidden = guest || trashOnly;
     const trashPanel = $('trashPanel');
@@ -7518,7 +8737,7 @@
       countEl.textContent = '불러오는 중…';
       empty.hidden = true;
       if (recipeOnly && $('recipeSearchMeta')) $('recipeSearchMeta').textContent = '레시피를 불러오는 중…';
-      listBox.classList.remove('bt-rows');
+      listBox.classList.remove('bt-rows', 'bt-gallery');
       renderSkeletonCards(listBox, 3);
       return;
     }
@@ -7611,20 +8830,29 @@
     const fragment = document.createDocumentFragment();
     if (mobileLayout) {
       /* 모바일(시안 A): 1열 카드형 */
-      listBox.classList.remove('bt-rows');
+      listBox.classList.remove('bt-rows', 'bt-gallery');
       listBox.classList.add('bt-cards');
       list.forEach((post, i) => {
         const parsedRecipe = parseRecipe(post.body);
         fragment.append(parsedRecipe ? buildRecipeCard(post, parsedRecipe, i, animate) : buildPostCard(post, i, animate));
       });
     } else {
-      /* PC(시안 B): 테이블 행 리스트형 */
-      listBox.classList.remove('bt-cards');
-      listBox.classList.add('bt-rows');
-      fragment.append(buildRowHeader());
-      list.forEach((post) => {
-        fragment.append(buildPostRow(post, parseRecipe(post.body)));
-      });
+      /* PC(시안 B): 이미지 게시판(또는 전부 이미지 글)은 갤러리 카드 그리드, 나머지는 테이블 행 리스트형 */
+      const galleryMode = boardTypeOf(state.category) === 'image' || (list.length > 0 && list.every((p) => postImagesOf(p).length > 0 && !parseRecipe(p.body)));
+      if (galleryMode) {
+        listBox.classList.remove('bt-cards', 'bt-rows');
+        listBox.classList.add('bt-gallery');
+        list.forEach((post, i) => {
+          fragment.append(buildPostCard(post, i, animate));
+        });
+      } else {
+        listBox.classList.remove('bt-cards', 'bt-gallery');
+        listBox.classList.add('bt-rows');
+        fragment.append(buildRowHeader());
+        list.forEach((post) => {
+          fragment.append(buildPostRow(post, parseRecipe(post.body)));
+        });
+      }
     }
     listBox.append(fragment);
   }
@@ -8733,16 +9961,27 @@
 
   function buildPostRow(post, parsedRecipe) {
     const info = noticeInfoOf(post);
-    const row = document.createElement('button');
-    row.type = 'button';
-    row.className = 'bt-row' + (info.pinned ? ' is-notice' : '');
+    const images = postImagesOf(post);
+    const row = document.createElement('div');
+    row.className = 'bt-row' + (info.pinned ? ' is-notice' : '') + (images.length ? ' bt-row--media' : '');
+    row.setAttribute('role', 'button');
+    row.tabIndex = 0;
     row.dataset.postId = String(post.id);
     row.setAttribute('aria-label', `${labelOf(post.category)} 글: ${info.title}`);
     row.addEventListener('click', () => navigateToPost(post.id));
+    row.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        if (event.target && event.target !== row && event.target.closest && event.target.closest('a')) return;
+        event.preventDefault();
+        navigateToPost(post.id);
+      }
+    });
 
     const badgeCell = div('cell-badge');
     badgeCell.append(catBadge(post.category));
     if (info.pinned) badgeCell.append(span('note-line', '📌 상단 고정'));
+    const permBadges = buildPermBadges(post, 'perm-badges--row');
+    if (permBadges) badgeCell.append(permBadges);
 
     const main = div('cell-main');
     const title = document.createElement('h3');
@@ -8752,6 +9991,25 @@
     excerpt.className = 'row-excerpt';
     excerpt.textContent = rowExcerptText(post, parsedRecipe);
     main.append(title, excerpt);
+
+    // v2.15.0: 이미지 글이면 PC 테이블 행에서도 썸네일이 바로 보입니다
+    if (images.length) {
+      const strip = div('row-thumbs');
+      strip.setAttribute('aria-label', `이미지 ${images.length}장`);
+      images.slice(0, 3).forEach((im, idx) => {
+        const img = document.createElement('img');
+        img.className = 'row-thumb';
+        img.src = im.dataUrl;
+        img.alt = `${info.title} 이미지 ${idx + 1}`;
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        strip.append(img);
+      });
+      if (images.length > 3) strip.append(span('row-thumbs-more', `+${images.length - 3}`));
+      main.append(strip);
+    }
+    const shortcut = buildLinkShortcut(post, 'row');
+    if (shortcut) main.append(shortcut);
 
     const author = div('cell-author');
     author.append(miniAv(post.nickname), span('author-name', post.nickname));
@@ -9069,6 +10327,38 @@
     }
   }
 
+  /* ===================== v2.15.0 목록 보기: 방금 보던 글로 바로 이동 + 잠깐 강조 =====================
+     · 상세의 '목록으로' · '목록 보기'(이전/다음 글 카드 안) · 브라우저 뒤로가기 →
+       보던 게시판/필터 그대로 목록으로 돌아가 lastViewedPostId 행/카드를 가운데로 스크롤하고
+       약 1.8초 동안 post-return-highlight 하이라이트를 켭니다. */
+  function returnToList() {
+    if (state.currentPostId != null) state.lastViewedPostId = state.currentPostId;
+    state.returnFocusPostId = state.lastViewedPostId;
+    goBackToFeed();
+  }
+
+  function highlightReturnPost(postId) {
+    const id = postId != null ? postId : state.lastViewedPostId;
+    const list = $('feedList');
+    const el = (id != null && list) ? list.querySelector(`[data-post-id="${id}"]`) : null;
+    if (!el) {
+      window.scrollTo(0, state.feedScrollY || 0);
+      return;
+    }
+    requestAnimationFrame(() => {
+      const reduced = (() => {
+        try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { return false; }
+      })();
+      try { el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' }); }
+      catch (e) { el.scrollIntoView(); }
+      el.classList.remove('post-return-highlight');
+      void el.offsetWidth;
+      el.classList.add('post-return-highlight');
+      clearTimeout(highlightReturnPost.timer);
+      highlightReturnPost.timer = setTimeout(() => { el.classList.remove('post-return-highlight'); }, 1850);
+    });
+  }
+
   function showFeedView() {
     if ($('feedView').hidden === false && $('detailView').hidden === true) return;
     document.body.classList.remove('view-detail');
@@ -9080,7 +10370,10 @@
     state.currentPostId = null;
     state.detail = null;
     document.title = BASE_TITLE;
-    window.scrollTo(0, state.feedScrollY || 0);
+    const focusId = state.returnFocusPostId;
+    state.returnFocusPostId = null;
+    if (focusId != null) highlightReturnPost(focusId);
+    else window.scrollTo(0, state.feedScrollY || 0);
   }
 
   /* 상단 브랜드(김경영 요리연구소) · 대문 제목 클릭 → 현재 등급의 메인 화면으로
@@ -9265,6 +10558,7 @@
         return;
       }
       state.detail = data;
+      state.lastViewedPostId = data.post.id;
 
       const listPost = state.posts.find((p) => p.id === id);
       if (listPost) {
@@ -9425,6 +10719,7 @@
       row.addEventListener('click', () => {
         navigateToPost(target.id);
         window.scrollTo({ top: 0, behavior: 'smooth' });
+        requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'smooth' }));
       });
     } else {
       row.setAttribute('aria-disabled', 'true');
@@ -9435,10 +10730,159 @@
   function buildPostNav(post) {
     const nav = document.createElement('nav');
     nav.className = 'post-nav-card';
-    nav.setAttribute('aria-label', '이전 글 · 다음 글');
+    nav.setAttribute('aria-label', '이전 글 · 다음 글 · 목록 보기');
     const near = detailNavNeighbors(post);
     nav.append(buildPostNavRow('prev', near.prev), buildPostNavRow('next', near.next));
+    // v2.15.0 한 손으로도 쉽게 누르는 '목록 보기' — 방금 본 글로 바로 이동
+    const listBtn = document.createElement('button');
+    listBtn.type = 'button';
+    listBtn.className = 'post-nav-list-btn';
+    listBtn.dataset.navList = '1';
+    listBtn.setAttribute('aria-label', '목록 보기 — 방금 본 글로 돌아가기');
+    const ic = span('post-nav-list-ic', '☰');
+    ic.setAttribute('aria-hidden', 'true');
+    listBtn.append(ic, span('post-nav-list-text', '목록 보기'));
+    listBtn.addEventListener('click', () => returnToList());
+    nav.append(listBtn);
     return nav;
+  }
+
+  /* ===================== v2.15.0 글 상세: 링크 카드 · 이미지 라이트박스 ===================== */
+  function buildDetailLinkCard(post) {
+    const url = sanitizeLinkUrl(post && post.link_url);
+    if (!url) return null;
+    const card = div('detail-link-card');
+    const info = div('detail-link-info');
+    info.append(span('detail-link-host', `🔗 ${linkHostOf(url) || '링크'}`));
+    info.append(span('detail-link-label', linkDisplayLabel(post)));
+    const a = document.createElement('a');
+    a.className = 'btn btn-primary detail-link-go';
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.textContent = '바로가기 ↗';
+    a.setAttribute('aria-label', `${linkDisplayLabel(post)} 새 탭에서 열기`);
+    card.append(info, a);
+    return card;
+  }
+
+  function buildDetailImages(post, images) {
+    const title = noticeInfoOf(post).title || '글';
+    const wrap = div('detail-images' + (images.length === 1 ? ' detail-images--one' : ''));
+    images.forEach((im, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'detail-image-btn';
+      btn.setAttribute('aria-label', `${title} 이미지 ${idx + 1} 크게 보기 (${idx + 1}/${images.length})`);
+      const img = document.createElement('img');
+      img.src = im.dataUrl;
+      img.alt = `${title} 이미지 ${idx + 1}`;
+      img.loading = idx < 2 ? 'eager' : 'lazy';
+      img.decoding = 'async';
+      btn.append(img);
+      btn.addEventListener('click', () => openLightbox(images, idx, title));
+      wrap.append(btn);
+    });
+    return wrap;
+  }
+
+  function renderLightbox() {
+    const lb = state.lightbox;
+    const img = $('lightboxImg');
+    if (!lb || !img) return;
+    const cur = lb.images[lb.index] || {};
+    img.src = cur.dataUrl || '';
+    img.alt = `${lb.title || '이미지'} ${lb.index + 1}`;
+    const count = $('lightboxCount');
+    if (count) count.textContent = `${lb.index + 1} / ${lb.images.length}`;
+    const cap = $('lightboxCaption');
+    if (cap) cap.textContent = lb.title || '';
+    const multi = lb.images.length > 1;
+    const prev = $('lightboxPrev');
+    const next = $('lightboxNext');
+    if (prev) prev.hidden = !multi;
+    if (next) next.hidden = !multi;
+  }
+
+  function openLightbox(images, index, title) {
+    const list = (Array.isArray(images) ? images : []).filter((im) => im && typeof im.dataUrl === 'string' && /^data:image\//i.test(im.dataUrl));
+    if (!list.length) return;
+    state.lightbox = {
+      images: list,
+      index: Math.max(0, Math.min(list.length - 1, Number(index) || 0)),
+      title: title || ''
+    };
+    renderLightbox();
+    const overlay = $('lightboxOverlay');
+    if (overlay) {
+      overlay.hidden = false;
+      document.body.classList.add('lightbox-open');
+      const closeBtn = $('lightboxClose');
+      if (closeBtn) closeBtn.focus({ preventScroll: true });
+    }
+  }
+
+  function closeLightbox() {
+    state.lightbox = null;
+    const overlay = $('lightboxOverlay');
+    if (overlay) overlay.hidden = true;
+    document.body.classList.remove('lightbox-open');
+  }
+
+  function stepLightbox(dir) {
+    const lb = state.lightbox;
+    if (!lb || lb.images.length < 2) return;
+    lb.index = (lb.index + dir + lb.images.length) % lb.images.length;
+    renderLightbox();
+  }
+
+  /* ----- 채팅 게시판 한줄 전송 ----- */
+  async function handleChatSend(event) {
+    if (event) event.preventDefault();
+    if (!ensureActiveSession()) return;
+    if (state.chatSending || !state.session) return;
+    const input = $('chatComposerInput');
+    const errEl = $('chatComposerError');
+    const body = String((input && input.value) || '').trim();
+    if (errEl) errEl.textContent = '';
+    if (!body) {
+      if (errEl) errEl.textContent = '메시지를 입력해 주세요.';
+      if (input) input.focus();
+      return;
+    }
+    if (body.length < 2) {
+      if (errEl) errEl.textContent = '두 글자 이상 입력해 주세요.';
+      return;
+    }
+    state.chatSending = true;
+    const btn = $('chatComposerSend');
+    if (btn) { btn.disabled = true; btn.textContent = '보내는 중'; }
+    try {
+      const created = await api.createPost({
+        category: state.category,
+        title: '',
+        body,
+        nickname: state.session.nickname,
+        author_id: state.session.userId,
+        images: [],
+        read_role: null,
+        comment_role: null,
+        link_url: null,
+        link_label: null,
+        file: null
+      });
+      state.posts = [created, ...state.posts.filter((p) => p.id !== created.id)];
+      if (input) input.value = '';
+      renderFeed({ animate: false });
+      toast('메시지를 보냈어요');
+      refreshPosts({ silent: true });
+    } catch (err) {
+      console.error('[사장님 톡] 채팅 전송 실패', err);
+      if (errEl) errEl.textContent = postErrorText((err && err.reason) || 'unknown');
+    } finally {
+      state.chatSending = false;
+      if (btn) { btn.disabled = false; btn.textContent = '보내기'; }
+    }
   }
 
   function renderDetail(options) {
@@ -9460,7 +10904,11 @@
     article.className = 'post-full';
 
     const top = div('card-top');
-    top.append(catBadge(post.category), timeEl(post.created_at));
+    const topLeft = div('card-top-left');
+    topLeft.append(catBadge(post.category));
+    const detailPermBadges = buildPermBadges(post, 'perm-badges--detail');
+    if (detailPermBadges) topLeft.append(detailPermBadges);
+    top.append(topLeft, timeEl(post.created_at));
 
     const title = document.createElement('h1');
     title.className = 'post-title';
@@ -9473,6 +10921,11 @@
     // 레시피 글이면 다크 재료·그램수 표 + 배수 환산 화면으로 보여 줍니다
     const parsedRecipe = parseRecipe(post.body);
     article.append(top, title, meta);
+    // v2.15.0: 링크 카드 + 이미지 갤러리(클릭 시 라이트박스)
+    const linkCard = buildDetailLinkCard(post);
+    if (linkCard) article.append(linkCard);
+    const detailImages = postImagesOf(post);
+    if (detailImages.length) article.append(buildDetailImages(post, detailImages));
     if (parsedRecipe) article.append(buildRecipeView(post, parsedRecipe.recipe));
     else article.append(div('post-body', post.body));
 
@@ -9506,8 +10959,20 @@
     }
     section.append(list);
 
-    if (state.session) section.append(buildCommentForm(draft));
-    else section.append(buildCommentLoginPrompt());
+    if (state.session) {
+      const lockText = commentForbiddenText(post);
+      if (lockText) {
+        const lock = div('comment-locked');
+        const ic = span('comment-locked-ic', '🔒');
+        ic.setAttribute('aria-hidden', 'true');
+        lock.append(ic, span('comment-locked-text', lockText.replace(/^🔒\s*/, '')));
+        section.append(lock);
+      } else {
+        section.append(buildCommentForm(draft));
+      }
+    } else {
+      section.append(buildCommentLoginPrompt());
+    }
 
     /* ----- 이전 글 · 다음 글 (본문 카드와 댓글 사이) ----- */
     const postNav = buildPostNav(post);
@@ -9515,7 +10980,7 @@
     wrap.append(article, postNav, section);
 
     $('deletePostBtn').hidden = !canDelete(post);
-    $('editPostBtn').hidden = !(canDelete(post) && Boolean(parsedRecipe));
+    $('editPostBtn').hidden = !canDelete(post);
 
     if (opts.keepScroll) window.scrollTo(0, prevScroll);
     if (opts.focusComment) {
@@ -9569,7 +11034,16 @@
       state.commenting = false;
       submitBtn.disabled = false;
       submitBtn.textContent = '등록';
-      errEl.textContent = '댓글을 등록하지 못했어요. 잠시 후 다시 시도해 주세요.';
+      const reason = err && err.reason;
+      if (reason === 'comment_forbidden') {
+        errEl.textContent = `${commentForbiddenText(post) || '🔒 댓글을 쓸 수 있는 등급이 아니에요'}`;
+      } else if (reason === 'invalid_body') {
+        errEl.textContent = '댓글 내용을 입력해 주세요.';
+      } else if (reason === 'invalid_token') {
+        errEl.textContent = '로그인이 만료됐어요. 다시 로그인해 주세요.';
+      } else {
+        errEl.textContent = '댓글을 등록하지 못했어요. 잠시 후 다시 시도해 주세요.';
+      }
     }
   }
 
@@ -10554,15 +12028,203 @@
     if (submit && !state.composing) submit.textContent = ui.submitLabel || '등록하기';
     const heading = $('composeTitle');
     if (heading) heading.textContent = ui.heading || '새 글 쓰기';
+
+    /* ----- v2.15.0 게시판 유형별 전용 폼 ----- */
+    const btype = boardTypeOf(cat);
+    const isChat = btype === 'chat';
+    const isImageBoard = btype === 'image';
+    const isFilesBoard = btype === 'files' || cat === '자료실';
+    const isLinkBoard = btype === 'link';
+    const form = $('composeForm');
+    if (form) {
+      form.classList.toggle('compose-chat-mode', isChat);
+      form.classList.toggle('compose-image-mode', isImageBoard);
+      form.classList.toggle('compose-link-mode', isLinkBoard);
+      form.classList.toggle('compose-files-mode', isFilesBoard);
+      form.dataset.boardType = btype;
+    }
+    const titleField = $('composeTitleField');
+    if (titleField) titleField.hidden = isChat;
+    if (isChat) {
+      if (bodyLabel) bodyLabel.textContent = '메시지';
+      if (bodyInput) {
+        bodyInput.rows = 2;
+        bodyInput.placeholder = `${labelOf(cat)}에 한 줄로 가볍게 남겨보세요.`;
+      }
+      if (submit && !state.composing) submit.textContent = '보내기';
+      if (heading) heading.textContent = `${labelOf(cat)} · 한줄 수다`;
+    } else if (bodyInput) {
+      bodyInput.rows = 6;
+    }
+    const linkExtra = $('composeLinkExtra');
+    if (linkExtra) linkExtra.classList.toggle('is-emphasis', isLinkBoard);
+    const linkOpt = $('composeLinkOpt');
+    if (linkOpt) linkOpt.textContent = isLinkBoard ? '필수 · https://...' : '선택 · https://...';
+    const imgBlock = $('composeImageBlock');
+    if (imgBlock) {
+      imgBlock.hidden = false;
+      imgBlock.classList.toggle('is-emphasis', isImageBoard);
+    }
+    renderComposeImages();
+    const fileField = $('composeFileField');
+    if (fileField) {
+      const allow = boardAllowFiles(cat);
+      fileField.hidden = !allow;
+      fileField.classList.toggle('is-emphasis', isFilesBoard);
+      const fzSub = fileField.querySelector('#composeFileZone small');
+      if (fzSub) fzSub.textContent = `이미지·문서 첨부 · 최대 ${maxFileMB()}MB · 1개`;
+    }
+    const calcOpenBtn = $('composeCalcOpenBtn');
+    if (calcOpenBtn) calcOpenBtn.hidden = !isCalc;
+    syncComposePermissionUI();
+    if (state.composeEditing) {
+      if (heading) heading.textContent = '글 수정';
+      if (submit && !state.composing) submit.textContent = '수정 저장';
+    }
   }
 
   function renderComposeCategories() {
+    if (state.composeEditing) {
+      const box = $('composeCategories');
+      box.textContent = '';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cat-option active';
+      btn.setAttribute('role', 'radio');
+      btn.setAttribute('aria-checked', 'true');
+      btn.dataset.tabKey = state.composeCategory;
+      btn.textContent = labelOf(state.composeCategory);
+      btn.disabled = true;
+      box.append(btn);
+      syncComposeCategoryUI();
+      return;
+    }
     renderCategoryPicker('composeCategories', state.composeCategory, (cat) => {
       state.composeCategory = cat;
       $('postCategoryError').textContent = '';
       renderComposeCategories();
     });
     syncComposeCategoryUI();
+  }
+
+  /* ===================== v2.15.0 글쓰기: 이미지 다중 업로더 · 링크 · 개별 권한 ===================== */
+  function composeImageCap() {
+    return boardMaxImages(state.composeCategory);
+  }
+  function renderComposeImages() {
+    const listBox = $('composeImageList');
+    if (!listBox) return;
+    const cap = composeImageCap();
+    listBox.textContent = '';
+    state.composeImages.forEach((im, idx) => {
+      const cell = div('compose-image-item');
+      const img = document.createElement('img');
+      img.src = im.dataUrl;
+      img.alt = im.name || `이미지 ${idx + 1}`;
+      img.loading = 'lazy';
+      const num = span('compose-image-num', String(idx + 1));
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'compose-image-remove';
+      del.setAttribute('aria-label', `${idx + 1}번째 이미지 빼기`);
+      del.textContent = '×';
+      del.addEventListener('click', () => {
+        state.composeImages.splice(idx, 1);
+        const err = $('composeImageError');
+        if (err) err.textContent = '';
+        renderComposeImages();
+      });
+      cell.append(img, num, del);
+      listBox.append(cell);
+    });
+    const countEl = $('composeImageCount');
+    if (countEl) countEl.textContent = `${state.composeImages.length} / ${cap}장`;
+    const optEl = $('composeImageOpt');
+    if (optEl) optEl.textContent = `최대 ${cap}장 · 자동 리사이즈/압축(JPEG ~1280px)`;
+    const addLabel = $('composeImageAddLabel');
+    if (addLabel) {
+      addLabel.classList.toggle('is-disabled', state.composeImages.length >= cap);
+      addLabel.setAttribute('aria-disabled', String(state.composeImages.length >= cap));
+    }
+    const input = $('composeImageInput');
+    if (input) input.disabled = state.composeImages.length >= cap;
+  }
+  async function handleComposeImagesPicked(fileList) {
+    const files = Array.from(fileList || []);
+    const errEl = $('composeImageError');
+    if (!files.length) return;
+    if (errEl) errEl.textContent = '';
+    const cap = composeImageCap();
+    const room = cap - state.composeImages.length;
+    if (room <= 0) {
+      if (errEl) errEl.textContent = `이미지는 최대 ${cap}장까지 올릴 수 있어요.`;
+      return;
+    }
+    const accepted = files.slice(0, room);
+    const overflow = files.length > room;
+    for (const file of accepted) {
+      if (!/^image\//i.test(String(file.type || ''))) {
+        if (errEl) errEl.textContent = '이미지 파일만 올릴 수 있어요.';
+        continue;
+      }
+      try {
+        const img = await compressImageFile(file);
+        if (state.composeImages.length >= composeImageCap()) {
+          if (errEl) errEl.textContent = `이미지는 최대 ${composeImageCap()}장까지 올릴 수 있어요.`;
+          break;
+        }
+        state.composeImages.push(img);
+      } catch (e) {
+        if (errEl) errEl.textContent = postErrorText((e && e.reason) || 'invalid_image');
+      }
+    }
+    if (overflow && errEl && !errEl.textContent) errEl.textContent = `최대 ${cap}장까지만 올라갔어요.`;
+    const input = $('composeImageInput');
+    if (input) input.value = '';
+    renderComposeImages();
+  }
+  function fillRoleOptions(sel, placeholderText, roles) {
+    if (!sel) return;
+    const prev = sel.value;
+    sel.textContent = '';
+    const first = document.createElement('option');
+    first.value = '';
+    first.textContent = placeholderText;
+    sel.append(first);
+    roles.forEach((r) => {
+      const o = document.createElement('option');
+      o.value = r;
+      o.textContent = BT_ROLE_LABEL[r] || r;
+      sel.append(o);
+    });
+    sel.value = roles.includes(prev) ? prev : '';
+  }
+  function syncComposePermissionUI() {
+    const cat = state.composeCategory;
+    const readDefault = boardReadRole(cat);
+    const commentDefault = boardCommentRole(cat);
+    fillRoleOptions($('composeReadRole'), `게시판 설정 따름 (${BT_ROLE_LABEL[readDefault] || readDefault})`, BT_READ_ROLES);
+    fillRoleOptions($('composeCommentRole'), `게시판 설정 따름 (${BT_ROLE_LABEL[commentDefault] || commentDefault})`, BT_WRITE_ROLES);
+    const readSel = $('composeReadRole');
+    const commentSel = $('composeCommentRole');
+    if (readSel) readSel.value = BT_READ_ROLES.includes(state.composeReadRole) ? state.composeReadRole : '';
+    if (commentSel) commentSel.value = BT_WRITE_ROLES.includes(state.composeCommentRole) ? state.composeCommentRole : '';
+    const st = $('composePermsState');
+    if (st) {
+      const r = state.composeReadRole ? BT_ROLE_LABEL[state.composeReadRole] : '게시판 따름';
+      const c = state.composeCommentRole ? BT_ROLE_LABEL[state.composeCommentRole] : '게시판 따름';
+      st.textContent = `읽기 ${r} · 댓글 ${c}`;
+    }
+  }
+  function updateComposeLinkPreview() {
+    const box = $('composeLinkPreview');
+    if (!box) return;
+    const raw = String(($('composeLinkUrl') || {}).value || '').trim();
+    const url = sanitizeLinkUrl(raw);
+    if (!url) { box.hidden = true; box.textContent = ''; return; }
+    const label = String(($('composeLinkLabel') || {}).value || '').trim() || linkHostOf(url);
+    box.hidden = false;
+    box.textContent = `🔗 ${label} · 바로가기 ↗`;
   }
 
   function renderResourceCategories() {
@@ -10596,45 +12258,77 @@
   function openCompose(draft) {
     if (!ensureActiveSession()) return;
     const d = draft && typeof draft === 'object' ? draft : null;
+    const editPost = d && d.editPost ? d.editPost : null;
     if (!state.session) {
       requireLogin(() => openCompose(d));
       return;
     }
-    if (currentRole() === 'member') {
-      toast('일반 등급은 자료실에만 자료를 올릴 수 있어요.', 'error');
+    if (!editPost && !writeCategories().length && currentRole() !== 'admin') {
+      toast('글을 쓸 수 있는 게시판이 없어요. 등급을 확인해 주세요.', 'error');
       return;
     }
     clearComposeErrors();
-    $('postTitle').value = d && d.title ? String(d.title).slice(0, 80) : '';
-    $('postBody').value = d && d.body ? String(d.body).slice(0, 5000) : '';
+    state.composeEditing = editPost ? {
+      id: editPost.id,
+      category: normalizeCategory(editPost.category),
+      created_at: editPost.created_at,
+      author_id: editPost.author_id,
+      nickname: editPost.nickname
+    } : null;
+    if (editPost) {
+      state.composeCategory = normalizeCategory(editPost.category);
+      $('postTitle').value = String(editPost.title || '').slice(0, 80);
+      $('postBody').value = String(editPost.body || '').slice(0, 5000);
+      state.composeImages = postImagesOf(editPost).map((im) => ({ name: im.name || '', dataUrl: im.dataUrl, width: im.width || 0, height: im.height || 0 }));
+      state.composeReadRole = validRole(editPost.read_role, true) || '';
+      state.composeCommentRole = validRole(editPost.comment_role, false) || '';
+      $('composeLinkUrl').value = sanitizeLinkUrl(editPost.link_url) || '';
+      $('composeLinkLabel').value = String(editPost.link_label || '').slice(0, LINK_LABEL_MAX);
+    } else {
+      $('postTitle').value = d && d.title ? String(d.title).slice(0, 80) : '';
+      $('postBody').value = d && d.body ? String(d.body).slice(0, 5000) : '';
+      state.composeImages = [];
+      state.composeReadRole = '';
+      state.composeCommentRole = '';
+      $('composeLinkUrl').value = '';
+      $('composeLinkLabel').value = '';
+      if (d && writeCategories().includes(d.category)) {
+        state.composeCategory = d.category;
+      } else if (state.category !== '전체' && state.category !== '자료실' && writeCategories().includes(state.category)) {
+        state.composeCategory = state.category;
+      } else {
+        state.composeCategory = defaultWriteCategory();
+      }
+    }
     $('composeFileInput').value = '';
     state.composeFile = null;
     renderSelectedFile('compose');
     resetComposeExtras();
-    if (d && writeCategories().includes(d.category)) {
-      state.composeCategory = d.category;
-    } else if (state.category !== '전체' && state.category !== '자료실' && writeCategories().includes(state.category)) {
-      state.composeCategory = state.category;
-    } else {
-      state.composeCategory = defaultWriteCategory();
-    }
     renderComposeCategories();
     updateCounters();
+    updateComposeLinkPreview();
     const pinRow = $('composePinRow');
     const pinBox = $('postPinNotice');
     if (pinRow && pinBox) {
-      const canPin = currentRole() === 'admin' && isOwnerId(state.session.userId);
+      const canPin = !editPost && currentRole() === 'admin' && isOwnerId(state.session.userId);
       pinRow.hidden = !canPin;
       pinBox.checked = false;
     }
-    $('composeWriter').textContent = `${state.session.nickname}(${state.session.userId}) 님으로 작성돼요.`;
+    $('composeWriter').textContent = editPost
+      ? `${state.session.nickname}(${state.session.userId}) 님의 글을 수정해요.`
+      : `${state.session.nickname}(${state.session.userId}) 님으로 작성돼요.`;
     openOverlay($('composeOverlay'));
     setTimeout(() => {
-      if (!$('composeOverlay').hidden) $('postTitle').focus({ preventScroll: true });
+      if (!$('composeOverlay').hidden) {
+        const t = $('postTitle');
+        if (t && $('composeTitleField') && !$('composeTitleField').hidden) t.focus({ preventScroll: true });
+        else if ($('postBody')) $('postBody').focus({ preventScroll: true });
+      }
     }, 150);
   }
 
   function closeCompose() {
+    state.composeEditing = null;
     closeOverlay($('composeOverlay'));
   }
 
@@ -10649,8 +12343,11 @@
     }
 
     clearComposeErrors();
-    const category = state.composeCategory;
+    const editing = state.composeEditing;
+    const category = editing ? editing.category : state.composeCategory;
+    const btype = boardTypeOf(category);
     const isRecipe = category === RECIPE_CATEGORY;
+    const isChat = btype === 'chat';
     const title = $('postTitle').value.trim();
     const rawBody = $('postBody').value.replace(/\r\n/g, '\n').trim();
     let body = rawBody;
@@ -10664,16 +12361,19 @@
       }
     };
 
-    if (!writeCategories().includes(category)) {
+    if (!editing && !writeCategories().includes(category)) {
       fail(null, 'postCategoryError', isWriteBlocked(category)
         ? '이 게시판은 읽기 전용이에요. 글쓰기가 허용된 게시판을 선택해 주세요.'
         : '카테고리를 선택해 주세요.');
     }
-    if (title.length < 2) fail('postTitle', 'postTitleError', '제목은 2자 이상 입력해 주세요.');
-    else if (title.length > 80) fail('postTitle', 'postTitleError', '제목은 80자까지 입력할 수 있어요.');
+    if (!isChat) {
+      if (title.length < 2) fail('postTitle', 'postTitleError', '제목은 2자 이상 입력해 주세요.');
+      else if (title.length > 80) fail('postTitle', 'postTitleError', '제목은 80자까지 입력할 수 있어요.');
+    }
     const pinBox = $('postPinNotice');
-    const pinNotice = Boolean(pinBox && pinBox.checked && currentRole() === 'admin' && isOwnerId(state.session.userId));
+    const pinNotice = Boolean(!editing && pinBox && pinBox.checked && currentRole() === 'admin' && isOwnerId(state.session.userId));
     if (pinNotice && title.length > 75) fail('postTitle', 'postTitleError', '공지로 고정할 때는 제목을 75자까지 입력할 수 있어요.');
+
     if (isRecipe) {
       // 레시피 모드: 재료/소스 행을 검증하고 레시피 본문으로 직렬화합니다
       const collected = collectRecipeItems(COMPOSE_RECIPE_CTX);
@@ -10691,11 +12391,31 @@
         }
       }
     } else if (body.length < 2) {
-      fail('postBody', 'postBodyError', '본문을 입력해 주세요.');
+      fail('postBody', 'postBodyError', isChat ? '메시지를 입력해 주세요.' : '본문을 입력해 주세요.');
+    }
+
+    // 이미지 개수 (게시판 max_images)
+    const imgCap = composeImageCap();
+    if (state.composeImages.length > imgCap) {
+      const err = $('composeImageError');
+      if (err) err.textContent = postErrorText('too_many_images');
+      if (!firstInvalid) firstInvalid = $('composeImageAddLabel');
+    }
+
+    // 링크 (http/https 만)
+    const linkRaw = String(($('composeLinkUrl') || {}).value || '').trim();
+    const linkLabelRaw = String(($('composeLinkLabel') || {}).value || '').trim();
+    let linkUrl = '';
+    if (linkRaw) {
+      linkUrl = sanitizeLinkUrl(linkRaw);
+      if (!linkUrl) fail('composeLinkUrl', 'composeLinkUrlError', postErrorText('invalid_link_url'));
+      if (linkLabelRaw.length > LINK_LABEL_MAX) fail('composeLinkLabel', 'composeLinkLabelError', postErrorText('invalid_link_label'));
+    } else if (btype === 'link') {
+      fail('composeLinkUrl', 'composeLinkUrlError', '링크 게시판에는 http:// 또는 https:// 주소를 넣어 주세요.');
     }
 
     if (firstInvalid) {
-      firstInvalid.focus();
+      if (firstInvalid.focus) { try { firstInvalid.focus(); } catch (e) { /* 무시 */ } }
       return;
     }
 
@@ -10703,22 +12423,87 @@
     const btn = $('composeSubmit');
     const prevLabel = btn.textContent;
     btn.disabled = true;
-    btn.textContent = '등록 중…';
+    btn.textContent = editing ? '저장 중…' : '등록 중…';
+
+    const imagesPayload = state.composeImages.map((im) => ({ name: im.name, dataUrl: im.dataUrl, width: im.width || 0, height: im.height || 0 }));
+    const readRolePayload = BT_READ_ROLES.includes(state.composeReadRole) ? state.composeReadRole : null;
+    const commentRolePayload = BT_WRITE_ROLES.includes(state.composeCommentRole) ? state.composeCommentRole : null;
+    const allowFile = boardAllowFiles(category);
 
     try {
+      if (editing) {
+        const res = await api.updatePost(editing.id, {
+          title,
+          body,
+          images: imagesPayload,
+          read_role: readRolePayload,
+          comment_role: commentRolePayload,
+          link_url: linkUrl || '',
+          link_label: linkUrl ? (linkLabelRaw || '') : ''
+        }, state.session);
+        if (!res || !res.ok) {
+          const reason = (res && res.reason) || 'unknown';
+          state.composing = false;
+          btn.disabled = false;
+          btn.textContent = prevLabel;
+          if (reason === 'invalid_link_url') fail('composeLinkUrl', 'composeLinkUrlError', postErrorText(reason));
+          else if (reason === 'too_many_images' || reason === 'invalid_image' || reason === 'image_too_large' || reason === 'invalid_image') {
+            const err = $('composeImageError');
+            if (err) err.textContent = postErrorText(reason);
+          } else if (reason === 'invalid_title') fail('postTitle', 'postTitleError', postErrorText(reason));
+          else if (reason === 'invalid_body') fail('postBody', 'postBodyError', postErrorText(reason));
+          else toast(postErrorText(reason), 'error');
+          return;
+        }
+        const patch = {
+          title: res.title,
+          body: res.body,
+          images: Array.isArray(res.images) ? res.images : [],
+          read_role: validRole(res.read_role, true),
+          comment_role: validRole(res.comment_role, false),
+          link_url: sanitizeLinkUrl(res.link_url) || null,
+          link_label: sanitizeLinkUrl(res.link_url) ? (String(res.link_label || '').trim() || null) : null
+        };
+        state.posts = state.posts.map((p) => (p.id === editing.id ? Object.assign({}, p, patch) : p));
+        if (state.detail && state.detail.post && state.detail.post.id === editing.id) {
+          state.detail.post = Object.assign({}, state.detail.post, patch);
+        }
+        state.composeEditing = null;
+        state.composeImages = [];
+        state.composeReadRole = '';
+        state.composeCommentRole = '';
+        state.composing = false;
+        btn.disabled = false;
+        btn.textContent = '등록하기';
+        closeCompose();
+        if (state.detail && state.detail.post && state.detail.post.id === editing.id && !$('detailView').hidden) renderDetail();
+        renderFeed({ animate: false });
+        toast('글을 수정했어요');
+        refreshPosts({ silent: true });
+        return;
+      }
+
       const created = await api.createPost({
         category,
-        title: pinNotice ? `[공지] ${title}` : title,
+        title: isChat ? '' : (pinNotice ? `[공지] ${title}` : title),
         body,
         nickname: state.session.nickname,
         author_id: state.session.userId,
-        file: pickedToApiFile(state.composeFile)
+        file: allowFile ? pickedToApiFile(state.composeFile) : null,
+        images: imagesPayload,
+        read_role: readRolePayload,
+        comment_role: commentRolePayload,
+        link_url: linkUrl || null,
+        link_label: linkUrl ? (linkLabelRaw || null) : null
       });
 
       state.posts = [created, ...state.posts.filter((p) => p.id !== created.id)];
       if (isRecipe) {
         state.category = RECIPE_CATEGORY;
         if (state.navGroup && !groupCategoryList(state.navGroup).includes(RECIPE_CATEGORY)) state.navGroup = null;
+      } else if (btype === 'chat') {
+        state.category = category;
+        state.navGroup = null;
       } else {
         state.category = currentRole() === 'admin' ? '전체' : (canAccessCategory(category) ? category : defaultCategoryForRole(currentRole()));
         state.navGroup = null;
@@ -10730,11 +12515,18 @@
       $('postTitle').value = '';
       $('postBody').value = '';
       $('composeFileInput').value = '';
+      $('composeLinkUrl').value = '';
+      $('composeLinkLabel').value = '';
       if (pinBox) pinBox.checked = false;
       state.composeFile = null;
+      state.composeImages = [];
+      state.composeReadRole = '';
+      state.composeCommentRole = '';
       renderSelectedFile('compose');
+      renderComposeImages();
       resetComposeExtras();
       updateCounters();
+      updateComposeLinkPreview();
 
       state.composing = false;
       btn.disabled = false;
@@ -10742,7 +12534,7 @@
       closeCompose();
       renderChips();
       renderFeed();
-      toast(isRecipe ? '레시피를 등록했어요' : '글을 등록했어요');
+      toast(isRecipe ? '레시피를 등록했어요' : isChat ? '메시지를 보냈어요' : '글을 등록했어요');
       requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'smooth' }));
       refreshPosts({ silent: true });
     } catch (err) {
@@ -10752,8 +12544,17 @@
       btn.textContent = prevLabel;
       if (err && err.code === 'QUOTA') {
         toast('브라우저 저장 공간이 부족해요. 더 작은 파일로 다시 시도해 주세요.', 'error');
+      } else if (err && err.reason && err.reason !== 'unknown') {
+        const reason = err.reason;
+        if (reason === 'invalid_link_url') fail('composeLinkUrl', 'composeLinkUrlError', postErrorText(reason));
+        else if (reason === 'too_many_images' || reason === 'invalid_image' || reason === 'image_too_large') {
+          const ierr = $('composeImageError');
+          if (ierr) ierr.textContent = postErrorText(reason);
+        } else if (reason === 'write_forbidden' || reason === 'invalid_token' || reason === 'forbidden_read_role' || reason === 'forbidden_comment_role' || reason === 'invalid_role') {
+          toast(postErrorText(reason), 'error');
+        } else toast(postErrorText(reason), 'error');
       } else {
-        toast('글을 등록하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+        toast(editing ? '글을 수정하지 못했어요. 잠시 후 다시 시도해 주세요.' : '글을 등록하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
       }
     }
   }
@@ -10888,8 +12689,11 @@
       openAuth('login');
       return;
     }
-    if (isWriteBlocked(state.category) || !canAccessCategory(state.category)) {
-      toast('이 게시판은 읽기 전용이에요. 글쓰기가 허용된 게시판에 글을 써 주세요.', 'error');
+    if (isWriteBlocked(state.category) || !canAccessCategory(state.category) || !canWriteBoard(state.category)) {
+      const need = boardWriteRole(state.category);
+      toast(isWriteBlocked(state.category) || !canAccessCategory(state.category)
+        ? '이 게시판은 읽기 전용이에요. 글쓰기가 허용된 게시판에 글을 써 주세요.'
+        : `이 게시판은 ${BT_ROLE_LABEL[need] || need} 이상만 글을 쓸 수 있어요.`, 'error');
       return;
     }
     if (state.category === '자료실') openResourceCompose();
@@ -11738,6 +13542,24 @@
     $('boardDescInput').addEventListener('input', () => {
       $('boardAddError').textContent = '';
     });
+    /* v2.15.0 게시판 추가 폼: 최대 이미지 개수 스테퍼 */
+    ['boardMaxImagesMinus', 'boardMaxImagesPlus'].forEach((id) => {
+      const b = $(id);
+      if (!b) return;
+      b.addEventListener('click', () => {
+        const input = $('boardMaxImagesInput');
+        if (!input || input.disabled) return;
+        const cur = Number(input.value) || 5;
+        input.value = String(Math.max(1, Math.min(MAX_BOARD_IMAGES, cur + (id === 'boardMaxImagesPlus' ? 1 : -1))));
+        $('boardAddError').textContent = '';
+      });
+    });
+    const boardMaxInput = $('boardMaxImagesInput');
+    if (boardMaxInput) boardMaxInput.addEventListener('input', () => { $('boardAddError').textContent = ''; });
+    ['boardReadRoleInput', 'boardWriteRoleInput', 'boardCommentRoleInput'].forEach((id) => {
+      const el = $(id);
+      if (el) el.addEventListener('change', () => { $('boardAddError').textContent = ''; });
+    });
     $('boardList').addEventListener('click', handleBoardListClick);
     $('boardList').addEventListener('change', (event) => {
       const sel = event.target && event.target.closest ? event.target.closest('select[data-board-parent]') : null;
@@ -11749,6 +13571,7 @@
     const boardOverlayEl = $('boardOverlay');
     if (boardOverlayEl) {
       boardOverlayEl.addEventListener('submit', handleBoardRenameSubmit);
+      boardOverlayEl.addEventListener('submit', handleBoardSettingsSubmit);
       boardOverlayEl.addEventListener('input', (event) => {
         const t = event.target;
         if (!t || !t.classList || !t.classList.contains('board-rename-input')) return;
@@ -11812,6 +13635,71 @@
     $('composeCancel').addEventListener('click', closeCompose);
     $('composeForm').addEventListener('submit', handleComposeSubmit);
     $('composeFileInput').addEventListener('change', (event) => handleFilePicked('compose', event.target.files));
+    /* v2.15.0: 다중 이미지 업로더 · 링크 · 개별 권한 */
+    const composeImageInput = $('composeImageInput');
+    if (composeImageInput) composeImageInput.addEventListener('change', (event) => handleComposeImagesPicked(event.target.files));
+    const composeImageAddLabel = $('composeImageAddLabel');
+    if (composeImageAddLabel) {
+      composeImageAddLabel.addEventListener('click', (event) => {
+        if (state.composeImages.length >= composeImageCap()) {
+          event.preventDefault();
+          const err = $('composeImageError');
+          if (err) err.textContent = `이미지는 최대 ${composeImageCap()}장까지 올릴 수 있어요.`;
+        }
+      });
+    }
+    const composeReadSel = $('composeReadRole');
+    if (composeReadSel) composeReadSel.addEventListener('change', () => {
+      state.composeReadRole = composeReadSel.value || '';
+      syncComposePermissionUI();
+    });
+    const composeCommentSel = $('composeCommentRole');
+    if (composeCommentSel) composeCommentSel.addEventListener('change', () => {
+      state.composeCommentRole = composeCommentSel.value || '';
+      syncComposePermissionUI();
+    });
+    ['composeLinkUrl', 'composeLinkLabel'].forEach((id) => {
+      const el = $(id);
+      if (!el) return;
+      el.addEventListener('input', () => {
+        el.classList.remove('invalid');
+        const err = $(id === 'composeLinkUrl' ? 'composeLinkUrlError' : 'composeLinkLabelError');
+        if (err) err.textContent = '';
+        updateComposeLinkPreview();
+      });
+    });
+    /* v2.15.0: 채팅 게시판 한줄 전송 */
+    const chatComposerForm = $('chatComposer');
+    if (chatComposerForm) chatComposerForm.addEventListener('submit', handleChatSend);
+    /* v2.15.0: 이미지 라이트박스 */
+    const lightboxEl = $('lightboxOverlay');
+    if (lightboxEl) {
+      $('lightboxClose').addEventListener('click', closeLightbox);
+      $('lightboxPrev').addEventListener('click', (event) => { event.stopPropagation(); stepLightbox(-1); });
+      $('lightboxNext').addEventListener('click', (event) => { event.stopPropagation(); stepLightbox(1); });
+      lightboxEl.addEventListener('click', (event) => {
+        if (event.target === lightboxEl) closeLightbox();
+      });
+      const lbStage = $('lightboxStage');
+      if (lbStage) lbStage.addEventListener('click', (event) => { if (event.target === lbStage) closeLightbox(); });
+    }
+    /* v2.15.0: 메인 히어로 문구 수정 (관리자 전용) */
+    ['heroEditBtn', 'heroEditBtnPc'].forEach((id) => {
+      const b = $(id);
+      if (b) b.addEventListener('click', (event) => { event.stopPropagation(); openSiteSettings(); });
+    });
+    const ssClose = $('ssClose');
+    if (ssClose) ssClose.addEventListener('click', () => closeOverlay($('siteSettingsOverlay')));
+    const ssCancel = $('ssCancel');
+    if (ssCancel) ssCancel.addEventListener('click', () => closeOverlay($('siteSettingsOverlay')));
+    const ssSave = $('ssSave');
+    if (ssSave) ssSave.addEventListener('click', saveSiteSettingsFromModal);
+    const ssDefaults = $('ssDefaults');
+    if (ssDefaults) ssDefaults.addEventListener('click', () => { fillSiteSettingsDefaults(); saveSiteSettingsFromModal(); });
+    ['ssEyebrow', 'ssTitle', 'ssAccent', 'ssRest', 'ssDesc'].forEach((id) => {
+      const el = $(id);
+      if (el) el.addEventListener('input', () => { const err = $('ssError'); if (err) err.textContent = ''; });
+    });
     $('postTitle').addEventListener('input', () => {
       $('postTitle').classList.remove('invalid');
       $('postTitleError').textContent = '';
@@ -11879,7 +13767,7 @@
     $('recipeRows').addEventListener('change', () => { $('recipeItemsError').textContent = ''; });
 
     /* 상세 화면 */
-    $('backBtn').addEventListener('click', goBackToFeed);
+    $('backBtn').addEventListener('click', returnToList);
     $('deletePostBtn').addEventListener('click', requestDeletePost);
     $('editPostBtn').addEventListener('click', () => {
       const d = state.detail;
@@ -11892,11 +13780,12 @@
         toast('작성자만 수정할 수 있어요.', 'error');
         return;
       }
-      if (!isRecipePost(d.post)) {
-        toast('수정은 레시피 글에서만 할 수 있어요.', 'error');
-        return;
+      if (isRecipePost(d.post)) {
+        openRecipeCompose({ post: d.post });
+      } else {
+        // v2.15.0: 일반·이미지·링크·채팅 글도 글쓰기 모달에서 수정 (이미지·링크·개별 권한 포함)
+        openCompose({ editPost: d.post });
       }
-      openRecipeCompose({ post: d.post });
     });
 
     /* 삭제 확인 */
@@ -11919,6 +13808,7 @@
       ['compOverlay', closeCompetitorPopup],
       ['subOverlay', () => closeOverlay($('subOverlay'))],
       ['consentOverlay', closeConsentModal],
+      ['siteSettingsOverlay', () => closeOverlay($('siteSettingsOverlay'))],
       ['confirmOverlay', closeConfirm]
     ].forEach(([id, fn]) => {
       $(id).addEventListener('click', (event) => {
@@ -12053,11 +13943,25 @@
 
     window.addEventListener('popstate', () => {
       const id = parsePostHash();
-      if (id != null) openDetail(id);
-      else showFeedView();
+      if (id != null) {
+        openDetail(id);
+      } else {
+        // 브라우저 뒤로가기로 상세를 벗어날 때도 방금 보던 글로 돌아가 강조합니다.
+        if (state.currentPostId != null && !$('detailView').hidden) {
+          state.lastViewedPostId = state.currentPostId;
+          state.returnFocusPostId = state.currentPostId;
+        }
+        showFeedView();
+      }
     });
 
     document.addEventListener('keydown', (event) => {
+      // v2.15.0 이미지 라이트박스: ←/→ 넘기기 · Esc 닫기
+      if (state.lightbox && $('lightboxOverlay') && !$('lightboxOverlay').hidden) {
+        if (event.key === 'ArrowLeft') { event.preventDefault(); stepLightbox(-1); return; }
+        if (event.key === 'ArrowRight') { event.preventDefault(); stepLightbox(1); return; }
+        if (event.key === 'Escape') { event.preventDefault(); closeLightbox(); return; }
+      }
       if (event.key !== 'Escape') return;
       if (document.querySelector('.chip-item.open')) {
         closeChipDropdowns();
@@ -12104,6 +14008,7 @@
     applySidebarCollapsed(readStoredSidebarCollapsed());
     applyInitialViewMode();
     await loadTabLabels();
+    await loadSiteSettings();
     if (window.BOSS_STORE_CONTROL) {
       window.BOSS_STORE_CONTROL.mount({
         getSession: () => state.session,
@@ -12165,6 +14070,7 @@
 
     // 관리자 로그인 상태이면 경쟁 매장 순위 팝업을 자동으로 한 번 띄웁니다 (24시간 숨김 저장 시 생략)
     maybeAutoShowCompetitorPopup();
+    state.initDone = true;
   }
 
   // 디버그/테스트용 핸들 (앱 동작에는 영향 없음, 민감 정보 없음)
@@ -12217,7 +14123,7 @@
     updateLayout: () => updateLayoutMode({ force: true }),
     mobileGroups: () => mobileNavGroups(currentRole()).map((g) => ({ key: g.key, label: g.label, items: countNavNodes(g.items) })),
     sidebarGroups: () => sidebarNavGroups(currentRole()).map((g) => ({ key: g.key, label: g.label, items: countNavNodes(g.items) })),
-    version: '2.14.8'
+    version: '2.15.0'
   };
 
   init().catch((err) => {
