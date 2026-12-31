@@ -1522,3 +1522,300 @@ body.lightbox-open { overflow: hidden; }
   .bt-row.post-return-highlight,
   .recipe-card.post-return-highlight { animation: none !important; outline: 2px solid var(--brand); }
 }
+
+/* =========================================================
+   v2.16.0 정렬·내 글만 · 🔔 새 댓글 알림 · 🔗 링크 복사 · 새 버전 배너
+   ========================================================= */
+
+/* ---------- 목록 정렬 칩 + 내 글만 토글 ---------- */
+.feed-sort { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0; }
+.feed-sort[hidden] { display: none !important; }
+.fs-chip {
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 28px; padding: 0 10px;
+  border: 1px solid var(--line); border-radius: 999px;
+  background: var(--surface-2); color: var(--muted);
+  font-size: 12px; font-weight: 700; line-height: 1; white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.fs-chip:hover { color: var(--ink); border-color: color-mix(in srgb, var(--ink) 28%, var(--line)); }
+.fs-chip.is-active {
+  background: var(--chip-active-bg); color: var(--chip-active-ink);
+  border-color: var(--chip-active-bg); font-weight: 800;
+}
+.fs-chip--mine.is-active {
+  background: var(--brand); color: #fff; border-color: var(--brand);
+}
+.fs-sep { width: 1px; height: 16px; margin: 0 2px; background: var(--line); flex: 0 0 auto; }
+body:not(.bt-mobile) .feed-toolbar { align-items: center; }
+body:not(.bt-mobile) #feedSort { order: 1; margin-left: 10px; }
+body:not(.bt-mobile) .feed-count { order: 2; }
+body.bt-mobile .feed-toolbar { flex-wrap: wrap; align-items: center; row-gap: 8px; }
+body.bt-mobile #feedSort {
+  order: 3; flex: 1 0 100%; flex-wrap: nowrap;
+  overflow-x: auto; -webkit-overflow-scrolling: touch;
+  padding: 1px 0 2px; scrollbar-width: none;
+}
+body.bt-mobile #feedSort::-webkit-scrollbar { display: none; }
+body.bt-mobile .fs-chip { height: 34px; padding: 0 12px; font-size: 12.5px; flex: 0 0 auto; }
+body.bt-mobile .fs-sep { height: 20px; }
+
+/* ---------- 상세 🔗 링크 복사 버튼 ---------- */
+.ghost-copy {
+  display: inline-flex; align-items: center; gap: 3px;
+  height: 34px; padding: 0 11px;
+  border: 1px solid var(--line); border-radius: 10px;
+  background: var(--surface); color: var(--ink-2);
+  font-size: 13px; font-weight: 700; white-space: nowrap;
+  transition: color 0.12s ease, background 0.12s ease, border-color 0.12s ease;
+}
+.ghost-copy:hover { color: var(--ink); background: var(--surface-2); border-color: var(--brand); }
+.ghost-copy:active { transform: scale(0.97); }
+.ghost-copy[hidden] { display: none !important; }
+body.bt-mobile .ghost-copy { height: 36px; padding: 0 10px; font-size: 12.5px; }
+body.bt-mobile .detail-topbar-actions { gap: 4px; }
+
+/* ---------- 🔔 새 댓글 알림 버튼 + 빨간 배지 ---------- */
+.notif-btn { position: relative; }
+.notif-btn[hidden] { display: none !important; }
+.notif-btn.has-unseen { border-color: color-mix(in srgb, #E23744 55%, var(--line)); color: var(--ink); }
+.notif-badge {
+  position: absolute; top: -5px; right: -5px;
+  min-width: 18px; height: 18px; padding: 0 5px;
+  border-radius: 999px;
+  background: #E23744; color: #fff;
+  font-size: 10.5px; font-weight: 800; line-height: 18px; text-align: center;
+  box-shadow: 0 0 0 2px var(--surface);
+  pointer-events: none;
+}
+.notif-badge[hidden] { display: none !important; }
+
+/* ---------- 알림 패널 (PC: 버튼 아래 드롭다운 / 모바일: 하단 시트) ---------- */
+.notif-panel {
+  position: fixed; z-index: 300; top: 60px; right: 12px;
+  width: min(360px, calc(100vw - 16px));
+  max-height: min(70vh, 520px);
+  display: flex; flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--line-strong, var(--line));
+  border-radius: 16px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.38);
+  opacity: 0; transform: translateY(-6px);
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+.notif-panel[hidden] { display: none !important; }
+.notif-panel.open { opacity: 1; transform: translateY(0); }
+.notif-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 12px 10px 10px 14px;
+  border-bottom: 1px solid var(--line);
+  flex: 0 0 auto;
+}
+.notif-head-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.notif-title { font-size: 13.5px; font-weight: 800; color: var(--ink); }
+.notif-count { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.notif-head-actions { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.notif-action {
+  height: 30px; padding: 0 10px; border-radius: 9px;
+  border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-2);
+  font-size: 11.5px; font-weight: 700; white-space: nowrap;
+}
+.notif-action:hover:not(:disabled) { color: var(--ink); border-color: var(--brand); }
+.notif-action:disabled { opacity: 0.45; cursor: default; }
+.notif-close { width: 30px; height: 30px; border-radius: 9px; font-size: 12px; }
+.notif-list {
+  overflow-y: auto; padding: 6px;
+  display: flex; flex-direction: column; gap: 4px;
+  min-height: 0;
+}
+.notif-item {
+  display: flex; flex-direction: column; gap: 3px;
+  width: 100%; padding: 9px 10px;
+  border-radius: 11px; border: 1px solid transparent;
+  background: transparent; color: var(--ink-2);
+  text-align: left; cursor: pointer;
+}
+.notif-item:hover { background: var(--surface-2); }
+.notif-item.is-unseen {
+  background: color-mix(in srgb, var(--brand) 8%, var(--surface));
+  border-color: color-mix(in srgb, var(--brand) 22%, var(--line));
+}
+.notif-item-top { display: flex; align-items: center; gap: 6px; font-size: 11.5px; min-width: 0; }
+.notif-dot { width: 7px; height: 7px; border-radius: 50%; background: #E23744; flex: 0 0 auto; }
+.notif-item-author { font-weight: 800; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.notif-item-top .time { margin-left: auto; flex: 0 0 auto; font-size: 10.5px; font-weight: 600; color: var(--muted); }
+.notif-item-title { font-size: 12px; font-weight: 700; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.notif-item-body {
+  font-size: 12px; color: var(--muted); line-height: 1.45;
+  overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  word-break: break-word;
+}
+.notif-empty { margin: 0; padding: 22px 14px 26px; text-align: center; font-size: 12.5px; color: var(--muted); }
+.notif-empty[hidden] { display: none !important; }
+body.bt-mobile .notif-panel {
+  left: 10px; right: 10px !important; top: auto !important;
+  bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  width: auto; max-height: 70vh; transform: translateY(14px);
+}
+body.bt-mobile .notif-panel.open { transform: translateY(0); }
+body.bt-mobile .notif-item { min-height: 48px; }
+body.bt-mobile .notif-action { height: 34px; }
+body.bt-mobile .notif-close { width: 34px; height: 34px; }
+
+/* 알림에서 연 댓글 잠깐 강조 */
+.comment.comment-highlight { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: 12px; }
+
+/* ---------- 새 버전 업데이트 슬림 배너 ---------- */
+.update-banner {
+  position: fixed; left: 50%; z-index: 260;
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  transform: translate(-50%, 16px);
+  display: flex; align-items: center; gap: 8px;
+  max-width: calc(100vw - 20px);
+  padding: 8px 8px 8px 14px;
+  border-radius: 999px;
+  background: var(--chip-active-bg); color: var(--chip-active-ink);
+  border: 1px solid var(--line-strong, var(--line));
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.4);
+  font-size: 12.5px; font-weight: 700;
+  opacity: 0; transition: opacity 0.2s ease, transform 0.2s ease;
+}
+.update-banner[hidden] { display: none !important; }
+.update-banner.is-on { opacity: 1; transform: translate(-50%, 0); }
+.update-banner-ic { font-size: 14px; line-height: 1; }
+.update-banner-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.update-banner-btn {
+  height: 32px; padding: 0 13px; border: none; border-radius: 999px;
+  background: var(--brand); color: #fff;
+  font-size: 12px; font-weight: 800; white-space: nowrap; flex: 0 0 auto;
+}
+.update-banner-btn:hover { filter: brightness(1.08); }
+.update-banner-btn:disabled { opacity: 0.7; }
+.update-banner-close {
+  width: 28px; height: 28px; border: none; border-radius: 50%;
+  background: transparent; color: inherit; opacity: 0.65; font-size: 12px; flex: 0 0 auto;
+}
+.update-banner-close:hover { opacity: 1; }
+@media (max-width: 360px) {
+  .update-banner { font-size: 11.5px; gap: 6px; padding-left: 11px; }
+  .update-banner-btn { padding: 0 10px; font-size: 11.5px; }
+}
+
+/* =========================================================
+   v2.16.0 ‘최신 글’ 컴팩트 목록 — 한 화면에 약 10개
+   · 사진 없는 일반 글·레시피 글만 슬림(.post-card--slim / .bt-row--slim)
+   · 이미지 게시판·사진 있는 글은 기존 큰 미리보기 그대로
+   ========================================================= */
+
+/* ---------- 모바일 슬림 카드: 2줄(약 58~64px) ---------- */
+body.bt-mobile .post-card--slim {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "top top"
+    "title foot";
+  align-items: center;
+  column-gap: 8px; row-gap: 3px;
+  min-height: 58px;
+  padding: 8px 12px;
+  border-radius: 13px;
+}
+body.bt-mobile .post-card--slim:hover { transform: none; }
+body.bt-mobile .post-card--slim .card-top { grid-area: top; gap: 6px; min-height: 0; }
+body.bt-mobile .post-card--slim .card-top-left { gap: 4px; flex-wrap: nowrap; min-width: 0; overflow: hidden; }
+body.bt-mobile .post-card--slim .cat-badge { height: 18px; padding: 0 7px; font-size: 10px; font-weight: 800; }
+body.bt-mobile .post-card--slim .pin-line { font-size: 9.5px; gap: 2px; }
+body.bt-mobile .post-card--slim .perm-badges { gap: 3px; }
+body.bt-mobile .post-card--slim .perm-badge { height: 18px; padding: 0 5px; font-size: 9px; }
+body.bt-mobile .post-card--slim .notice-toggle { height: 20px; padding: 0 6px 0 4px; font-size: 9.5px; flex: 0 0 auto; }
+body.bt-mobile .post-card--slim .notice-toggle-box { width: 12px; height: 12px; }
+body.bt-mobile .post-card--slim .card-top > .time { font-size: 10px; flex: 0 0 auto; }
+body.bt-mobile .post-card--slim .card-title {
+  grid-area: title;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.3;
+  -webkit-line-clamp: 1;
+  min-width: 0;
+}
+body.bt-mobile .post-card--slim .card-body { display: none; }
+body.bt-mobile .post-card--slim .card-body--one {
+  grid-area: title; margin: 0; display: block;
+  font-size: 12.5px; line-height: 1.35;
+  -webkit-line-clamp: 1; display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden;
+}
+body.bt-mobile .post-card--slim .card-foot {
+  grid-area: foot;
+  margin: 0; gap: 6px; justify-content: flex-end; flex: 0 0 auto;
+}
+body.bt-mobile .post-card--slim .author { gap: 4px; }
+body.bt-mobile .post-card--slim .author .avatar { width: 18px !important; height: 18px !important; font-size: 9px !important; }
+body.bt-mobile .post-card--slim .author-name { font-size: 10.5px; max-width: 64px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body.bt-mobile .post-card--slim .author-badge { display: none; }
+body.bt-mobile .post-card--slim .card-actions { gap: 4px; }
+body.bt-mobile .post-card--slim .like-btn { height: 24px; padding: 0 6px; font-size: 10.5px; gap: 3px; }
+body.bt-mobile .post-card--slim .like-btn svg { width: 12px; height: 12px; }
+body.bt-mobile .post-card--slim .meta-item { height: 24px; padding: 0 6px; font-size: 10.5px; gap: 3px; }
+body.bt-mobile .post-card--slim .meta-item svg { width: 12px; height: 12px; }
+body.bt-mobile .post-card--slim .card-file { margin-top: 0; padding: 3px 6px; font-size: 10.5px; gap: 5px; }
+body.bt-mobile .post-card--slim .link-shortcut { height: 24px; margin: 0; padding: 0 8px; font-size: 10.5px; flex: 0 0 auto; }
+body.bt-mobile .post-card--slim.link-board-card { grid-template-areas: "top top" "title foot" "link link"; }
+body.bt-mobile .post-card--slim .link-shortcut--card { grid-area: link; justify-self: start; margin-top: 2px; }
+body.bt-mobile #feedList.bt-cards { gap: 6px; }
+
+/* 레시피 슬림: 재료 칩·메모는 숨기고 재료 개수·기준만 한 줄 */
+body.bt-mobile .post-card--slim-recipe { grid-template-areas: "top top" "title foot" "meta meta"; row-gap: 2px; }
+body.bt-mobile .post-card--slim-recipe .recipe-card-meta { grid-area: meta; margin: 0; gap: 4px; }
+body.bt-mobile .post-card--slim-recipe .recipe-pill { height: 17px; padding: 0 6px; font-size: 9.5px; }
+body.bt-mobile .post-card--slim-recipe .recipe-card-chips,
+body.bt-mobile .post-card--slim-recipe .recipe-card-memo { display: none; }
+
+/* ---------- PC 테이블 행 슬림: 약 42px ---------- */
+body:not(.bt-mobile) .bt-row--slim { padding-top: 6px; padding-bottom: 6px; min-height: 42px; }
+body:not(.bt-mobile) .bt-row--slim .cell-badge { flex-direction: row; align-items: center; gap: 4px; flex-wrap: nowrap; overflow: hidden; }
+body:not(.bt-mobile) .bt-row--slim .perm-badges { flex-wrap: nowrap; overflow: hidden; }
+body:not(.bt-mobile) .bt-row--slim .cat-badge { height: 20px; padding: 0 7px; font-size: 10.5px; }
+body:not(.bt-mobile) .bt-row--slim .row-title { font-size: 13.5px; }
+body:not(.bt-mobile) .bt-row--slim .row-excerpt { display: none; }
+body:not(.bt-mobile) .bt-row--slim .note-line { font-size: 9.5px; }
+body:not(.bt-mobile) .bt-row--slim .perm-badge { height: 18px; font-size: 9.5px; }
+body:not(.bt-mobile) .bt-row--slim .notice-toggle { height: 20px; margin-top: 0; }
+body:not(.bt-mobile) .bt-row--slim .cell-author .mini-av { width: 16px; height: 16px; font-size: 8.5px; }
+body:not(.bt-mobile) .bt-row--slim .link-shortcut--row { height: 20px; font-size: 10px; margin-top: 2px; }
+body:not(.bt-mobile) .bt-row--slim.chat-card .row-excerpt,
+body:not(.bt-mobile) .bt-row--slim .row-excerpt--chat { display: -webkit-box; }
+
+/* ---------- 7일 판매 접기/펼치기 ---------- */
+.main-sales-summary {
+  display: inline-flex; align-items: center;
+  max-width: 100%;
+  height: 28px; padding: 0 10px;
+  border-radius: 999px;
+  background: var(--surface-2); border: 1px solid var(--line);
+  font-size: 11.5px; font-weight: 700; color: var(--ink-2);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.main-sales-summary[hidden] { display: none !important; }
+.main-sales-collapse {
+  height: 32px; padding: 0 11px;
+  border: 1px solid var(--line); border-radius: 999px;
+  background: var(--surface); color: var(--ink-2);
+  font-size: 11.5px; font-weight: 700; white-space: nowrap;
+  transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+}
+.main-sales-collapse:hover { color: var(--ink); border-color: var(--brand); background: var(--surface-2); }
+.main-sales.is-collapsed .main-sales-grid { display: none !important; }
+.main-sales.is-collapsed { padding-bottom: 10px; }
+.main-sales.is-collapsed .main-sales-head { margin-bottom: 0; }
+.main-sales.is-collapsed .main-sales-eyebrow { display: none; }
+body.bt-mobile .main-sales-collapse { height: 30px; padding: 0 9px; font-size: 11px; }
+body.bt-mobile .main-sales-summary { height: 26px; font-size: 11px; padding: 0 8px; }
+/* 접힘 요약은 모바일에서 버튼 줄 위에 전체 폭 한 줄로 */
+body.bt-mobile .main-sales-head-actions,
+body.mobile-view .main-sales-head-actions { flex-wrap: wrap; row-gap: 8px; }
+body.bt-mobile .main-sales-summary,
+body.mobile-view .main-sales-summary { flex: 1 0 100%; justify-content: flex-start; height: auto; min-height: 26px; padding: 5px 9px; white-space: normal; line-height: 1.35; }
+body.bt-mobile .main-sales.is-collapsed .main-sales-head,
+body.mobile-view .main-sales.is-collapsed .main-sales-head { align-items: flex-start; }

@@ -1218,6 +1218,7 @@
     const updated = document.getElementById('mainSalesUpdated');
     if (!DATA) {
       renderMainPlaceholder(LOADING_NOTICE);
+      renderMainSummary();
       return;
     }
     if (updated) {
@@ -1226,6 +1227,22 @@
     }
     renderMainCard('baemin', DATA.baemin);
     renderMainCard('coupang', DATA.coupang);
+    renderMainSummary();
+  }
+
+  /* v2.16.0 접힘 상태일 때 보여 줄 한 줄 요약 — "배민 96,000원(6건) · 쿠팡 36,800원(2건)" */
+  function mainLatestLine(key) {
+    if (!DATA) return '';
+    const days = extractDailyDays(DATA[key]);
+    const a = analyzeDailyDays(days);
+    if (!a) return '';
+    return `${MAIN_PLATFORM_LABEL[key]} ${fmtWon(a.latest.amount)}(${fmtNum(a.latest.count)}건)`;
+  }
+  function renderMainSummary() {
+    const box = document.getElementById('mainSalesSummary');
+    if (!box) return;
+    const parts = [mainLatestLine('baemin'), mainLatestLine('coupang')].filter(Boolean);
+    box.textContent = parts.length ? parts.join(' · ') : '매출 데이터 없음';
   }
 
   /* ===================== 안내 문구 (데이터 없음 / 초기화 전) ===================== */
@@ -1276,7 +1293,7 @@
   }
 
   window.BOSS_DASHBOARD = {
-    version: '2.15.2',
+    version: '2.16.0',
     setupNotice: SETUP_NOTICE,
     loadingNotice: LOADING_NOTICE,
     expiredNotice: EXPIRED_NOTICE,
@@ -1290,7 +1307,7 @@
     setCombinedLabel,
     hasData: () => Boolean(DATA)
   };
-  window.__BOSS_TALK_DASH__ = { version: '2.15.2', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE) };
+  window.__BOSS_TALK_DASH__ = { version: '2.16.0', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE), mainSummary: () => (document.getElementById('mainSalesSummary') || {}).textContent || '' };
 
   /* 시작 상태: 데이터 로드 전 — 로딩 안내 문구 */
   clearData();

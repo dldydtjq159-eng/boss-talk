@@ -48,6 +48,8 @@
   const STORAGE_BUCKET = String(UPLOAD_CFG.bucket || 'boss-talk-files');
 
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
+  // v2.16.0 새 버전 자동 알림 배너 — 이 스크립트가 실행 중인 버전과 배포된 index.html 의 버전을 비교합니다
+  const APP_VERSION = '2.16.0';
 
   /* ===================== 게시판(카테고리) =====================
      · 고정 시스템 탭: 전체 / 원가율 계산 / 매장 ON·OFF / 배민 / 쿠팡 / 자료실 (삭제 불가)
@@ -121,6 +123,11 @@
   const IMAGE_MAX_DIM = 1280;
   const IMAGE_QUALITY = 0.74;
   const IMAGE_MAX_DATAURL = 1400000;
+  // v2.16.0 목록용 가벼운 썸네일(최대 480px · 품질 0.68). dataUrl(상세/라이트박스)과 분리해 저장합니다
+  const THUMB_MAX_DIM = 480;
+  const THUMB_QUALITY = 0.68;
+  const THUMB_MAX_DATAURL = 300000;   // 서버 bt_clean_images 상한(400000자)보다 여유 있게
+  const IMAGES_TOTAL_MAX = 5200000;   // 글 한 건의 images 전체(dataUrl + thumb) 합계 상한(자) — 서버 요청 크기 보호
   const LINK_LABEL_MAX = 40;
   const SITE_SETTINGS_LABEL = 'bossTalk.siteSettings.v1';
 
@@ -513,7 +520,9 @@
     reviewAuto: 'bossTalk.reviewAuto.v1',
     sidebarCollapsed: 'bossTalk.sbCollapsed.v1',
     sidebarGroupsCollapsed: 'bossTalk.sbGroupsCollapsed.v1',
-    adminSecurity: 'bossTalk.adminSecurity.v1'
+    adminSecurity: 'bossTalk.adminSecurity.v1',
+    mainSalesCollapsed: 'bossTalk.mainSalesCollapsed.v1',
+    seenCommentsPrefix: 'bossTalk.seenComments.v1.'
   };
 
   /* ===================== DOM 헬퍼 ===================== */
@@ -890,21 +899,44 @@
   function validImageDataUrl(url) {
     return /^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(String(url || ''));
   }
+  // v2.16.0: 목록 카드·테이블 행·갤러리에는 가벼운 thumb(480px)을, 상세·라이트박스에는 원본 dataUrl을 사용합니다
+  //          (기존 글처럼 thumb 이 없으면 dataUrl 로 자연스럽게 대체)
+  function imageThumbOf(im) {
+    if (!im) return '';
+    const t = typeof im.thumb === 'string' ? im.thumb : '';
+    if (t && /^data:image\/[a-z0-9.+-]+;base64,/i.test(t)) return t;
+    return String(im.dataUrl || '');
+  }
+  function imagesTotalChars(list) {
+    return (Array.isArray(list) ? list : []).reduce((sum, im) => {
+      if (!im) return sum;
+      return sum + String(im.dataUrl || '').length + (typeof im.thumb === 'string' ? im.thumb.length : 0);
+    }, 0);
+  }
   function cleanImagesInput(rawList, maxImages) {
     const list = Array.isArray(rawList) ? rawList : [];
     const cap = Math.max(1, Math.min(MAX_IMAGE_LIMIT, Number(maxImages) || 5));
     if (list.length > cap) throw apiError('too_many_images');
-    return list.map((im) => {
+    const out = list.map((im) => {
       const url = String((im && im.dataUrl) || '');
       if (!validImageDataUrl(url)) throw apiError('invalid_image');
       if (url.length > IMAGE_MAX_DATAURL) throw apiError('image_too_large');
-      return {
+      const item = {
         name: String((im && im.name) || '').slice(0, 80),
         dataUrl: url,
         width: Number(im && im.width) || 0,
         height: Number(im && im.height) || 0
       };
+      const thumb = typeof (im && im.thumb) === 'string' ? im.thumb : '';
+      if (thumb) {
+        if (!validImageDataUrl(thumb)) throw apiError('invalid_image');
+        if (thumb.length > THUMB_MAX_DATAURL) throw apiError('image_too_large');
+        item.thumb = thumb;
+      }
+      return item;
     });
+    if (imagesTotalChars(out) > IMAGES_TOTAL_MAX) throw apiError('images_total_too_large');
+    return out;
   }
   function postErrorText(reason) {
     switch (reason) {
@@ -915,6 +947,7 @@
       case 'invalid_body': return '본문을 입력해 주세요.';
       case 'too_many_images': return '이미지가 너무 많아요. 게시판 최대 장수를 넘었어요.';
       case 'image_too_large': return '이미지 한 장의 용량이 너무 커요. 더 작은 사진으로 올려 주세요.';
+      case 'images_total_too_large': return '이미지 전체 용량이 너무 커요. 사진 수를 줄이거나 더 작은 사진으로 올려 주세요.';
       case 'invalid_image': return '이미지 파일만 올릴 수 있어요.';
       case 'invalid_link_url': return '링크는 http:// 또는 https:// 주소만 넣을 수 있어요.';
       case 'invalid_link_label': return '링크 이름은 40자까지 입력할 수 있어요.';
@@ -942,41 +975,69 @@
     if (cr) out.push({ icon: '💬', text: `${BT_ROLE_SHORT[cr]} 댓글`, cls: 'comment' });
     return out;
   }
-  // 업로드한 사진을 최대 1280px · JPEG 로 줄여 dataUrl 로 만듭니다 (용량 절감)
+  // v2.16.0: 한 장의 원본 이미지를 지정 크기·품질의 JPEG dataUrl 로 그립니다
+  function renderJpegDataUrl(img, maxDim, quality) {
+    const nw = img.naturalWidth || img.width || 1;
+    const nh = img.naturalHeight || img.height || 1;
+    const scale = Math.min(1, maxDim / Math.max(nw, nh));
+    const w = Math.max(1, Math.round(nw * scale));
+    const h = Math.max(1, Math.round(nh * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    return { url: canvas.toDataURL('image/jpeg', quality), width: w, height: h };
+  }
+  function loadImageFromSrc(src) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(apiError('invalid_image'));
+      img.src = src;
+    });
+  }
+  // 업로드한 사진을 최대 1280px · JPEG dataUrl(상세용) + 최대 480px · JPEG thumb(목록용)으로 만듭니다
   function compressImageFile(file) {
     return new Promise((resolve, reject) => {
       const url = URL.createObjectURL(file);
       const img = new Image();
       img.onload = () => {
         try {
-          const nw = img.naturalWidth || img.width || 1;
-          const nh = img.naturalHeight || img.height || 1;
-          const attempts = [
+          // 상세용: 1280px → 안 들어가면 크기·품질을 단계적으로 낮춰 1.4M자 이하로
+          const mainAttempts = [
             { max: IMAGE_MAX_DIM, q: IMAGE_QUALITY },
             { max: 1024, q: 0.64 },
-            { max: 800, q: 0.56 }
+            { max: 800, q: 0.56 },
+            { max: 640, q: 0.48 }
           ];
           let last = '';
-          let dims = { w: nw, h: nh };
-          for (const a of attempts) {
-            const scale = Math.min(1, a.max / Math.max(nw, nh));
-            const w = Math.max(1, Math.round(nw * scale));
-            const h = Math.max(1, Math.round(nh * scale));
-            const canvas = document.createElement('canvas');
-            canvas.width = w;
-            canvas.height = h;
-            const ctx = canvas.getContext('2d');
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(0, 0, w, h);
-            ctx.drawImage(img, 0, 0, w, h);
-            last = canvas.toDataURL('image/jpeg', a.q);
-            dims = { w, h };
+          let dims = { w: img.naturalWidth || 1, h: img.naturalHeight || 1 };
+          for (const a of mainAttempts) {
+            const out = renderJpegDataUrl(img, a.max, a.q);
+            last = out.url;
+            dims = { w: out.width, h: out.height };
             if (last.length <= IMAGE_MAX_DATAURL) break;
+          }
+          // 목록용 썸네일: 480px · 품질 0.68 → 안 들어가면 더 낮춰 300K자 이하로
+          let thumb = '';
+          const thumbAttempts = [
+            { max: THUMB_MAX_DIM, q: THUMB_QUALITY },
+            { max: 400, q: 0.6 },
+            { max: 320, q: 0.52 }
+          ];
+          for (const a of thumbAttempts) {
+            const t = renderJpegDataUrl(img, a.max, a.q).url;
+            if (validImageDataUrl(t) && t.length <= THUMB_MAX_DATAURL) { thumb = t; break; }
           }
           URL.revokeObjectURL(url);
           if (!validImageDataUrl(last)) { reject(apiError('invalid_image')); return; }
           if (last.length > IMAGE_MAX_DATAURL) { reject(apiError('image_too_large')); return; }
-          resolve({ name: String(file.name || 'image.jpg').slice(0, 80), dataUrl: last, width: dims.w, height: dims.h });
+          const out = { name: String(file.name || 'image.jpg').slice(0, 80), dataUrl: last, width: dims.w, height: dims.h };
+          if (thumb) out.thumb = thumb;
+          resolve(out);
         } catch (e) {
           URL.revokeObjectURL(url);
           reject(apiError('invalid_image'));
@@ -988,6 +1049,40 @@
       };
       img.src = url;
     });
+  }
+  // v2.16.0: 글 한 건의 images 전체가 상한(IMAGES_TOTAL_MAX)을 넘으면 큰 이미지부터 다시 압축해 통과시킵니다
+  async function fitComposeImagesBudget() {
+    const list = state.composeImages;
+    let guard = 0;
+    while (imagesTotalChars(list) > IMAGES_TOTAL_MAX && guard < 24) {
+      guard += 1;
+      let maxIdx = -1;
+      let maxLen = 0;
+      list.forEach((im, idx) => {
+        const l = String(im.dataUrl || '').length;
+        if (l > maxLen) { maxLen = l; maxIdx = idx; }
+      });
+      if (maxIdx < 0) break;
+      const im = list[maxIdx];
+      if (im.thumb) { delete im.thumb; continue; }
+      if (im._shrink >= 3) {
+        list.splice(maxIdx, 1);
+        continue;
+      }
+      const step = (im._shrink || 0) + 1;
+      const plans = { 1: { max: 900, q: 0.52 }, 2: { max: 720, q: 0.44 }, 3: { max: 560, q: 0.38 } };
+      const plan = plans[step];
+      try {
+        const img = await loadImageFromSrc(im.dataUrl);
+        const out = renderJpegDataUrl(img, plan.max, plan.q);
+        im.dataUrl = out.url;
+        im.width = out.width;
+        im.height = out.height;
+        im._shrink = step;
+      } catch (e) {
+        list.splice(maxIdx, 1);
+      }
+    }
   }
 
   function guessMime(name) {
@@ -1610,6 +1705,30 @@
         }));
       mapped.commentCount = comments.length;
       return { post: mapped, comments };
+    },
+
+    // v2.16.0 알림: 내 글들에 달린 댓글을 한 번에 모아옵니다(미리보기 — localStorage)
+    async listCommentsForPosts(postIds) {
+      const ids = new Set((Array.isArray(postIds) ? postIds : []).map((x) => Number(x)).filter((n) => Number.isFinite(n)));
+      if (!ids.size) return [];
+      const db = previewDb.read();
+      const role = currentRole();
+      const allowed = new Set(db.posts.filter((p) => ids.has(p.id) && !p.deleted_at && canViewPost({
+        category: normalizeCategory(p.category),
+        read_role: validRole(p.read_role, true),
+        author_id: p.author_id || ''
+      }, role)).map((p) => p.id));
+      return db.comments
+        .filter((c) => allowed.has(c.post_id))
+        .map((c) => ({
+          id: c.id,
+          post_id: c.post_id,
+          body: c.body,
+          nickname: c.nickname,
+          author_id: c.author_id || '',
+          created_at: c.created_at
+        }))
+        .sort((a, b) => (new Date(b.created_at) - new Date(a.created_at)) || (b.id - a.id));
     },
 
     async createPost(input) {
@@ -2788,6 +2907,24 @@
       };
     },
 
+    // v2.16.0 알림: 내 글들에 달린 댓글을 한 번에 모아옵니다 (RLS 상 내가 볼 수 있는 글의 댓글만 내려옴)
+    async listCommentsForPosts(postIds) {
+      const ids = (Array.isArray(postIds) ? postIds : [])
+        .map((x) => Number(x)).filter((n) => Number.isFinite(n)).slice(0, 80);
+      if (!ids.length) return [];
+      const rows = await sbRequest(
+        `/rest/v1/comments?post_id=in.(${ids.join(',')})&select=id,post_id,body,nickname,author_id,created_at&order=created_at.desc&limit=300`
+      );
+      return (rows || []).map((c) => ({
+        id: c.id,
+        post_id: c.post_id,
+        body: c.body,
+        nickname: c.nickname,
+        author_id: c.author_id || '',
+        created_at: c.created_at
+      }));
+    },
+
     async createPost(input) {
       const sess = state.session;
       if (!sess || !sess.token) throw apiError('invalid_token');
@@ -2807,7 +2944,10 @@
             p_title: input.title == null ? '' : String(input.title),
             p_body: input.body == null ? '' : String(input.body),
             p_images: Array.isArray(input.images)
-              ? input.images.map((im) => ({ name: im.name, dataUrl: im.dataUrl, width: im.width || 0, height: im.height || 0 }))
+              ? input.images.map((im) => Object.assign(
+                  { name: im.name, dataUrl: im.dataUrl, width: im.width || 0, height: im.height || 0 },
+                  typeof im.thumb === 'string' && im.thumb ? { thumb: im.thumb } : {}
+                ))
               : [],
             p_read_role: input.read_role ? String(input.read_role) : null,
             p_comment_role: input.comment_role ? String(input.comment_role) : null,
@@ -2946,7 +3086,10 @@
       };
       if (input.images !== undefined && input.images !== null) {
         payload.p_images = Array.isArray(input.images)
-          ? input.images.map((im) => ({ name: im.name, dataUrl: im.dataUrl, width: im.width || 0, height: im.height || 0 }))
+          ? input.images.map((im) => Object.assign(
+              { name: im.name, dataUrl: im.dataUrl, width: im.width || 0, height: im.height || 0 },
+              typeof im.thumb === 'string' && im.thumb ? { thumb: im.thumb } : {}
+            ))
           : [];
       }
       if (input.read_role !== undefined) {
@@ -3537,7 +3680,16 @@
     trashCount: 0,
     trashLoading: false,
     trashError: '',
-    trashBusy: false
+    trashBusy: false,
+    // v2.16.0: 정렬(최신순/좋아요순/댓글 많은순) · 내 글만 보기 · 새 댓글 알림 · 새 버전 배너
+    sortMode: 'latest',
+    mineOnly: false,
+    notifComments: [],
+    notifSeen: new Set(),
+    notifBusy: false,
+    notifPanelOpen: false,
+    pendingCommentFocus: null,
+    updateReady: null
   };
 
   /* ===================== 세션 =====================
@@ -7504,7 +7656,7 @@
     const recipe = parsed.recipe;
     const noticeInfo = noticeInfoOf(post);
     const card = document.createElement('article');
-    card.className = 'post-card recipe-card' + (noticeInfo.pinned ? ' is-notice' : '');
+    card.className = 'post-card recipe-card post-card--slim post-card--slim-recipe' + (noticeInfo.pinned ? ' is-notice' : '');
     card.tabIndex = 0;
     card.setAttribute('role', 'button');
     card.setAttribute('aria-label', `${post.category} 글: ${noticeInfo.title}`);
@@ -7545,8 +7697,7 @@
     if (recipe.memo) {
       const memo = div('card-body recipe-card-memo', recipe.memo.replace(/\s+/g, ' ').trim());
       card.append(memo);
-    }
-    if (post.file) card.append(buildCardFile(post.file));
+    }    if (post.file) card.append(buildCardFile(post.file));
 
     const foot = div('card-foot');
     const author = div('author');
@@ -8336,6 +8487,24 @@
     if (bc) bc.textContent = comments;
   }
 
+  // v2.16.0 정렬: 공지 글은 어떤 정렬에서도 항상 맨 위 · 같은 값이면 원래 순서(최신 글 먼저) 유지
+  function sortPostsForList(list, mode) {
+    const m = mode === 'likes' || mode === 'comments' ? mode : 'latest';
+    const scoreOf = (p) => (m === 'likes' ? Number(p.likeCount) || 0 : m === 'comments' ? Number(p.commentCount) || 0 : 0);
+    const arr = list.slice();
+    arr.sort((a, b) => {
+      const na = isNoticePost(a) ? 1 : 0;
+      const nb = isNoticePost(b) ? 1 : 0;
+      if (na !== nb) return nb - na;
+      if (m !== 'latest') {
+        const d = scoreOf(b) - scoreOf(a);
+        if (d) return d;
+      }
+      return 0;
+    });
+    return arr;
+  }
+
   function filteredPosts() {
     const role = currentRole();
     if (role === 'guest') return [];
@@ -8343,8 +8512,11 @@
     if (!groupKey && !canAccessCategory(state.category, role)) return [];
     const q = state.query.trim().toLowerCase();
     const groupSet = groupKey ? new Set(groupCategoryList(groupKey, role)) : null;
+    const myId = state.session ? normalizeUserId(state.session.userId) : '';
     const list = state.posts.filter((p) => {
       if (!canViewPost(p, role)) return false;
+      // v2.16.0 '내 글만' 토글 — 로그인한 내가 쓴 글만
+      if (state.mineOnly && (!myId || normalizeUserId(p.author_id) !== myId)) return false;
       if (groupSet) {
         // v2.14.1 묶음 전체 보기 — 그 묶음에 속한 게시판 글만
         if (!groupSet.has(normalizeCategory(p.category || ''))) return false;
@@ -8357,8 +8529,84 @@
       return [p.title, p.body, p.nickname, p.file ? p.file.file_name : '', recipeSearchText(p)]
         .some((t) => String(t || '').toLowerCase().includes(q));
     });
-    // 공지 고정 글은 목록 맨 위로 (그 외 순서는 그대로 유지 — 안정 정렬)
-    return list.sort((a, b) => Number(isNoticePost(b)) - Number(isNoticePost(a)));
+    // 공지 고정 글은 항상 맨 위 · 선택한 정렬(최신순/좋아요순/댓글 많은순)
+    return sortPostsForList(list, state.sortMode);
+  }
+
+  /* ===================== v2.16.0 목록 정렬 · 내 글만 보기 =====================
+     · 최신순(기본) · 좋아요순 · 댓글 많은순 — 공지 글(📌)은 어떤 정렬에서도 맨 위 고정
+     · 내 글만: 로그인한 계정이 쓴 글만(로그인 시에만 버튼 노출) · 전부 프론트엔드 처리, DB 변경 없음 */
+  const SORT_MODES = [
+    { key: 'latest', label: '최신순', title: '최신 글' },
+    { key: 'likes', label: '좋아요순', title: '좋아요 많은 글' },
+    { key: 'comments', label: '댓글 많은순', title: '댓글 많은 글' }
+  ];
+  function sortModeInfo(mode) {
+    return SORT_MODES.find((m) => m.key === mode) || SORT_MODES[0];
+  }
+  function renderSortBar() {
+    const loggedIn = Boolean(state.session && currentRole() !== 'guest');
+    const titleEl = $('feedToolbarTitle');
+    if (titleEl) titleEl.textContent = sortModeInfo(state.sortMode).title;
+    const bar = $('feedSort');
+    if (!bar) return;
+    bar.hidden = !loggedIn;
+    bar.querySelectorAll('[data-sort-mode]').forEach((btn) => {
+      const on = btn.dataset.sortMode === state.sortMode;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-pressed', String(on));
+    });
+    const mine = $('mineOnlyBtn');
+    if (mine) {
+      mine.hidden = !loggedIn;
+      mine.classList.toggle('is-active', state.mineOnly);
+      mine.setAttribute('aria-pressed', String(state.mineOnly));
+      mine.setAttribute('aria-label', state.mineOnly ? '내 글만 보기 끄기' : '내 글만 보기');
+    }
+  }
+  function setSortMode(mode) {
+    const key = mode === 'likes' || mode === 'comments' ? mode : 'latest';
+    if (state.sortMode === key) return;
+    state.sortMode = key;
+    renderFeed({ animate: false });
+  }
+  function toggleMineOnly() {
+    if (!state.session || currentRole() === 'guest') return;
+    state.mineOnly = !state.mineOnly;
+    renderFeed({ animate: false });
+    toast(state.mineOnly ? '내가 쓴 글만 보여드려요' : '모든 글을 보여드려요');
+  }
+
+  /* ===================== v2.16.0 '배민 · 쿠팡 최근 7일 판매' 접기/펼치기 =====================
+     · 접으면 7일 막대 그래프·카드 본문을 숨기고 한 줄 요약(배민 96,000원(6건) · 쿠팡 36,800원(2건))만 남깁니다.
+     · 상태는 localStorage 'bossTalk.mainSalesCollapsed.v1' 에 기억(기본 = 펼침). 새로고침·경쟁 매장 순위 버튼은 그대로 유지 */
+  function readMainSalesCollapsed() {
+    try { return localStorage.getItem(LS.mainSalesCollapsed) === '1'; } catch (e) { return false; }
+  }
+  function applyMainSalesCollapsed(collapsed) {
+    const panel = $('mainSalesPanel');
+    const on = Boolean(collapsed);
+    if (panel) panel.classList.toggle('is-collapsed', on);
+    const btn = $('mainSalesToggle');
+    if (btn) {
+      btn.textContent = on ? '펼치기 ▸' : '접기 ▾';
+      btn.setAttribute('aria-expanded', String(!on));
+      btn.setAttribute('aria-label', on ? '최근 7일 판매 펼치기' : '최근 7일 판매 접기');
+    }
+    const summary = $('mainSalesSummary');
+    if (summary) {
+      summary.hidden = !on;
+      if (on && !String(summary.textContent || '').trim()) summary.textContent = '최근 7일 판매를 접어 두고 있어요 — [펼치기]로 자세히 볼 수 있어요';
+    }
+  }
+  function isMainSalesCollapsed() {
+    const panel = $('mainSalesPanel');
+    return Boolean(panel && panel.classList.contains('is-collapsed'));
+  }
+  function toggleMainSalesCollapsed() {
+    const next = !isMainSalesCollapsed();
+    applyMainSalesCollapsed(next);
+    try { localStorage.setItem(LS.mainSalesCollapsed, next ? '1' : '0'); } catch (e) { /* 무시 */ }
   }
 
   function renderSkeletonCards(container, count) {
@@ -8451,7 +8699,8 @@
     const makeImg = (im, idx) => {
       const img = document.createElement('img');
       img.className = 'gallery-img';
-      img.src = im.dataUrl;
+      // v2.16.0: 목록 갤러리에는 가벼운 썸네일(thumb, 없으면 dataUrl)
+      img.src = imageThumbOf(im);
       img.alt = `${title} 이미지 ${idx + 1}`;
       img.loading = 'lazy';
       img.decoding = 'async';
@@ -8594,13 +8843,16 @@
     const images = postImagesOf(post);
     const btype = boardTypeOf(normalizeCategory(post.category));
     const isChat = btype === 'chat';
+    // v2.16.0 컴팩트 목록: 사진이 없는 일반 글은 슬림 카드(한 화면에 ~10개)
+    const slim = !images.length && btype !== 'image';
     const card = document.createElement('article');
     card.className = 'post-card'
       + (noticeInfo.pinned ? ' is-notice' : '')
       + (images.length ? ' has-images' : '')
       + (isChat ? ' chat-card' : '')
       + (btype === 'image' ? ' image-board-card' : '')
-      + (btype === 'link' ? ' link-board-card' : '');
+      + (btype === 'link' ? ' link-board-card' : '')
+      + (slim ? ' post-card--slim' : '');
     card.tabIndex = 0;
     card.setAttribute('role', 'button');
     card.setAttribute('aria-label', `${post.category} 글: ${noticeInfo.title}`);
@@ -8635,7 +8887,7 @@
     title.textContent = noticeInfo.title;
 
     const body = document.createElement('p');
-    body.className = 'card-body';
+    body.className = 'card-body' + (isChat ? ' card-body--one' : '');
     body.textContent = post.body;
 
     const shortcut = buildLinkShortcut(post, 'card');
@@ -8651,7 +8903,9 @@
     foot.append(author, actions);
     card.append(top);
     if (gallery) card.append(gallery);
-    card.append(title, body);
+    card.append(title);
+    // v2.16.0 슬림 카드는 본문 미리보기를 숨깁니다(채팅 글은 한 줄만 유지)
+    if (isChat) card.append(body);
     if (shortcut) card.append(shortcut);
     if (post.file) card.append(buildCardFile(post.file));
     card.append(foot);
@@ -8781,6 +9035,7 @@
     renderStats();
     updatePageHead();
     updateWriteLabels();
+    renderSortBar();
     const calcPanel = $('calcPanel');
     if (calcPanel) calcPanel.hidden = guest || state.category !== '원가율 계산';
     const baeminBanner = $('baeminBanner');
@@ -8891,9 +9146,21 @@
     else if (groupKey) countEl.textContent = `${GROUP_META[groupKey].label} 글 ${list.length}개`;
     else if (state.category === '전체') countEl.textContent = `${labelOf('전체')} 글 ${list.length}개`;
     else countEl.textContent = `${labelOf(state.category)} · ${list.length}개`;
+    if (state.mineOnly) countEl.textContent += ' · 내 글만';
 
     if (!list.length) {
       empty.hidden = false;
+      if (state.mineOnly && !q) {
+        // v2.16.0 '내 글만' — 내가 쓴 글이 없을 때
+        $('emptyTitle').textContent = '내가 쓴 글이 없어요';
+        $('emptyDesc').textContent = '이 게시판에 내가 쓴 글이 없어요. ‘내 글만’을 끄면 다른 사람 글도 볼 수 있어요.';
+        if (emptyWriteBtn) {
+          const canWriteMine = !isWriteBlocked(state.category) && canWriteBoard(state.category, role);
+          emptyWriteBtn.hidden = !canWriteMine;
+          emptyWriteBtn.textContent = state.category === RECIPE_CATEGORY ? '레시피 쓰기' : '글쓰기';
+        }
+        return;
+      }
       if (isWriteBlocked(state.category)) {
         $('emptyTitle').textContent = '이 게시판은 읽기 전용이에요';
         $('emptyDesc').textContent = state.category === '매장 ON·OFF'
@@ -10122,7 +10389,7 @@
     const info = noticeInfoOf(post);
     const images = postImagesOf(post);
     const row = document.createElement('div');
-    row.className = 'bt-row' + (info.pinned ? ' is-notice' : '') + (images.length ? ' bt-row--media' : '');
+    row.className = 'bt-row' + (info.pinned ? ' is-notice' : '') + (images.length ? ' bt-row--media' : '') + (images.length ? '' : ' bt-row--slim');
     row.setAttribute('role', 'button');
     row.tabIndex = 0;
     row.dataset.postId = String(post.id);
@@ -10160,7 +10427,8 @@
       images.slice(0, 3).forEach((im, idx) => {
         const img = document.createElement('img');
         img.className = 'row-thumb';
-        img.src = im.dataUrl;
+        // v2.16.0: PC 테이블 행 썸네일도 가벼운 thumb 우선
+        img.src = imageThumbOf(im);
         img.alt = `${info.title} 이미지 ${idx + 1}`;
         img.loading = 'lazy';
         img.decoding = 'async';
@@ -10304,6 +10572,8 @@
       state.loadError = false;
       state.dbNotReady = false;
       renderFeed({ animate: !silent });
+      // v2.16.0: 목록을 새로 읽을 때마다 내 글 새 댓글 알림도 함께 갱신
+      await loadNotifications();
     } catch (err) {
       if (isSchemaMissingError(err)) {
         state.posts = [];
@@ -10319,6 +10589,227 @@
         state.loadError = true;
         renderFeed();
       }
+    }
+  }
+
+  /* ===================== v2.16.0 내 글 새 댓글 알림 (빨간 배지 N) =====================
+     · 로그인 사용자가 쓴 글(myPosts)에 다른 사람이 단 댓글 중 아직 확인하지 않은(seen 아님) 개수
+     · posts(listPosts) + comments(listCommentsForPosts) 는 이미 클라이언트가 읽는 권한 내 데이터만 사용
+     · 본인이 단 댓글은 제외 · 읽음 표시는 localStorage 'bossTalk.seenComments.v1.{userId}' 에 댓글 id 목록으로 저장
+     · DB 스키마 변경 없음 */
+  function notifSeenKey(userId) {
+    return LS.seenCommentsPrefix + normalizeUserId(userId || '');
+  }
+  function loadSeenCommentIds(userId) {
+    const out = new Set();
+    if (!userId) return out;
+    try {
+      const raw = localStorage.getItem(notifSeenKey(userId));
+      const arr = raw ? JSON.parse(raw) : [];
+      if (Array.isArray(arr)) arr.forEach((id) => { const n = Number(id); if (Number.isFinite(n)) out.add(n); });
+    } catch (e) { /* 무시 */ }
+    return out;
+  }
+  function saveSeenCommentIds(userId, set) {
+    if (!userId) return;
+    try {
+      const arr = Array.from(set).map(Number).filter((n) => Number.isFinite(n));
+      localStorage.setItem(notifSeenKey(userId), JSON.stringify(arr.slice(-1000)));
+    } catch (e) { /* 무시 */ }
+  }
+  function myPostIdsForNotif() {
+    if (!state.session) return [];
+    const me = normalizeUserId(state.session.userId);
+    if (!me) return [];
+    return state.posts.filter((p) => normalizeUserId(p.author_id) === me).map((p) => Number(p.id));
+  }
+  function isOtherUsersComment(c) {
+    if (!state.session || !c) return false;
+    return normalizeUserId(c.author_id) !== normalizeUserId(state.session.userId);
+  }
+  function notifUnseenList() {
+    if (!state.session) return [];
+    const seen = state.notifSeen;
+    return state.notifComments.filter((c) => !seen.has(Number(c.id)) && isOtherUsersComment(c));
+  }
+  async function loadNotifications() {
+    if (!state.session || currentRole() === 'guest') {
+      state.notifComments = [];
+      state.notifSeen = new Set();
+      renderNotifications();
+      return;
+    }
+    const myIds = myPostIdsForNotif();
+    state.notifSeen = loadSeenCommentIds(state.session.userId);
+    if (!myIds.length) {
+      state.notifComments = [];
+      renderNotifications();
+      return;
+    }
+    if (state.notifBusy) return;
+    state.notifBusy = true;
+    try {
+      const rows = await api.listCommentsForPosts(myIds);
+      if (!state.session || normalizeUserId(state.session.userId) === '') return;
+      const idSet = new Set(myIds.map((n) => Number(n)));
+      state.notifComments = (Array.isArray(rows) ? rows : [])
+        .filter((c) => idSet.has(Number(c.post_id)) && isOtherUsersComment(c))
+        .sort((a, b) => (new Date(b.created_at) - new Date(a.created_at)) || (Number(b.id) - Number(a.id)));
+      renderNotifications();
+    } catch (err) {
+      console.warn('[사장님 톡] 새 댓글 알림을 불러오지 못했어요', err);
+    } finally {
+      state.notifBusy = false;
+    }
+  }
+  function renderNotifications() {
+    const unseen = notifUnseenList();
+    const count = unseen.length;
+    const label = count > 99 ? '99+' : String(count);
+    const loggedIn = Boolean(state.session && currentRole() !== 'guest');
+    [['notifBtnPc', 'notifBadgePc'], ['notifBtnMobile', 'notifBadgeMobile']].forEach(([btnId, badgeId]) => {
+      const btn = $(btnId);
+      const badge = $(badgeId);
+      if (btn) {
+        btn.hidden = !loggedIn;
+        btn.classList.toggle('has-unseen', count > 0);
+        btn.setAttribute('aria-label', count > 0 ? `새 댓글 알림 ${label}개` : '알림');
+        btn.title = count > 0 ? `내 글에 새 댓글 ${label}개` : '알림';
+      }
+      if (badge) {
+        badge.hidden = count <= 0;
+        badge.textContent = label;
+      }
+    });
+    if (state.notifPanelOpen) renderNotifPanel();
+  }
+  function notifPreviewText(text) {
+    const s = String(text || '').replace(/\s+/g, ' ').trim();
+    return s.length > 60 ? `${s.slice(0, 60)}…` : s;
+  }
+  function renderNotifPanel() {
+    const list = $('notifList');
+    const emptyEl = $('notifEmpty');
+    const countEl = $('notifCount');
+    const markAllBtn = $('notifMarkAll');
+    if (!list) return;
+    const unseen = notifUnseenList();
+    const rows = state.notifComments.slice(0, 30);
+    if (countEl) countEl.textContent = unseen.length ? `안 읽은 새 댓글 ${unseen.length}개` : '새 댓글이 없어요';
+    if (markAllBtn) markAllBtn.disabled = unseen.length === 0;
+    list.textContent = '';
+    if (!rows.length) {
+      if (emptyEl) emptyEl.hidden = false;
+      return;
+    }
+    if (emptyEl) emptyEl.hidden = true;
+    const postById = new Map(state.posts.map((p) => [Number(p.id), p]));
+    rows.forEach((c) => {
+      const post = postById.get(Number(c.post_id));
+      const seen = state.notifSeen.has(Number(c.id));
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'notif-item' + (seen ? '' : ' is-unseen');
+      item.dataset.notifComment = String(c.id);
+      item.dataset.notifPost = String(c.post_id);
+      const top = div('notif-item-top');
+      if (!seen) top.append(span('notif-dot'));
+      top.append(span('notif-item-author', c.nickname || '회원'));
+      top.append(timeEl(c.created_at));
+      const title = div('notif-item-title', `📄 ${noticeInfoOf(post).title || '글'}`);
+      const body = div('notif-item-body', notifPreviewText(c.body));
+      item.append(top, title, body);
+      item.addEventListener('click', () => openNotifComment(c));
+      list.append(item);
+    });
+  }
+  function openNotifPanel(btn) {
+    const panel = $('notifPanel');
+    if (!panel) return;
+    state.notifPanelOpen = true;
+    renderNotifPanel();
+    // 위치: PC 는 누른 🔔 버튼 바로 아래 오른쪽 정렬 / 모바일은 CSS 로 화면 하단 시트
+    if (!document.body.classList.contains('bt-mobile') && btn) {
+      const r = btn.getBoundingClientRect();
+      panel.style.top = `${Math.round(r.bottom + 8)}px`;
+      panel.style.right = `${Math.max(8, Math.round(window.innerWidth - r.right))}px`;
+    } else {
+      panel.style.top = '';
+      panel.style.right = '';
+    }
+    panel.hidden = false;
+    void panel.offsetWidth;
+    panel.classList.add('open');
+    ['notifBtnPc', 'notifBtnMobile'].forEach((id) => {
+      const b = $(id);
+      if (b) b.setAttribute('aria-expanded', 'true');
+    });
+    // 패널을 열기만 해서는 읽음 처리하지 않습니다 — 항목을 누르거나 '모두 읽음'을 눌러야 읽음
+    loadNotifications();
+  }
+  function closeNotifPanel() {
+    const panel = $('notifPanel');
+    state.notifPanelOpen = false;
+    ['notifBtnPc', 'notifBtnMobile'].forEach((id) => {
+      const b = $(id);
+      if (b) b.setAttribute('aria-expanded', 'false');
+    });
+    if (!panel || panel.hidden) return;
+    panel.classList.remove('open');
+    panel.hidden = true;
+  }
+  function toggleNotifPanel(btn) {
+    if (state.notifPanelOpen) closeNotifPanel();
+    else openNotifPanel(btn);
+  }
+  function markCommentsSeen(ids) {
+    if (!state.session) return;
+    let changed = false;
+    (Array.isArray(ids) ? ids : [ids]).forEach((id) => {
+      const n = Number(id);
+      if (!Number.isFinite(n)) return;
+      if (!state.notifSeen.has(n)) { state.notifSeen.add(n); changed = true; }
+    });
+    if (changed) saveSeenCommentIds(state.session.userId, state.notifSeen);
+  }
+  function markAllNotificationsRead() {
+    if (!state.session) return;
+    markCommentsSeen(state.notifComments.map((c) => Number(c.id)));
+    renderNotifications();
+    renderNotifPanel();
+    toast('새 댓글을 모두 읽음으로 표시했어요');
+  }
+  function markPostCommentsSeen(postId) {
+    if (!state.session || !state.notifComments.length) return;
+    const ids = state.notifComments.filter((c) => Number(c.post_id) === Number(postId)).map((c) => c.id);
+    if (!ids.length) return;
+    const before = state.notifSeen.size;
+    markCommentsSeen(ids);
+    if (state.notifSeen.size !== before) renderNotifications();
+  }
+  function focusPendingComment() {
+    const p = state.pendingCommentFocus;
+    if (!p || !state.detail || Number(state.detail.post.id) !== Number(p.postId)) return;
+    state.pendingCommentFocus = null;
+    const el = document.querySelector(`#detailContent .comment[data-comment-id="${p.commentId}"]`);
+    if (!el) return;
+    requestAnimationFrame(() => {
+      try { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) { el.scrollIntoView(); }
+      el.classList.add('comment-highlight');
+      setTimeout(() => el.classList.remove('comment-highlight'), 2000);
+    });
+  }
+  function openNotifComment(comment) {
+    if (!comment) return;
+    const postId = Number(comment.post_id);
+    markCommentsSeen([comment.id]);
+    closeNotifPanel();
+    renderNotifications();
+    state.pendingCommentFocus = { postId, commentId: Number(comment.id) };
+    if (Number(state.currentPostId) === postId && !$('detailView').hidden) {
+      focusPendingComment();
+    } else {
+      navigateToPost(postId);
     }
   }
 
@@ -10468,6 +10959,58 @@
   }
 
   /* ===================== 상세 화면 ===================== */
+  // v2.16.0 🔗 링크 복사 — 현재 origin + #post/{id} 주소를 클립보드에 복사 (실패 시 textarea fallback)
+  function postShareUrl(id) {
+    return `${location.origin}${location.pathname}#post/${id}`;
+  }
+  function fallbackCopyText(text) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-1000px';
+      ta.style.left = '-1000px';
+      ta.style.opacity = '0';
+      document.body.append(ta);
+      ta.focus();
+      ta.select();
+      try { ta.setSelectionRange(0, text.length); } catch (e) { /* 무시 */ }
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch (e) { return false; }
+  }
+  function copyTextToClipboard(text) {
+    return new Promise((resolve, reject) => {
+      const done = () => resolve(true);
+      const fail = () => { if (fallbackCopyText(text)) done(); else reject(new Error('copy_failed')); };
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          navigator.clipboard.writeText(text).then(done, fail);
+          return;
+        }
+      } catch (e) { /* fallback */ }
+      fail();
+    });
+  }
+  async function copyCurrentPostLink() {
+    const d = state.detail;
+    if (!d || !d.post) return;
+    const url = postShareUrl(d.post.id);
+    try {
+      await copyTextToClipboard(url);
+      toast('링크를 복사했어요! 카톡 등에 붙여 넣으세요');
+    } catch (e) {
+      console.error('[사장님 톡] 링크 복사 실패', e);
+      toast('링크를 복사하지 못했어요. 주소를 길게 눌러 복사해 주세요.', 'error');
+    }
+  }
+  function setCopyLinkVisible(show) {
+    const btn = $('copyLinkBtn');
+    if (btn) btn.hidden = !show;
+  }
+
   function parsePostHash() {
     const m = location.hash.match(/^#post\/(\d+)$/);
     return m ? Number(m[1]) : null;
@@ -10528,6 +11071,7 @@
     $('detailContent').textContent = '';
     $('deletePostBtn').hidden = true;
     $('editPostBtn').hidden = true;
+    setCopyLinkVisible(false);
     state.currentPostId = null;
     state.detail = null;
     document.title = BASE_TITLE;
@@ -10654,6 +11198,7 @@
   function renderDetailError() {
     const wrap = $('detailContent');
     wrap.textContent = '';
+    setCopyLinkVisible(false);
     const box = div('detail-error');
     const h = document.createElement('h2');
     h.textContent = '글을 불러오지 못했어요';
@@ -10682,6 +11227,7 @@
     wrap.textContent = '';
     $('deletePostBtn').hidden = true;
     $('editPostBtn').hidden = true;
+    setCopyLinkVisible(false);
     const box = div('detail-error');
     const h = document.createElement('h2');
     h.textContent = '글을 찾을 수 없어요';
@@ -10702,6 +11248,7 @@
     wrap.textContent = '';
     $('deletePostBtn').hidden = true;
     $('editPostBtn').hidden = true;
+    setCopyLinkVisible(false);
     document.title = BASE_TITLE;
     const box = div('detail-error detail-restricted');
     const h = document.createElement('h2');
@@ -10728,6 +11275,7 @@
     $('detailView').hidden = false;
     $('deletePostBtn').hidden = true;
     $('editPostBtn').hidden = true;
+    setCopyLinkVisible(false);
     renderDetailLoading();
     window.scrollTo(0, 0);
 
@@ -10757,6 +11305,9 @@
       document.title = `${data.post.title} · 김경영 요리연구소`;
       renderDetail();
       syncPostDom(data.post);
+      // v2.16.0: 이 글을 열어 읽으면 그 글의 새 댓글은 확인한 것으로 처리 + 알림에서 온 댓글 위치로 스크롤
+      markPostCommentsSeen(id);
+      focusPendingComment();
     } catch (err) {
       console.error('[사장님 톡] 글을 불러오지 못했어요', err);
       if (state.currentPostId === id) renderDetailError();
@@ -11168,6 +11719,7 @@
 
     $('deletePostBtn').hidden = !canDelete(post);
     $('editPostBtn').hidden = !canDelete(post);
+    setCopyLinkVisible(true);
 
     if (opts.keepScroll) window.scrollTo(0, prevScroll);
     if (opts.focusComment) {
@@ -12368,6 +12920,8 @@
       }
     }
     if (overflow && errEl && !errEl.textContent) errEl.textContent = `최대 ${cap}장까지만 올라갔어요.`;
+    // v2.16.0: dataUrl + thumb 전체가 너무 커지면 큰 사진부터 자동으로 다시 압축합니다
+    await fitComposeImagesBudget();
     const input = $('composeImageInput');
     if (input) input.value = '';
     renderComposeImages();
@@ -12501,7 +13055,10 @@
       state.composeCategory = normalizeCategory(editPost.category);
       $('postTitle').value = String(editPost.title || '').slice(0, 80);
       $('postBody').value = String(editPost.body || '').slice(0, 5000);
-      state.composeImages = postImagesOf(editPost).map((im) => ({ name: im.name || '', dataUrl: im.dataUrl, width: im.width || 0, height: im.height || 0 }));
+      state.composeImages = postImagesOf(editPost).map((im) => Object.assign(
+        { name: im.name || '', dataUrl: im.dataUrl, width: im.width || 0, height: im.height || 0 },
+        typeof im.thumb === 'string' && im.thumb ? { thumb: im.thumb } : {}
+      ));
       state.composeReadRole = validRole(editPost.read_role, true) || '';
       state.composeCommentRole = validRole(editPost.comment_role, false) || '';
       $('composeLinkUrl').value = sanitizeLinkUrl(editPost.link_url) || '';
@@ -12648,7 +13205,10 @@
     btn.disabled = true;
     btn.textContent = editing ? '저장 중…' : '등록 중…';
 
-    const imagesPayload = state.composeImages.map((im) => ({ name: im.name, dataUrl: im.dataUrl, width: im.width || 0, height: im.height || 0 }));
+    const imagesPayload = state.composeImages.map((im) => Object.assign(
+      { name: im.name, dataUrl: im.dataUrl, width: im.width || 0, height: im.height || 0 },
+      typeof im.thumb === 'string' && im.thumb ? { thumb: im.thumb } : {}
+    ));
     const readRolePayload = BT_READ_ROLES.includes(state.composeReadRole) ? state.composeReadRole : null;
     const commentRolePayload = BT_WRITE_ROLES.includes(state.composeCommentRole) ? state.composeCommentRole : null;
     const allowFile = boardAllowFiles(category);
@@ -13456,11 +14016,108 @@
     openOverlay(overlay);
   }
 
+  /* ===================== v2.16.0 새 버전 자동 알림 배너 (sw.js 감지) =====================
+     · 배포된 index.html 의 `app.js?v=x.y.z` 버전을 no-store 로 읽어 지금 실행 중인 APP_VERSION 과 비교
+     · 서비스워커가 새 버전으로 교체(controllerchange)되거나 waiting 상태가 되면 바로 배너를 띄웁니다
+     · [지금 새로고침] → 새 SW skipWaiting + 구버전 boss-talk-* 캐시 삭제 후 location.reload()
+     · v2.15.0 때처럼 구버전 캐시 때문에 글 등록이 튕기는 문제를 미리 알려 새로고침하게 합니다 */
+  let updateCheckBusy = false;
+  let updateCheckTimer = null;
+  function parseDeployedVersion(html) {
+    const text = String(html || '');
+    const m = text.match(/app\.js\?v=([0-9]+(?:\.[0-9]+)+)/);
+    if (m) return m[1];
+    const m2 = text.match(/CACHE_NAME\s*=\s*['"]boss-talk-v([0-9]+(?:\.[0-9]+)+)['"]/);
+    return m2 ? m2[1] : '';
+  }
+  function showUpdateBanner(version) {
+    const banner = $('updateBanner');
+    if (!banner) return;
+    state.updateReady = version || 'new';
+    const txt = $('updateBannerText');
+    if (txt) txt.textContent = version ? `새 버전(v${version})이 업데이트됐어요` : '새 버전이 업데이트됐어요';
+    banner.hidden = false;
+    void banner.offsetWidth;
+    banner.classList.add('is-on');
+  }
+  function hideUpdateBanner() {
+    const banner = $('updateBanner');
+    if (!banner) return;
+    banner.classList.remove('is-on');
+    banner.hidden = true;
+  }
+  async function checkForUpdate() {
+    if (updateCheckBusy) return '';
+    updateCheckBusy = true;
+    try {
+      const res = await fetch(`./index.html?vc=${Date.now()}`, { cache: 'no-store' });
+      if (!res || !res.ok) return '';
+      const html = await res.text();
+      const latest = parseDeployedVersion(html);
+      if (!latest) return '';
+      if (latest !== APP_VERSION) {
+        showUpdateBanner(latest);
+        return latest;
+      }
+      return '';
+    } catch (e) { return ''; }
+    finally { updateCheckBusy = false; }
+  }
+  async function applyUpdateReload() {
+    const btn = $('updateReloadBtn');
+    if (btn) { btn.disabled = true; btn.textContent = '새 버전 준비 중…'; }
+    try {
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
+        await Promise.all((regs || []).map(async (reg) => {
+          try { await reg.update(); } catch (e) { /* 무시 */ }
+          if (reg.waiting) { try { reg.waiting.postMessage({ type: 'SKIP_WAITING' }); } catch (e) { /* 무시 */ } }
+        }));
+      }
+    } catch (e) { /* 무시 */ }
+    try {
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.filter((k) => k.startsWith('boss-talk-')).map((k) => caches.delete(k)));
+      }
+    } catch (e) { /* 무시 */ }
+    location.reload();
+  }
+  function startUpdateWatcher() {
+    checkForUpdate();
+    if (updateCheckTimer) clearInterval(updateCheckTimer);
+    updateCheckTimer = setInterval(() => {
+      if (document.hidden) return;
+      checkForUpdate();
+    }, 60000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) checkForUpdate(); });
+    window.addEventListener('focus', () => checkForUpdate());
+  }
+
   function registerServiceWorker() {
     if (!('serviceWorker' in navigator)) return;
     if (location.protocol !== 'https:' && location.hostname !== 'localhost') return;
+    // v2.16.0: 새 서비스워커로 교체되는 순간(첫 설치 제외) 새 버전 배너를 띄웁니다
+    let hadController = Boolean(navigator.serviceWorker.controller);
+    try {
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (!hadController) { hadController = true; return; }
+        showUpdateBanner('');
+      });
+    } catch (e) { /* 무시 */ }
     const doRegister = () => {
-      navigator.serviceWorker.register('./sw.js').catch((err) => {
+      navigator.serviceWorker.register('./sw.js').then((reg) => {
+        if (reg && reg.waiting) showUpdateBanner('');
+        if (reg && reg.addEventListener) {
+          reg.addEventListener('updatefound', () => {
+            const sw = reg.installing;
+            if (!sw) return;
+            sw.addEventListener('statechange', () => {
+              if (sw.state === 'installed' && navigator.serviceWorker.controller) showUpdateBanner('');
+            });
+          });
+        }
+      }).catch((err) => {
         console.warn('[사장님 톡] 서비스 워커를 등록하지 못했어요', err);
       });
     };
@@ -14121,6 +14778,9 @@
     const mobileViewToggle = $('mobileViewToggle');
     if (mobileViewToggle) mobileViewToggle.addEventListener('click', toggleMobileView);
 
+    const mainSalesToggleBtn = $('mainSalesToggle');
+    if (mainSalesToggleBtn) mainSalesToggleBtn.addEventListener('click', toggleMainSalesCollapsed);
+
     const heroHomeTitle = $('heroHomeTitle');
     if (heroHomeTitle) {
       heroHomeTitle.addEventListener('click', () => goHomeMain());
@@ -14144,9 +14804,46 @@
     const guestSignupBtn = $('guestSignupBtn');
     if (guestSignupBtn) guestSignupBtn.addEventListener('click', () => openAuth('signup'));
 
+    /* v2.16.0 목록 정렬(최신순/좋아요순/댓글 많은순) · 내 글만 토글 (이벤트 위임) */
+    const feedSortEl = $('feedSort');
+    if (feedSortEl) {
+      feedSortEl.addEventListener('click', (event) => {
+        const sortBtn = event.target && event.target.closest ? event.target.closest('[data-sort-mode]') : null;
+        if (sortBtn) { setSortMode(sortBtn.dataset.sortMode); return; }
+        const mineBtn = event.target && event.target.closest ? event.target.closest('#mineOnlyBtn') : null;
+        if (mineBtn) toggleMineOnly();
+      });
+    }
+
+    /* v2.16.0 🔗 링크 복사 */
+    const copyLinkBtn = $('copyLinkBtn');
+    if (copyLinkBtn) copyLinkBtn.addEventListener('click', copyCurrentPostLink);
+
+    /* v2.16.0 🔔 내 글 새 댓글 알림 (PC 상단 바 · 모바일 상단 헤더) */
+    const notifPc = $('notifBtnPc');
+    if (notifPc) notifPc.addEventListener('click', (event) => { event.stopPropagation(); toggleNotifPanel(notifPc); });
+    const notifMo = $('notifBtnMobile');
+    if (notifMo) notifMo.addEventListener('click', (event) => { event.stopPropagation(); toggleNotifPanel(notifMo); });
+    const notifCloseBtn = $('notifClose');
+    if (notifCloseBtn) notifCloseBtn.addEventListener('click', closeNotifPanel);
+    const notifMarkAllBtn = $('notifMarkAll');
+    if (notifMarkAllBtn) notifMarkAllBtn.addEventListener('click', markAllNotificationsRead);
+    document.addEventListener('click', (event) => {
+      if (!state.notifPanelOpen) return;
+      const panel = $('notifPanel');
+      if (panel && panel.contains(event.target)) return;
+      if (event.target && event.target.closest && event.target.closest('#notifBtnPc, #notifBtnMobile')) return;
+      closeNotifPanel();
+    });
+
+    /* v2.16.0 새 버전 업데이트 배너 */
+    const updateReloadBtn = $('updateReloadBtn');
+    if (updateReloadBtn) updateReloadBtn.addEventListener('click', applyUpdateReload);
+    const updateDismissBtn = $('updateDismissBtn');
+    if (updateDismissBtn) updateDismissBtn.addEventListener('click', hideUpdateBanner);
+
     /* 메인 좌 배민 / 우 쿠팡 7일 판매 그래프 — 새로고침 버튼 */
-    const mainSalesRefreshBtn = $('mainSalesRefreshBtn');
-    if (mainSalesRefreshBtn) {
+    const mainSalesRefreshBtn = $('mainSalesRefreshBtn');    if (mainSalesRefreshBtn) {
       mainSalesRefreshBtn.addEventListener('click', async () => {
         if (currentRole() !== 'admin') return;
         if (!ensureActiveSession()) return;
@@ -14186,6 +14883,7 @@
         if (event.key === 'Escape') { event.preventDefault(); closeLightbox(); return; }
       }
       if (event.key !== 'Escape') return;
+      if (state.notifPanelOpen) { closeNotifPanel(); return; }
       if (document.querySelector('.chip-item.open')) {
         closeChipDropdowns();
       } else if (!$('btGroupOverlay').hidden) closeGroupSheet();
@@ -14229,6 +14927,7 @@
     // v2.14.2: 뷰포트/레이아웃 모드는 서버 응답(loadTabLabels)을 기다리지 않고 첫 렌더 전에 먼저 적용합니다.
     applyStoredTheme();
     applySidebarCollapsed(readStoredSidebarCollapsed());
+    applyMainSalesCollapsed(readMainSalesCollapsed());
     applyInitialViewMode();
     await loadTabLabels();
     await loadSiteSettings();
@@ -14251,6 +14950,15 @@
     initCalc();
     setupInstallUI();
     registerServiceWorker();
+    // v2.16.0 새 버전 감시(주기·포커스·탭 복귀) + 내 글 새 댓글 알림 주기 확인
+    startUpdateWatcher();
+    setInterval(() => {
+      if (document.hidden || !state.session) return;
+      loadNotifications();
+    }, 60000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && state.session) loadNotifications();
+    });
     enhancePasswordInputs();
     wireEvents();
     state.loading = true;
@@ -14346,7 +15054,30 @@
     updateLayout: () => updateLayoutMode({ force: true }),
     mobileGroups: () => mobileNavGroups(currentRole()).map((g) => ({ key: g.key, label: g.label, items: countNavNodes(g.items) })),
     sidebarGroups: () => sidebarNavGroups(currentRole()).map((g) => ({ key: g.key, label: g.label, items: countNavNodes(g.items) })),
-    version: '2.15.2'
+    // v2.16.0 테스트·디버그용 핸들 (민감 정보 없음)
+    sortMode: () => state.sortMode,
+    mineOnly: () => state.mineOnly,
+    setSortMode: (m) => setSortMode(m),
+    toggleMineOnly: () => toggleMineOnly(),
+    shareUrl: (id) => postShareUrl(id),
+    notifications: () => ({
+      unseen: notifUnseenList().length,
+      total: state.notifComments.length,
+      comments: state.notifComments.slice(0, 30).map((c) => Object.assign({}, c))
+    }),
+    refreshNotifications: () => loadNotifications(),
+    openNotif: () => openNotifPanel($('notifBtnPc') || $('notifBtnMobile')),
+    closeNotif: () => closeNotifPanel(),
+    markAllRead: () => markAllNotificationsRead(),
+    updateReady: () => state.updateReady,
+    checkForUpdate: () => checkForUpdate(),
+    showUpdateBanner: (v) => showUpdateBanner(v),
+    mainSalesCollapsed: () => isMainSalesCollapsed(),
+    toggleMainSales: () => toggleMainSalesCollapsed(),
+    showMainSalesPanel: () => { const p = $('mainSalesPanel'); if (p) p.hidden = false; },
+    imageThumbOf,
+    compressImageFile,
+    version: APP_VERSION
   };
 
   init().catch((err) => {

@@ -810,6 +810,7 @@ declare
   v_out jsonb := '[]'::jsonb;
   v_item jsonb;
   v_url text;
+  v_thumb text;
   v_name text;
   v_max integer := greatest(1, least(20, coalesce(p_max, 5)));
 begin
@@ -834,12 +835,22 @@ begin
       raise exception 'image_too_large';
     end if;
     v_name := left(coalesce(v_item ->> 'name', ''), 80);
-    v_out := v_out || jsonb_build_array(jsonb_build_object(
-      'name', v_name,
-      'dataUrl', v_url,
-      'width', greatest(0, least(20000, coalesce(nullif(v_item ->> 'width', '')::numeric, 0)::integer)),
-      'height', greatest(0, least(20000, coalesce(nullif(v_item ->> 'height', '')::numeric, 0)::integer))
-    ));
+    -- v2.16.0: 목록용 가벼운 썸네일(선택 필드 thumb) — 올바른 dataUrl 이미지이고 400000자 이하일 때만 보존합니다
+    v_thumb := coalesce(v_item ->> 'thumb', '');
+    if v_thumb <> '' then
+      if v_thumb !~ '^data:image/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$'
+         or char_length(v_thumb) > 400000 then
+        v_thumb := '';
+      end if;
+    end if;
+    v_out := v_out || jsonb_build_array(
+      jsonb_build_object(
+        'name', v_name,
+        'dataUrl', v_url,
+        'width', greatest(0, least(20000, coalesce(nullif(v_item ->> 'width', '')::numeric, 0)::integer)),
+        'height', greatest(0, least(20000, coalesce(nullif(v_item ->> 'height', '')::numeric, 0)::integer))
+      ) || case when v_thumb <> '' then jsonb_build_object('thumb', v_thumb) else '{}'::jsonb end
+    );
   end loop;
   return v_out;
 end;

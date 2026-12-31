@@ -26,9 +26,9 @@
 <meta name="description" content="김경영 요리연구소 사장님 톡 — 배달·자영업 사장님 소통방 &amp; 자료실. 매출·정산, 배민, 쿠팡, 식자재, 리뷰 대응·리뷰 자동 답글, 자료 공유까지">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-<link rel="stylesheet" href="style.css?v=2.15.2">
-<link rel="stylesheet" href="store-control.css?v=2.15.2">
-<link rel="stylesheet" href="layout-v2140.css?v=2.15.2">
+<link rel="stylesheet" href="style.css?v=2.16.0">
+<link rel="stylesheet" href="store-control.css?v=2.16.0">
+<link rel="stylesheet" href="layout-v2140.css?v=2.16.0">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2316181D'/%3E%3Crect x='0' y='0' width='8' height='64' fill='%23E23744'/%3E%3Cpath d='M18 20h34a5 5 0 0 1 5 5v17a5 5 0 0 1-5 5H37l-9 8v-8H18a5 5 0 0 1-5-5V25a5 5 0 0 1 5-5z' fill='%23F5C76A'/%3E%3Cpath d='M24 29h22M24 36h14' stroke='%2316181D' stroke-width='3.5' stroke-linecap='round'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -77,7 +77,7 @@
       </button>
     </div>
     <button class="auth-btn sb-login" id="sbLoginBtn" type="button">로그인</button>
-    <span class="sb-ver" id="sbVer">김경영 요리연구소 · 사장님 톡 v2.15.2</span>
+    <span class="sb-ver" id="sbVer">김경영 요리연구소 · 사장님 톡 v2.16.0</span>
   </div>
 </aside>
 
@@ -95,6 +95,10 @@
       </span>
     </a>
     <div class="topbar-actions">
+      <button class="icon-btn notif-btn" id="notifBtnMobile" type="button" hidden aria-label="알림" aria-haspopup="true" aria-expanded="false" aria-controls="notifPanel" title="알림">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M13.7 20a2 2 0 0 1-3.4 0"/></svg>
+        <span class="notif-badge" id="notifBadgeMobile" hidden>0</span>
+      </button>
       <button class="icon-btn js-theme-toggle" id="themeToggle" type="button" aria-label="라이트 모드로 전환">
         <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
       </button>
@@ -165,6 +169,10 @@
 <header class="bt-topbar" id="btTopbar">
   <nav class="bt-crumbs" id="btCrumbs" aria-label="현재 위치"></nav>
   <div class="bt-topbar-actions">
+    <button class="icon-btn notif-btn" id="notifBtnPc" type="button" hidden aria-label="알림" aria-haspopup="true" aria-expanded="false" aria-controls="notifPanel" title="알림">
+      <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M13.7 20a2 2 0 0 1-3.4 0"/></svg>
+      <span class="notif-badge" id="notifBadgePc" hidden>0</span>
+    </button>
     <button class="icon-btn js-theme-toggle" id="mtThemeToggle" type="button" aria-label="라이트 모드로 전환" title="라이트 모드"></button>
     <button class="bt-mt-write" id="mtWriteBtn" type="button" hidden>
       <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
@@ -229,13 +237,15 @@
           <p class="main-sales-meta" id="mainSalesUpdated">기준 시각: —</p>
         </div>
         <div class="main-sales-head-actions">
+          <span class="main-sales-summary" id="mainSalesSummary" hidden></span>
           <button class="main-sales-comp" id="compRankBtn" type="button" aria-label="경쟁 매장 순위 다시 보기">🏆 경쟁 매장 순위 다시 보기</button>
+          <button class="main-sales-collapse" id="mainSalesToggle" type="button" aria-expanded="true" aria-controls="mainSalesGrid" aria-label="최근 7일 판매 접기">접기 ▾</button>
           <button class="main-sales-refresh" id="mainSalesRefreshBtn" type="button" aria-label="매출 데이터 새로고침">
             <span class="main-sales-refresh-ic" aria-hidden="true">↻</span><span>새로고침</span>
           </button>
         </div>
       </div>
-      <div class="main-sales-grid">
+      <div class="main-sales-grid" id="mainSalesGrid">
         <article class="ms-card ms-card--baemin" id="mainSalesBaemin" aria-label="배민 최근 7일 판매 그래프"></article>
         <article class="ms-card ms-card--coupang" id="mainSalesCoupang" aria-label="쿠팡이츠 최근 7일 판매 그래프"></article>
       </div>
@@ -660,7 +670,14 @@
     </div>
 
     <div class="feed-toolbar" id="feedToolbar">
-      <strong class="feed-toolbar-title">최신 글</strong>
+      <strong class="feed-toolbar-title" id="feedToolbarTitle">최신 글</strong>
+      <div class="feed-sort" id="feedSort" role="group" aria-label="정렬과 내 글 필터" hidden>
+        <button class="fs-chip is-active" type="button" data-sort-mode="latest" aria-pressed="true">최신순</button>
+        <button class="fs-chip" type="button" data-sort-mode="likes" aria-pressed="false">좋아요순</button>
+        <button class="fs-chip" type="button" data-sort-mode="comments" aria-pressed="false">댓글 많은순</button>
+        <span class="fs-sep" aria-hidden="true"></span>
+        <button class="fs-chip fs-chip--mine" id="mineOnlyBtn" type="button" aria-pressed="false" hidden>내 글만</button>
+      </div>
       <span id="feedCount" class="feed-count"></span>
     </div>
 
@@ -683,7 +700,7 @@
     </div>
 
     <footer class="app-footer">
-      <p class="footer-brand">김경영 요리연구소 · 사장님 톡 <span class="footer-version" id="footerVersion">v2.15.2</span></p>
+      <p class="footer-brand">김경영 요리연구소 · 사장님 톡 <span class="footer-version" id="footerVersion">v2.16.0</span></p>
       <p class="footer-preview" id="previewNote" hidden>
         지금은 미리보기 모드예요. 작성한 글·댓글·계정·파일은 이 브라우저에만 저장돼요.
         실제 DB 연결 방법은 <code>README.md</code>를 참고하세요.
@@ -705,6 +722,7 @@
         목록으로
       </button>
       <div class="detail-topbar-actions">
+        <button class="ghost-copy" id="copyLinkBtn" type="button" hidden>🔗 링크 복사</button>
         <button class="ghost-edit" id="editPostBtn" type="button" hidden>수정</button>
         <button class="ghost-danger" id="deletePostBtn" type="button" hidden>삭제</button>
       </div>
@@ -1518,6 +1536,30 @@
 
 <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="true"></div>
 
+<!-- ================= v2.16.0 내 글 새 댓글 알림 패널 ================= -->
+<div class="notif-panel" id="notifPanel" role="dialog" aria-label="내 글 새 댓글 알림" hidden>
+  <div class="notif-head">
+    <div class="notif-head-text">
+      <strong class="notif-title">🔔 내 글 새 댓글</strong>
+      <span class="notif-count" id="notifCount">새 댓글이 없어요</span>
+    </div>
+    <div class="notif-head-actions">
+      <button class="notif-action" id="notifMarkAll" type="button">모두 읽음</button>
+      <button class="icon-btn notif-close" id="notifClose" type="button" aria-label="알림 닫기">✕</button>
+    </div>
+  </div>
+  <div class="notif-list" id="notifList"></div>
+  <p class="notif-empty" id="notifEmpty" hidden>내 글에 새 댓글이 아직 없어요.</p>
+</div>
+
+<!-- ================= v2.16.0 새 버전 업데이트 배너 ================= -->
+<div class="update-banner" id="updateBanner" role="status" aria-live="polite" hidden>
+  <span class="update-banner-ic" aria-hidden="true">✨</span>
+  <span class="update-banner-text" id="updateBannerText">새 버전이 업데이트됐어요</span>
+  <button class="update-banner-btn" id="updateReloadBtn" type="button">지금 새로고침</button>
+  <button class="update-banner-close" id="updateDismissBtn" type="button" aria-label="업데이트 알림 닫기">✕</button>
+</div>
+
 <!-- ================= 모바일(시안 A): 그룹 바텀 시트 ================= -->
 <div class="overlay overlay-submenu" id="btGroupOverlay" hidden>
   <div class="submenu-sheet bt-group-sheet" role="dialog" aria-modal="true" aria-labelledby="btGroupSheetTitle">
@@ -1573,10 +1615,10 @@
   </div>
 </div>
 
-<script src="config.js?v=2.15.2"></script>
-<script src="dashboard.js?v=2.15.2"></script>
-<script src="menu-catalog.js?v=2.15.2"></script>
-<script src="store-control.js?v=2.15.2"></script>
-<script src="app.js?v=2.15.2"></script>
+<script src="config.js?v=2.16.0"></script>
+<script src="dashboard.js?v=2.16.0"></script>
+<script src="menu-catalog.js?v=2.16.0"></script>
+<script src="store-control.js?v=2.16.0"></script>
+<script src="app.js?v=2.16.0"></script>
 </body>
 </html>
