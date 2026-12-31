@@ -26,9 +26,9 @@
 <meta name="description" content="김경영 요리연구소 사장님 톡 — 배달·자영업 사장님 소통방 &amp; 자료실. 매출·정산, 배민, 쿠팡, 식자재, 리뷰 대응·리뷰 자동 답글, 자료 공유까지">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-<link rel="stylesheet" href="style.css?v=2.14.7">
-<link rel="stylesheet" href="store-control.css?v=2.14.7">
-<link rel="stylesheet" href="layout-v2140.css?v=2.14.7">
+<link rel="stylesheet" href="style.css?v=2.14.8">
+<link rel="stylesheet" href="store-control.css?v=2.14.8">
+<link rel="stylesheet" href="layout-v2140.css?v=2.14.8">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2316181D'/%3E%3Crect x='0' y='0' width='8' height='64' fill='%23E23744'/%3E%3Cpath d='M18 20h34a5 5 0 0 1 5 5v17a5 5 0 0 1-5 5H37l-9 8v-8H18a5 5 0 0 1-5-5V25a5 5 0 0 1 5-5z' fill='%23F5C76A'/%3E%3Cpath d='M24 29h22M24 36h14' stroke='%2316181D' stroke-width='3.5' stroke-linecap='round'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -77,7 +77,7 @@
       </button>
     </div>
     <button class="auth-btn sb-login" id="sbLoginBtn" type="button">로그인</button>
-    <span class="sb-ver" id="sbVer">김경영 요리연구소 · 사장님 톡 v2.14.7</span>
+    <span class="sb-ver" id="sbVer">김경영 요리연구소 · 사장님 톡 v2.14.8</span>
   </div>
 </aside>
 
@@ -123,9 +123,10 @@
 
 <div class="mode-bar">
   <div class="wrap mode-wrap">
-    <div class="mode-badge" id="modeBadge" hidden>
+    <!-- v2.14.8 모바일 유틸 바: 1줄째 [● 연결됨 ─ QR 메뉴판] · 2줄째 관리자 도구 3등분 균등 그리드 -->
+    <div class="mode-badge" id="modeBadge" hidden title="Supabase 연결됨" aria-label="Supabase 연결됨">
       <span class="mode-dot" aria-hidden="true"></span>
-      <span id="modeBadgeText">미리보기 모드 · DB 연결 전</span>
+      <span id="modeBadgeText">연결됨</span>
     </div>
     <div class="mode-actions">
       <a class="qr-menu-pill" id="qrMenuLink" href="https://dldydtjq159-eng.github.io/kky-meun/" target="_blank" rel="noopener noreferrer" aria-label="QR 메뉴판 — 새 창에서 손님용 메뉴판 열기" title="손님용 QR 메뉴판 열기">
@@ -137,23 +138,24 @@
         <span>폰으로 바로가기</span>
         <em>홈 화면에 추가</em>
       </button>
-      <div class="admin-bar-group">
-        <button class="admin-bar-btn" id="adminBarBtn" type="button" hidden aria-label="회원 · 권한 관리 열기">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-          <span>회원 관리</span>
-          <span class="admin-bar-sub" aria-hidden="true">권한 주기·회수</span>
-        </button>
-        <button class="admin-bar-btn" id="adminBarBoardBtn" type="button" hidden aria-label="게시판 관리 열기">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="2"/><rect x="14" y="4" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><path d="M17.5 14.5v6M14.5 17.5h6"/></svg>
-          <span>게시판 관리</span>
-          <span class="admin-bar-sub" aria-hidden="true">추가·삭제</span>
-        </button>
-        <button class="admin-bar-btn admin-bar-trash-btn" id="adminBarTrashBtn" type="button" hidden aria-label="휴지통 열기">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M9.5 7V4.5h5V7"/><path d="M6.5 7l1 12.5a1.5 1.5 0 0 0 1.5 1.5h6a1.5 1.5 0 0 0 1.5-1.5l1-12.5"/><path d="M10 11v6M14 11v6"/></svg>
-          <span>휴지통</span>
-          <span class="admin-bar-count" data-trash-count="1" hidden>0</span>
-        </button>
-      </div>
+    </div>
+    <!-- v2.14.8 관리자 도구 3종(회원 관리 · 게시판 관리 · 휴지통) — 최고 관리자 로그인 시에만 표시, 모바일 전체 폭 3등분 그리드 -->
+    <div class="admin-bar-group">
+      <button class="admin-bar-btn" id="adminBarBtn" type="button" hidden aria-label="회원 · 권한 관리 열기">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        <span>회원 관리</span>
+        <span class="admin-bar-sub" aria-hidden="true">권한 주기·회수</span>
+      </button>
+      <button class="admin-bar-btn" id="adminBarBoardBtn" type="button" hidden aria-label="게시판 관리 열기">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="2"/><rect x="14" y="4" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><path d="M17.5 14.5v6M14.5 17.5h6"/></svg>
+        <span>게시판 관리</span>
+        <span class="admin-bar-sub" aria-hidden="true">추가·삭제</span>
+      </button>
+      <button class="admin-bar-btn admin-bar-trash-btn" id="adminBarTrashBtn" type="button" hidden aria-label="휴지통 열기">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M9.5 7V4.5h5V7"/><path d="M6.5 7l1 12.5a1.5 1.5 0 0 0 1.5 1.5h6a1.5 1.5 0 0 0 1.5-1.5l1-12.5"/><path d="M10 11v6M14 11v6"/></svg>
+        <span>휴지통</span>
+        <span class="admin-bar-count" data-trash-count="1" hidden>0</span>
+      </button>
     </div>
   </div>
 </div>
@@ -672,7 +674,7 @@
     </div>
 
     <footer class="app-footer">
-      <p class="footer-brand">김경영 요리연구소 · 사장님 톡 <span class="footer-version" id="footerVersion">v2.14.7</span></p>
+      <p class="footer-brand">김경영 요리연구소 · 사장님 톡 <span class="footer-version" id="footerVersion">v2.14.8</span></p>
       <p class="footer-preview" id="previewNote" hidden>
         지금은 미리보기 모드예요. 작성한 글·댓글·계정·파일은 이 브라우저에만 저장돼요.
         실제 DB 연결 방법은 <code>README.md</code>를 참고하세요.
@@ -1447,10 +1449,10 @@
   </div>
 </div>
 
-<script src="config.js?v=2.14.7"></script>
-<script src="dashboard.js?v=2.14.7"></script>
-<script src="menu-catalog.js?v=2.14.7"></script>
-<script src="store-control.js?v=2.14.7"></script>
-<script src="app.js?v=2.14.7"></script>
+<script src="config.js?v=2.14.8"></script>
+<script src="dashboard.js?v=2.14.8"></script>
+<script src="menu-catalog.js?v=2.14.8"></script>
+<script src="store-control.js?v=2.14.8"></script>
+<script src="app.js?v=2.14.8"></script>
 </body>
 </html>

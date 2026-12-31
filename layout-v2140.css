@@ -563,18 +563,123 @@ body.bt-mobile .hero-desc { font-size: 12px; margin-top: 5px; }
 body.bt-mobile .hero-stats { padding: 7px 12px; gap: 10px; }
 body.bt-mobile .stat strong { font-size: 15px; }
 
-/* 모바일 유틸 바 */
+/* =========================================================
+   모바일 유틸 바 (v2.14.8)
+   1줄째: 왼쪽 [● 연결됨] 은은한 상태 표시 ─ 오른쪽 [폰으로 바로가기] [QR 메뉴판]
+   2줄째: 관리자 도구 3종(회원 관리 · 게시판 관리 · 휴지통) 전체 폭 3등분 균등 그리드
+   · PC(시안 B)는 .mode-bar 자체가 숨겨지므로 이 블록은 모바일(bt-mobile · mobile-view)에만 적용됩니다
+   ========================================================= */
 body.bt-mobile .mode-bar { border-bottom: 1px solid var(--line); }
-body.bt-mobile .wrap.mode-wrap { padding: 7px 10px 6px; gap: 5px 6px; flex-wrap: nowrap; align-items: flex-start; }
-body.bt-mobile .mode-badge { height: 26px; padding: 0 9px; font-size: 11px; gap: 5px; flex: 0 0 auto; }
-body.bt-mobile .mode-actions { gap: 4px; flex: 1 1 auto; min-width: 0; justify-content: flex-start; }
+body.bt-mobile .mode-bar .wrap.mode-wrap {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  padding: 8px 12px; gap: 8px 8px;
+}
+body.bt-mobile .mode-bar .wrap.mode-wrap > * { min-width: 0; }
+
+/* ── 1줄째 왼쪽: 상태 배지 — 알약 테두리·배경 없이 초록 점 + 짧은 글자 ── */
+body.bt-mobile .mode-badge {
+  order: 1; flex: 0 1 auto; height: 34px; padding: 0 2px; gap: 7px;
+  border: 0; border-radius: 0; background: transparent;
+  font-size: 12px; font-weight: 700; letter-spacing: -0.01em;
+  color: var(--amber-ink);
+  white-space: nowrap;
+}
+body.bt-mobile .mode-badge.ok { color: var(--ink-2); background: transparent; border: 0; }
+body.bt-mobile .mode-badge.error { color: var(--danger); background: transparent; border: 0; }
+body.bt-mobile .mode-badge .mode-dot { width: 7px; height: 7px; }
+body.bt-mobile .mode-badge.ok .mode-dot { box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 20%, transparent); }
+
+/* ── 1줄째 오른쪽: [폰으로 바로가기](은은한 보조) [QR 메뉴판](다크 서페이스 + 얇은 보더) ── */
+body.bt-mobile .mode-actions {
+  order: 2; flex: 0 1 auto; margin-left: auto; min-width: 0;
+  display: flex; align-items: center; justify-content: flex-end;
+  gap: 6px; flex-wrap: nowrap;
+}
 body.bt-mobile .qr-menu-pill,
-body.bt-mobile .install-pill { height: 30px; min-height: 30px; padding: 0 8px; font-size: 11px; gap: 4px; }
-body.bt-mobile .install-pill em { font-size: 9.5px; }
-body.bt-mobile .admin-bar-btn { display: inline-flex; height: 30px; min-height: 30px; padding: 0 10px; font-size: 11px; }
+body.bt-mobile .install-pill {
+  height: 34px; min-height: 34px; padding: 0 10px; gap: 5px;
+  border-radius: 999px; font-size: 11.5px; font-weight: 800; letter-spacing: -0.02em;
+  white-space: nowrap;
+}
+body.bt-mobile .qr-menu-pill {
+  order: 2;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--ink);
+}
+body.bt-mobile .qr-menu-pill svg { width: 14px; height: 14px; }
+body.bt-mobile .qr-menu-pill:hover { border-color: var(--brand); background: var(--surface-3); color: var(--brand-ink); }
+body.bt-mobile .qr-menu-pill:active { transform: scale(0.97); }
+body.bt-mobile .install-pill {
+  order: 1; margin-left: 0;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink-2);
+}
+body.bt-mobile .install-pill svg { width: 14px; height: 14px; }
+body.bt-mobile .install-pill em { display: none; }
+body.bt-mobile .install-pill:hover { filter: none; border-color: var(--line-strong); background: var(--surface-2); color: var(--ink); }
+body.bt-mobile .install-pill:active { transform: scale(0.97); }
+
+/* ── 2줄째: 관리자 도구 3종 — 전체 폭 3등분 균등 그리드 (동일 너비 · 높이 36px) ── */
+body.bt-mobile .admin-bar-group {
+  order: 3; flex: 1 0 100%; width: 100%; min-width: 0;
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px; align-items: stretch; row-gap: 7px;
+}
+/* 휴지통 버튼이 없는 관리자(최고 관리자 외)는 남은 버튼끼리 균등 분할 */
+body.bt-mobile .admin-bar-group:not(:has(#adminBarTrashBtn:not([hidden]))) {
+  grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-columns: none;
+}
+body.bt-mobile .admin-bar-btn {
+  position: relative;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 100%; height: 36px; min-height: 36px; padding: 0 8px; gap: 5px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 12px; font-weight: 700; letter-spacing: -0.02em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.1s ease;
+}
+body.bt-mobile .admin-bar-btn svg { width: 15px; height: 15px; flex: 0 0 auto; color: color-mix(in srgb, var(--gold) 62%, var(--muted)); }
+body.bt-mobile .admin-bar-btn:hover { filter: none; border-color: var(--line-strong); background: var(--surface-3); color: var(--ink); }
+body.bt-mobile .admin-bar-btn:active { transform: scale(0.98); }
+body.bt-mobile .admin-bar-btn:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+body.bt-mobile .admin-bar-trash-btn {
+  border-color: color-mix(in srgb, var(--brand) 30%, var(--line));
+  background: color-mix(in srgb, var(--brand) 8%, var(--surface-2));
+  color: color-mix(in srgb, var(--brand-ink) 78%, var(--ink-2));
+}
+body.bt-mobile .admin-bar-trash-btn svg { color: color-mix(in srgb, var(--brand) 76%, var(--muted)); }
+body.bt-mobile .admin-bar-trash-btn:hover {
+  border-color: color-mix(in srgb, var(--brand) 46%, var(--line));
+  background: color-mix(in srgb, var(--brand) 14%, var(--surface-2));
+  color: var(--brand-ink);
+}
 body.bt-mobile .admin-bar-sub { display: none; }
-@media (max-width: 380px) {
-  body.bt-mobile .install-pill em { display: none; }
+/* 휴지통 개수 배지 — 버튼 오른쪽 위 모서리에 작게 얹어 레이아웃(균등 너비·높이)을 건드리지 않음 */
+body.bt-mobile .admin-bar-count {
+  position: absolute; top: 3px; right: 4px;
+  min-width: 15px; height: 15px; padding: 0 4px;
+  font-size: 9.5px; font-weight: 800; line-height: 1;
+  box-shadow: 0 0 0 2px var(--bg);
+  pointer-events: none;
+}
+body.bt-mobile.mobile-view .mode-bar .wrap.mode-wrap { padding: 8px 12px; max-width: 430px; }
+
+@media (max-width: 359px) {
+  body.bt-mobile .mode-bar .wrap.mode-wrap { padding: 8px 10px; gap: 7px 6px; }
+  body.bt-mobile .mode-badge { font-size: 11.5px; gap: 6px; }
+  body.bt-mobile .mode-actions { gap: 5px; }
+  body.bt-mobile .qr-menu-pill,
+  body.bt-mobile .install-pill { padding: 0 8px; gap: 4px; font-size: 11px; }
+  body.bt-mobile .qr-menu-pill svg,
+  body.bt-mobile .install-pill svg { width: 13px; height: 13px; }
+  body.bt-mobile .admin-bar-group { gap: 6px; }
+  body.bt-mobile .admin-bar-btn { padding: 0 5px; gap: 4px; font-size: 11.5px; }
+  body.bt-mobile .admin-bar-btn svg { width: 14px; height: 14px; }
 }
 
 /* 모바일 섹션 리듬 */

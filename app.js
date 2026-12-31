@@ -6255,6 +6255,17 @@
     const recipeZoneSmall = document.querySelector('#recipeFileZone .file-zone-text small');
     if (recipeZoneSmall) recipeZoneSmall.textContent = `사진·문서 첨부 · 최대 ${mb}MB · 1개`;
 
+    // v2.14.8 모바일 유틸 바: 배지에는 짧은 글자('연결됨' · '미리보기')만 보이게 하고,
+    // 전체 설명은 title · aria-label 에 그대로 남겨 화면·접근성에서 확인할 수 있게 합니다.
+    const setModeBadge = (shortText, fullText) => {
+      const txt = $('modeBadgeText');
+      if (txt) txt.textContent = shortText;
+      if (badge) {
+        badge.setAttribute('title', fullText);
+        badge.setAttribute('aria-label', fullText);
+      }
+    };
+
     if (PREVIEW_MODE) {
       modeBar.hidden = false;
       badge.hidden = false;
@@ -6263,11 +6274,11 @@
       const sbStatusText = $('sbStatusText');
       if (CFG.DEMO_MODE_WHEN_EMPTY === false) {
         badge.classList.add('error');
-        $('modeBadgeText').textContent = 'DB 연결 필요 · config.js에 Supabase 키를 넣어주세요';
+        setModeBadge('연결 필요', 'DB 연결 필요 · config.js에 Supabase 키를 넣어주세요');
         if (sbStatus) { sbStatus.classList.remove('is-preview'); sbStatus.classList.add('is-error'); }
         if (sbStatusText) sbStatusText.textContent = 'DB 연결 필요';
       } else {
-        $('modeBadgeText').textContent = '미리보기 모드 · DB 연결 전';
+        setModeBadge('미리보기', '미리보기 모드 · DB 연결 전');
         if (sbStatus) { sbStatus.classList.remove('is-error'); sbStatus.classList.add('is-preview'); }
         if (sbStatusText) sbStatusText.textContent = '미리보기 모드 · DB 연결 전';
       }
@@ -6278,7 +6289,7 @@
       badge.hidden = false;
       badge.classList.remove('error');
       badge.classList.add('ok');
-      $('modeBadgeText').textContent = 'Supabase 연결됨';
+      setModeBadge('연결됨', 'Supabase 연결됨');
       const sbStatus = $('sbStatus');
       const sbStatusText = $('sbStatusText');
       if (sbStatus) { sbStatus.classList.remove('is-error', 'is-preview'); }
@@ -12206,7 +12217,7 @@
     updateLayout: () => updateLayoutMode({ force: true }),
     mobileGroups: () => mobileNavGroups(currentRole()).map((g) => ({ key: g.key, label: g.label, items: countNavNodes(g.items) })),
     sidebarGroups: () => sidebarNavGroups(currentRole()).map((g) => ({ key: g.key, label: g.label, items: countNavNodes(g.items) })),
-    version: '2.14.7'
+    version: '2.14.8'
   };
 
   init().catch((err) => {
