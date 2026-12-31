@@ -2566,6 +2566,62 @@
     load();
   }
 
+  /* ===================== v2.21.0 🏪 홈 매장 상태 카드에서 바로 영업 ON/OFF =====================
+     · 홈 카드 토글이 호출합니다. 기존 자동 저장 경로(persist → save_store_controls_as_admin RPC)를 그대로 씁니다.
+     · 켜기(open:true): 즉시 영업 — startAt/endAt 비움
+     · 끄기(open:false): closingWindow(now)(지금 ~ 다음 10:00)로 마감 기간을 채우고 force 저장 → updated_at 갱신
+       (v2.16.1 전체 마감 버그와 같은 이유: 같은 값이어도 updated_at 이 갱신돼야 5분 자동 감지가 깨어납니다)
+     · 성공: { ok:true, savedAt, open, startAt, endAt } · 실패: 변경 전 상태로 롤백 후 { ok:false, error } */
+  function setStoreOpenFromHome(key, open) {
+    if (!state.admin || !state.draft || !state.saved) {
+      return Promise.resolve({ ok: false, reason: 'not_ready', error: '매장 상태를 불러오지 못했어요.' });
+    }
+    if (state.saving || auto.inflight) {
+      return Promise.resolve({ ok: false, reason: 'busy', error: '저장 중이에요. 잠시 후 다시 시도해 주세요.' });
+    }
+    var cur = state.draft.stores[key];
+    if (!cur) return Promise.resolve({ ok: false, reason: 'unknown', error: '매장을 찾을 수 없어요.' });
+    var prev = { open: cur.open, startAt: cur.startAt || '', endAt: cur.endAt || '', updatedAt: cur.updatedAt || null };
+    var want = Boolean(open);
+    var now = new Date();
+    var nowIso = now.toISOString();
+    cur.open = want;
+    if (want) {
+      cur.startAt = '';
+      cur.endAt = '';
+    } else {
+      var win = closingWindow(now);
+      cur.startAt = win.start;
+      cur.endAt = win.end;
+    }
+    cur.updatedAt = nowIso;
+    if (auto.timer) { clearTimeout(auto.timer); auto.timer = null; }
+    auto.queued = false;
+    auto.force = true; // updated_at 을 확실히 갱신
+    renderAll();
+    return runAutosave().then(function () {
+      if (auto.status === 'saved') {
+        var stored = (state.saved.stores && state.saved.stores[key]) || {};
+        return { ok: true, savedAt: auto.savedAt || nowIso, open: Boolean(stored.open), startAt: stored.startAt || '', endAt: stored.endAt || '' };
+      }
+      // 저장 실패 → 변경 전 상태로 롤백
+      var back = state.draft.stores[key];
+      back.open = prev.open;
+      back.startAt = prev.startAt;
+      back.endAt = prev.endAt;
+      back.updatedAt = prev.updatedAt;
+      var errMsg = auto.error || '저장하지 못했어요. 잠시 후 다시 시도해 주세요.';
+      auto.error = '';
+      auto.hold = '';
+      auto.force = false;
+      var stillDirty = isDirty();
+      auto.status = stillDirty ? 'pending' : (state.saved.savedAt ? 'saved' : 'idle');
+      renderAll();
+      if (stillDirty) scheduleAutosave();
+      return { ok: false, reason: 'save_failed', error: errMsg };
+    });
+  }
+
   window.BOSS_STORE_CONTROL = {
     mount: mount,
     refreshAuth: refreshAuth,
@@ -2573,6 +2629,7 @@
     reload: function () { return load(true); },
     getHomeSummary: getHomeSummary,
     ensureHomeLoaded: ensureHomeLoaded,
+    setStoreOpenFromHome: setStoreOpenFromHome,
     debug: function () {
       var p = pendingInfo();
       return {

@@ -12279,6 +12279,39 @@
     if (isNaN(d.getTime())) return '';
     return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   }
+  function setHomeStoreFlash(text, stateName) {
+    const flash = $('homeStoreFlash');
+    if (!flash) return;
+    if (!text) { flash.hidden = true; flash.textContent = ''; flash.removeAttribute('data-state'); return; }
+    flash.hidden = false;
+    flash.textContent = text;
+    flash.dataset.state = stateName || 'saved';
+  }
+
+  /* v2.21.0 🏪 홈 매장 상태 카드에서 바로 영업 ON/OFF — store-control 자동 저장 경로 재사용 · 실패 시 롤백 안내 */
+  async function onHomeStoreToggle(st, input) {
+    const sc = window.BOSS_STORE_CONTROL;
+    if (!sc || typeof sc.setStoreOpenFromHome !== 'function' || currentRole() !== 'admin') return;
+    const next = Boolean(input.checked);
+    input.disabled = true;
+    setHomeStoreFlash(`${st.name} ${next ? '영업 ON' : '영업 OFF'} 저장 중…`, 'saving');
+    let res = null;
+    try { res = await sc.setStoreOpenFromHome(st.key, next); }
+    catch (e) { res = { ok: false, error: '저장하지 못했어요. 잠시 후 다시 시도해 주세요.' }; }
+    if (res && res.ok) {
+      const dg = st.platform === 'ddangyo' ? ' · 땡겨요는 보안문자 로그인 때문에 자동 반영되지 않아요' : '';
+      const msg = `${st.name} ${next ? '영업 ON' : '영업 OFF'} — 저장됨 · 5분 내 자동 반영${dg}`;
+      setHomeStoreFlash(msg, 'saved');
+      toast(msg);
+    } else {
+      const err = (res && res.error) || '저장하지 못했어요. 잠시 후 다시 시도해 주세요.';
+      const msg = `${st.name} ${next ? '영업 ON' : '영업 OFF'} 저장 실패 — ${err} · 원래 상태(${next ? 'OFF' : 'ON'})로 되돌렸어요`;
+      setHomeStoreFlash(msg, 'error');
+      toast(msg, 'error');
+    }
+    try { renderHomeStoreCard(); } catch (e) { /* 무시 */ }
+  }
+
   function renderHomeStoreCard() {
     const card = $('homeStoreCard');
     if (!card) return;
@@ -12331,9 +12364,32 @@
       }
       if (status === 'break' && sum.pause && sum.pause.active) bits.push('24시간 임시중지');
       if (st.memo) bits.push(st.memo);
+      if (st.platform === 'ddangyo') bits.push('보안문자 로그인 · 자동 반영 안 됨');
       meta.textContent = bits.join(' · ');
       item.append(top, nm);
       if (bits.length) item.append(meta);
+
+      /* v2.21.0 🏪 홈에서 바로 영업 ON/OFF — 관리자만 보이는 토글 (비관리자는 카드 자체가 숨김) */
+      if (admin && currentRole() === 'admin') {
+        const foot = div('home-store-foot');
+        const swLabel = document.createElement('label');
+        swLabel.className = 'home-store-toggle';
+        if (st.platform === 'ddangyo') swLabel.title = '땡겨요는 보안문자 로그인 때문에 자동 반영되지 않아요';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.className = 'home-store-check';
+        cb.checked = Boolean(st.open);
+        cb.setAttribute('role', 'switch');
+        cb.setAttribute('aria-label', `${st.name} 영업 ON/OFF`);
+        cb.dataset.homeStoreToggle = st.key;
+        cb.addEventListener('change', () => onHomeStoreToggle(st, cb));
+        const txt = span('home-store-toggle-text', st.open ? '영업 ON' : '영업 OFF');
+        swLabel.append(cb, txt);
+        foot.append(swLabel);
+        item.append(foot);
+      }
+
+      item.dataset.storeOpen = st.open ? 'true' : 'false';
       item.title = `${st.platformLabel} · ${st.name} — ${labelOfStatus[status]}${st.memo ? ' · ' + st.memo : ''}`;
       grid.append(item);
     });
@@ -16571,6 +16627,7 @@
     if (sharePostBtn) sharePostBtn.addEventListener('click', shareCurrentPost);
     const homeStoreRefreshBtn = $('homeStoreRefreshBtn');
     if (homeStoreRefreshBtn) homeStoreRefreshBtn.addEventListener('click', () => {
+      setHomeStoreFlash('');
       if (window.BOSS_STORE_CONTROL && typeof window.BOSS_STORE_CONTROL.reload === 'function') window.BOSS_STORE_CONTROL.reload();
       setTimeout(() => { try { renderHomeStoreCard(); } catch (e) { /* 무시 */ } }, 60);
     });
@@ -17542,7 +17599,7 @@
     composeDrafts: () => readComposeDrafts(),
     saveComposeDraftNow,
     homePayout: () => (window.BOSS_DASHBOARD && state.dashboardData ? window.BOSS_DASHBOARD.nextPayoutInfo(state.dashboardData) : null),
-    renderHomeStoreCard, shareCurrentPost,
+    renderHomeStoreCard, onHomeStoreToggle, shareCurrentPost,
     // v2.19.0 테스트·디버그용 핸들 — 공유 카드 canvas 를 그려 PNG dataURL 로 돌려줍니다 (민감 정보 없음)
     shareCard: async (postId) => {
       const id = Number(postId);
