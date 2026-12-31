@@ -8,7 +8,7 @@
        - 오프라인이거나 네트워크가 실패할 때만 캐시로 대신 응답합니다.
    · Supabase API(다른 출처) · POST 등 쓰기 요청은 전혀 가로채지 않습니다.
    ========================================================= */
-const CACHE_NAME = 'boss-talk-v2.24.0';
+const CACHE_NAME = 'boss-talk-v2.25.0';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -53,15 +53,119 @@ self.addEventListener('activate', (event) => {
 });
 
 // v2.16.0: 새 버전 배너의 [지금 새로고침]이 보낸 SKIP_WAITING 메시지에 바로 응답합니다
+// v2.25.0: 앱이 보낸 🌙 방해금지 시간 설정(BT_QUIET_HOURS)을 받아 캐시에 보관합니다.
+//   (서비스 워커는 localStorage 를 읽을 수 없어서 Cache Storage 에 미러링해 둡니다)
 self.addEventListener('message', (event) => {
   const data = event && event.data;
   if (data && (data.type === 'SKIP_WAITING' || data === 'SKIP_WAITING')) {
     self.skipWaiting();
+    return;
+  }
+  if (data && data.type === 'BT_QUIET_HOURS') {
+    const job = writeQuietConfig(data.config).catch(() => undefined);
+    if (event && typeof event.waitUntil === 'function') event.waitUntil(job);
   }
 });
 
+/* =========================================================
+   v2.25.0 🌙 방해금지 시간 (KST 기준)
+   - localStorage 'bossTalk.quietHours.v1' → { enabled, start: 'HH:MM', end: 'HH:MM' }
+   - isQuietHour(now, cfg): 지금 시각이 방해금지 시간에 들어 있으면 true
+     · 자정을 넘는 구간(기본 23:00~08:00)과 같은 날 구간(예: 01:00~08:00) 모두 지원
+     · 시작 = 종료면 방해금지 없음(false)
+   ========================================================= */
+const QUIET_PREFS_CACHE = 'bt-prefs-quiet-v1';
+const QUIET_PREFS_URL = '/__bt_quiet_hours__';
+let quietConfigMemory = null;
+let quietNowOverride = null; // 테스트용 시각 고정 (운영에서는 항상 null → new Date())
+
+function normalizeQuietConfig(cfg) {
+  if (!cfg || typeof cfg !== 'object') return null;
+  const hhmm = (v, fb) => {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(v == null ? '' : v).trim());
+    if (!m) return fb;
+    const h = Number(m[1]);
+    const mi = Number(m[2]);
+    if (!(h >= 0 && h <= 23 && mi >= 0 && mi <= 59)) return fb;
+    return (h < 10 ? '0' : '') + h + ':' + (mi < 10 ? '0' : '') + mi;
+  };
+  return { enabled: cfg.enabled === true, start: hhmm(cfg.start, '23:00'), end: hhmm(cfg.end, '08:00') };
+}
+
+function quietMinutesOf(hhmm) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || ''));
+  if (!m) return null;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+// KST(UTC+9) 기준 자정부터 몇 분 지났는지 (0~1439)
+function kstMinutesOf(now) {
+  const d = (now instanceof Date) ? now : (now != null ? new Date(now) : new Date());
+  const ms = d.getTime();
+  if (!Number.isFinite(ms)) return null;
+  const k = new Date(ms + 9 * 60 * 60 * 1000);
+  return k.getUTCHours() * 60 + k.getUTCMinutes();
+}
+
+function isQuietHour(now, cfg) {
+  const c = normalizeQuietConfig(cfg);
+  if (!c || !c.enabled) return false;
+  const cur = kstMinutesOf(now);
+  const s = quietMinutesOf(c.start);
+  const e = quietMinutesOf(c.end);
+  if (cur == null || s == null || e == null) return false;
+  if (s === e) return false;
+  if (s < e) return cur >= s && cur < e; // 같은 날 구간 (예: 01:00~08:00)
+  return cur >= s || cur < e;             // 자정을 넘는 구간 (기본 23:00~08:00)
+}
+
+async function readQuietConfig() {
+  if (quietConfigMemory) return quietConfigMemory;
+  try {
+    if (typeof caches !== 'undefined') {
+      const cache = await caches.open(QUIET_PREFS_CACHE);
+      const res = await cache.match(QUIET_PREFS_URL);
+      if (res) {
+        quietConfigMemory = normalizeQuietConfig(await res.json());
+        return quietConfigMemory;
+      }
+    }
+  } catch (e) { /* 무시 */ }
+  return null;
+}
+
+async function writeQuietConfig(cfg) {
+  quietConfigMemory = normalizeQuietConfig(cfg);
+  try {
+    if (typeof caches !== 'undefined') {
+      const cache = await caches.open(QUIET_PREFS_CACHE);
+      if (quietConfigMemory) {
+        await cache.put(QUIET_PREFS_URL, new Response(JSON.stringify(quietConfigMemory), {
+          headers: { 'Content-Type': 'application/json' }
+        }));
+      } else {
+        await cache.delete(QUIET_PREFS_URL);
+      }
+    }
+  } catch (e) { /* 무시 */ }
+  return quietConfigMemory;
+}
+
+// 테스트·디버그용: sw.js 를 페이지에서 불러와 순수 함수를 직접 검증할 수 있게 노출
+self.__btQuiet = {
+  normalizeQuietConfig,
+  quietMinutesOf,
+  kstMinutesOf,
+  isQuietHour,
+  readQuietConfig,
+  writeQuietConfig,
+  setNow: (v) => { quietNowOverride = (v == null ? null : new Date(v)); },
+  reset: () => { quietConfigMemory = null; quietNowOverride = null; }
+};
+
 // v2.18.0: 휴대폰 웹 푸시 — 워커(pywebpush)가 보낸 알림을 표시합니다.
 //   payload: { title, body, url, tag, kind, postId, commentId }
+// v2.25.0: 🌙 방해금지 시간이면 알림을 표시하지 않습니다 (배지도 남기지 않음).
 self.addEventListener('push', (event) => {
   let data = {};
   try {
@@ -78,7 +182,14 @@ self.addEventListener('push', (event) => {
     renotify: true,
     data: { url: data.url || './', kind: data.kind || 'comment', postId: data.postId || null, commentId: data.commentId || null }
   };
-  event.waitUntil(self.registration.showNotification(title, options).catch(() => undefined));
+  event.waitUntil((async () => {
+    try {
+      const quiet = await readQuietConfig();
+      const now = quietNowOverride || new Date();
+      if (quiet && isQuietHour(now, quiet)) return; // 🌙 방해금지 시간 — 알림 표시 안 함
+    } catch (e) { /* 무시: 설정을 읽지 못하면 평소처럼 알림을 표시 */ }
+    await self.registration.showNotification(title, options).catch(() => undefined);
+  })());
 });
 
 // v2.18.0: 알림을 누르면 해당 글(/#post/{id})을 열거나 이미 열린 창으로 이동합니다.

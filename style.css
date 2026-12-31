@@ -6186,3 +6186,109 @@ body.bt-mobile .post-card--slim .card-body.card-body--preview.is-expanded {
   .code-form-row .btn { flex: 1 1 auto; }
   .notice-form-actions .btn { flex: 1 1 auto; }
 }
+
+/* =========================================================
+   v2.25.0 — 🔄 최신 글 자동 새로고침 · 📌 안 읽은 새 글 배지 · 🌙 방해금지 시간 · 🔍 최근 검색어
+   ========================================================= */
+
+/* ---------- 🔄 최신 글 자동 새로고침 배너 · 설정 토글 ---------- */
+.new-posts-banner { display: flex; justify-content: center; margin: 8px 0 2px; }
+.new-posts-banner[hidden] { display: none !important; }
+.new-posts-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 38px; padding: 0 18px; border-radius: 999px; border: 0;
+  background: linear-gradient(135deg, var(--brand), var(--brand-strong));
+  color: #fff; font: inherit; font-size: 13px; font-weight: 800; letter-spacing: -0.01em;
+  cursor: pointer; box-shadow: 0 6px 18px rgba(226, 55, 68, 0.32);
+  font-variant-numeric: tabular-nums;
+}
+.new-posts-btn:hover { filter: brightness(1.06); }
+.new-posts-btn:active { transform: scale(0.97); }
+.fs-chip--auto.is-active {
+  background: var(--brand-soft); color: var(--brand-ink);
+  border-color: color-mix(in srgb, var(--brand) 40%, transparent); font-weight: 800;
+}
+
+/* ---------- 📌 안 읽은 새 글 배지 (사이드바 · 상단 탭 · 모바일 게시판 목록) ---------- */
+.unread-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: 0 0 auto; min-width: 18px; height: 18px; padding: 0 5px;
+  border-radius: 999px; background: var(--brand); color: #fff;
+  font-size: 10.5px; font-weight: 800; line-height: 1; letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 1px 4px rgba(226, 55, 68, 0.35);
+}
+.sb-item .unread-badge { margin-left: auto; }
+.sb-item .sb-text + .unread-badge { margin-left: auto; }
+.chip .unread-badge { margin-left: 5px; vertical-align: 1px; }
+.chip--parent .unread-badge { margin-left: 4px; }
+.chip--parent .unread-badge + .chip-caret { margin-left: 4px; }
+.submenu-item .unread-badge { margin-left: 4px; }
+.submenu-item-titlerow .unread-badge { margin-left: 2px; }
+.bt-mnav-item .unread-badge { margin-left: 3px; }
+
+/* ---------- 🌙 방해금지 시간 (프로필 휴대폰 알림 섹션 안) ---------- */
+.quiet-hours {
+  margin-top: 4px; padding: 11px 12px; border-radius: 12px;
+  background: var(--surface-2); border: 1px solid var(--line);
+  display: flex; flex-direction: column; gap: 8px;
+}
+.quiet-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.quiet-toggle { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 800; color: var(--ink); cursor: pointer; }
+.quiet-toggle input { width: 16px; height: 16px; accent-color: var(--brand); margin: 0; }
+.quiet-state {
+  display: inline-flex; align-items: center; min-height: 22px; padding: 0 8px;
+  border-radius: 999px; font-size: 10.5px; font-weight: 800; white-space: nowrap;
+  background: var(--surface-3); color: var(--muted); border: 1px solid var(--line-strong);
+  font-variant-numeric: tabular-nums;
+}
+.quiet-state.is-on { background: rgba(129, 140, 248, 0.16); color: #A5B4FC; border-color: rgba(129, 140, 248, 0.34); }
+:root[data-theme="light"] .quiet-state.is-on { background: #ECEEFE; color: #4338CA; border-color: #C7D2FE; }
+.quiet-times { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.quiet-time-label { font-size: 11px; font-weight: 700; color: var(--muted); }
+.quiet-time { width: 104px; height: 36px; padding: 0 8px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.quiet-tilde { color: var(--faint); font-size: 12px; }
+.quiet-desc { margin: 0; font-size: 11px; line-height: 1.5; color: var(--muted); word-break: keep-all; }
+
+/* ---------- 🔍 최근 검색어 (검색창 포커스 시 아래에 표시) ---------- */
+.recent-search {
+  position: absolute; left: 0; right: 0; top: calc(100% + 6px); z-index: 70;
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 10px 12px 12px; border-radius: 14px;
+  background: var(--surface); border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-md);
+}
+.recent-search[hidden] { display: none !important; }
+.recent-search-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.recent-search-title { font-size: 11.5px; font-weight: 800; color: var(--muted); letter-spacing: 0.01em; }
+.recent-search-clear-all {
+  border: 0; background: transparent; color: var(--muted); font: inherit;
+  font-size: 11px; font-weight: 700; cursor: pointer; padding: 4px 6px; border-radius: 8px;
+}
+.recent-search-clear-all:hover { color: var(--brand-ink); background: var(--surface-2); }
+.recent-search-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.recent-chip {
+  display: inline-flex; align-items: center; max-width: 100%;
+  border: 1px solid var(--line); border-radius: 999px; background: var(--surface-2); overflow: hidden;
+}
+.recent-chip-go {
+  border: 0; background: transparent; color: var(--ink); font: inherit;
+  font-size: 12.5px; font-weight: 700; height: 30px; padding: 0 4px 0 11px;
+  cursor: pointer; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.recent-chip-go:hover { color: var(--brand-ink); }
+.recent-chip-x {
+  border: 0; background: transparent; color: var(--muted);
+  font-size: 11px; line-height: 1; width: 26px; height: 30px; padding: 0; cursor: pointer;
+}
+.recent-chip-x:hover { color: var(--brand-ink); }
+
+@media (max-width: 480px) {
+  .quiet-times { gap: 4px; }
+  .quiet-time { width: 88px; height: 34px; padding: 0 4px; font-size: 12px; }
+}
+@media (max-width: 380px) {
+  .quiet-time { width: 84px; }
+  .new-posts-btn { font-size: 12.5px; padding: 0 14px; }
+  .recent-chip-go { max-width: 140px; }
+}

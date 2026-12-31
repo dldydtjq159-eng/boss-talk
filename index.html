@@ -26,9 +26,9 @@
 <meta name="description" content="김경영 요리연구소 사장님 톡 — 배달·자영업 사장님 소통방 &amp; 자료실. 매출·정산, 배민, 쿠팡, 식자재, 리뷰 대응·리뷰 자동 답글, 자료 공유까지">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-<link rel="stylesheet" href="style.css?v=2.24.0">
-<link rel="stylesheet" href="store-control.css?v=2.24.0">
-<link rel="stylesheet" href="layout-v2140.css?v=2.24.0">
+<link rel="stylesheet" href="style.css?v=2.25.0">
+<link rel="stylesheet" href="store-control.css?v=2.25.0">
+<link rel="stylesheet" href="layout-v2140.css?v=2.25.0">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2316181D'/%3E%3Crect x='0' y='0' width='8' height='64' fill='%23E23744'/%3E%3Cpath d='M18 20h34a5 5 0 0 1 5 5v17a5 5 0 0 1-5 5H37l-9 8v-8H18a5 5 0 0 1-5-5V25a5 5 0 0 1 5-5z' fill='%23F5C76A'/%3E%3Cpath d='M24 29h22M24 36h14' stroke='%2316181D' stroke-width='3.5' stroke-linecap='round'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -77,7 +77,7 @@
       </button>
     </div>
     <button class="auth-btn sb-login" id="sbLoginBtn" type="button">로그인</button>
-    <span class="sb-ver" id="sbVer">김경영 요리연구소 · 사장님 톡 v2.24.0</span>
+    <span class="sb-ver" id="sbVer">김경영 요리연구소 · 사장님 톡 v2.25.0</span>
   </div>
 </aside>
 
@@ -315,6 +315,14 @@
         <button id="searchClear" class="search-clear" type="button" aria-label="검색어 지우기" hidden>
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
         </button>
+        <!-- v2.25.0 🔍 최근 검색어 (검색창 포커스 시 표시) -->
+        <div class="recent-search" id="recentSearchPanel" role="listbox" aria-label="최근 검색어" hidden>
+          <div class="recent-search-head">
+            <span class="recent-search-title">🕘 최근 검색어</span>
+            <button type="button" class="recent-search-clear-all" id="recentSearchClearAll">전체 삭제</button>
+          </div>
+          <div class="recent-search-chips" id="recentSearchChips"></div>
+        </div>
       </div>
 
       <div class="chips-wrap" id="chipsWrap">
@@ -742,8 +750,16 @@
         <button class="fs-chip" type="button" data-sort-mode="comments" aria-pressed="false">댓글 많은순</button>
         <span class="fs-sep" aria-hidden="true"></span>
         <button class="fs-chip fs-chip--mine" id="mineOnlyBtn" type="button" aria-pressed="false" hidden>내 글만</button>
+        <span class="fs-sep" aria-hidden="true"></span>
+        <!-- v2.25.0 🔄 최신 글 자동 새로고침 설정 토글 (기본 켜짐) -->
+        <button class="fs-chip fs-chip--auto" id="autoRefreshToggle" type="button" role="switch" aria-checked="true" title="60초마다 새 글을 확인해요 (켜짐 기본)">🔄 자동 새로고침</button>
       </div>
       <span id="feedCount" class="feed-count"></span>
+    </div>
+
+    <!-- v2.25.0 🔄 최신 글 자동 새로고침 배너 (새 글이 생겼을 수 있을 때만 보임) -->
+    <div class="new-posts-banner" id="newPostsBanner" hidden>
+      <button class="new-posts-btn" id="newPostsRefreshBtn" type="button">🔄 새 글 0건 · 새로고침</button>
     </div>
 
     <!-- v2.15.0 채팅 게시판: 한줄 입력창 -->
@@ -765,7 +781,7 @@
     </div>
 
     <footer class="app-footer">
-      <p class="footer-brand">김경영 요리연구소 · 사장님 톡 <span class="footer-version" id="footerVersion">v2.24.0</span></p>
+      <p class="footer-brand">김경영 요리연구소 · 사장님 톡 <span class="footer-version" id="footerVersion">v2.25.0</span></p>
       <p class="footer-preview" id="previewNote" hidden>
         지금은 미리보기 모드예요. 작성한 글·댓글·계정·파일은 이 브라우저에만 저장돼요.
         실제 DB 연결 방법은 <code>README.md</code>를 참고하세요.
@@ -1017,6 +1033,24 @@
         <button class="btn btn-quiet btn-block" id="pushDisableBtn" type="button" hidden>알림 끄기</button>
       </div>
       <p class="push-guide" id="pushGuide" hidden>아이폰은 공유 → 홈 화면에 추가 후 앱에서 알림을 허용해 주세요.</p>
+      <!-- v2.25.0 🌙 방해금지 시간 (한국 시간 기준 · localStorage bossTalk.quietHours.v1) -->
+      <div class="quiet-hours" id="quietHoursBox">
+        <div class="quiet-head">
+          <label class="quiet-toggle" for="quietHoursEnabled">
+            <input type="checkbox" id="quietHoursEnabled" role="switch">
+            <span>🌙 방해금지 시간</span>
+          </label>
+          <span class="quiet-state" id="quietHoursState">꺼짐</span>
+        </div>
+        <div class="quiet-times" id="quietTimes">
+          <label class="quiet-time-label" for="quietStart">시작</label>
+          <input type="time" id="quietStart" class="input quiet-time" value="23:00" aria-label="방해금지 시작 시각">
+          <span class="quiet-tilde" aria-hidden="true">~</span>
+          <label class="quiet-time-label" for="quietEnd">종료</label>
+          <input type="time" id="quietEnd" class="input quiet-time" value="08:00" aria-label="방해금지 종료 시각">
+        </div>
+        <p class="quiet-desc" id="quietHoursDesc">이 시간에는 휴대폰 알림이 울리지 않아요. (한국 시간 기준)</p>
+      </div>
     </section>
 
     <!-- v2.14.3 비밀번호 설정 뷰: '비밀번호 설정' 버튼을 누르면 열립니다 (기존 v2.14.2 보안 설정 그대로) -->
@@ -1880,10 +1914,10 @@
   </div>
 </div>
 
-<script src="config.js?v=2.24.0"></script>
-<script src="dashboard.js?v=2.24.0"></script>
-<script src="menu-catalog.js?v=2.24.0"></script>
-<script src="store-control.js?v=2.24.0"></script>
-<script src="app.js?v=2.24.0"></script>
+<script src="config.js?v=2.25.0"></script>
+<script src="dashboard.js?v=2.25.0"></script>
+<script src="menu-catalog.js?v=2.25.0"></script>
+<script src="store-control.js?v=2.25.0"></script>
+<script src="app.js?v=2.25.0"></script>
 </body>
 </html>

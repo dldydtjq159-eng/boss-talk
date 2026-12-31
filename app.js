@@ -49,7 +49,7 @@
 
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
   // v2.16.0 새 버전 자동 알림 배너 — 이 스크립트가 실행 중인 버전과 배포된 index.html 의 버전을 비교합니다
-  const APP_VERSION = '2.24.0';
+  const APP_VERSION = '2.25.0';
 
   /* ===================== 게시판(카테고리) =====================
      · 고정 시스템 탭: 전체 / 원가율 계산 / 매장 ON·OFF / 배민 / 쿠팡 / 자료실 (삭제 불가)
@@ -538,7 +538,12 @@
     // v2.24.0: 출퇴근 · 가입코드 · 전체 공지 (미리보기 모드 저장소)
     attendance: 'bossTalk.attendance.v1',
     signupCodes: 'bossTalk.signupCodes.v1',
-    notices: 'bossTalk.notices.v1'
+    notices: 'bossTalk.notices.v1',
+    // v2.25.0: 🔄 자동 새로고침 · 📌 안 읽은 새 글 배지 · 🌙 방해금지 시간 · 🔍 최근 검색어
+    autoRefresh: 'bossTalk.autoRefresh.v1',
+    boardSeen: 'bossTalk.boardSeen.v1',
+    quietHours: 'bossTalk.quietHours.v1',
+    recentSearch: 'bossTalk.recentSearch.v1'
   };
 
   /* ===================== v2.17.0 편의 기능 상수 ===================== */
@@ -5020,7 +5025,11 @@
     siteNoticesLoading: false,
     siteNoticeError: '',
     noticePopup: null,
-    adminAttendancePromise: null
+    adminAttendancePromise: null,
+    // v2.25.0 🔄 자동 새로고침 · 📌 안 읽은 새 글 배지 · 🔍 최근 검색어
+    newPostsCount: 0,
+    autoRefreshBusy: false,
+    recentSearchOpen: false
   };
 
   /* ===================== 세션 =====================
@@ -5723,6 +5732,8 @@
     const pushBadge = $('pushStatusBadge');
     if (pushBadge) { pushBadge.textContent = '확인 중…'; pushBadge.className = 'acct-status-badge'; }
     refreshPushUi();
+    // v2.25.0 🌙 방해금지 시간 설정 표시
+    refreshQuietHoursUi();
   }
 
   // v2.14.3 프로필 모달 — 기본은 컴팩트 뷰, '비밀번호 설정'을 누르면 같은 모달 안에서 보안 설정 뷰로 전환
@@ -11573,6 +11584,16 @@
       mine.setAttribute('aria-pressed', String(state.mineOnly));
       mine.setAttribute('aria-label', state.mineOnly ? '내 글만 보기 끄기' : '내 글만 보기');
     }
+    // v2.25.0 🔄 최신 글 자동 새로고침 설정 토글
+    const auto = $('autoRefreshToggle');
+    if (auto) {
+      const on = readAutoRefreshEnabled();
+      auto.hidden = !loggedIn;
+      auto.classList.toggle('is-active', on);
+      auto.setAttribute('aria-checked', String(on));
+      auto.textContent = on ? '🔄 자동 새로고침 켜짐' : '🔄 자동 새로고침 꺼짐';
+      auto.title = on ? `${Math.round(autoRefreshIntervalMs / 1000)}초마다 새 글을 확인해요 (누르면 끔)` : '자동 새로고침이 꺼져 있어요 (누르면 켬)';
+    }
   }
   function setSortMode(mode) {
     const key = mode === 'likes' || mode === 'comments' ? mode : 'latest';
@@ -12103,6 +12124,9 @@
     updatePageHead();
     updateWriteLabels();
     renderSortBar();
+    // v2.25.0 🔄 새 글 알림 배너 · 📌 안 읽은 새 글 배지
+    renderNewPostsBanner();
+    updateUnreadBadges();
     const calcPanel = $('calcPanel');
     if (calcPanel) calcPanel.hidden = guest || state.category !== '원가율 계산';
     const baeminBanner = $('baeminBanner');
@@ -12598,6 +12622,9 @@
       return;
     }
     state.category = cat;
+    // v2.25.0: 게시판을 열면 그 게시판을 본 것으로 기록(안 읽은 배지 0) · 새 글 배너 초기화
+    state.newPostsCount = 0;
+    if (cat !== '전체') markBoardSeen(cat);
     if (cat === '전체') {
       state.navGroup = null;
     } else if (groupOutside) {
@@ -12708,6 +12735,8 @@
     };
     walk(parentKey, 1);
     openOverlay(overlay);
+    // v2.25.0 📌 하위 메뉴 시트에도 안 읽은 새 글 배지
+    updateUnreadBadges();
   }
 
   function closeSubmenuSheet() {
@@ -13247,6 +13276,8 @@
       }));
     }
     updateSbGroupsAllBtn();
+    // v2.25.0 📌 사이드바를 다시 그릴 때마다 안 읽은 새 글 배지 갱신
+    updateUnreadBadges();
   }
 
   // 사이드바 그룹 이름 클릭 → 그 묶음만 펼치고 본문 · 필터 칩도 그 묶음으로 전환합니다
@@ -13272,6 +13303,7 @@
     state.navGroup = key;
     state.category = '전체';
     state.query = '';
+    state.newPostsCount = 0;
     syncSearchInputs();
     renderChips();
     renderFeed({ animate: false });
@@ -13322,6 +13354,8 @@
       }
       nav.append(btn);
     });
+    // v2.25.0 📌 모바일 그룹 탭 배지 갱신
+    updateUnreadBadges();
   }
 
   function countNavNodes(items) {
@@ -13385,6 +13419,8 @@
     g.items.forEach((it) => walk(it, 0));
     openOverlay(overlay);
     renderMobileNav();
+    // v2.25.0 📌 그룹 바텀 시트 게시판 목록에도 안 읽은 새 글 배지
+    updateUnreadBadges();
   }
 
   function closeGroupSheet() {
@@ -13515,6 +13551,8 @@
     updatePageHead();
     renderCrumbs();
     updateSidebarUser();
+    // v2.25.0 📌 안 읽은 새 글 배지 (사이드바 · 상단 탭 · 모바일 목록)
+    updateUnreadBadges();
   }
 
   function formatDateShort(iso) {
@@ -14714,6 +14752,12 @@
       state.loading = false;
       state.loadError = false;
       state.dbNotReady = false;
+      // v2.25.0: 목록을 새로 읽으면 대기 중인 새 글 배너는 초기화하고, 보고 있는 게시판은 본 것으로 기록합니다
+      state.newPostsCount = 0;
+      if (state.session && currentRole() !== 'guest') {
+        ensureBoardSeenBaseline();
+        if (state.category !== '전체') markBoardSeen(state.category);
+      }
       renderFeed({ animate: !silent });
       // v2.16.0: 목록을 새로 읽을 때마다 내 글 새 댓글 알림도 함께 갱신
       await loadNotifications();
@@ -14733,6 +14777,412 @@
         renderFeed();
       }
     }
+  }
+
+  /* ===================== v2.25.0 편의 4종 (DB 스키마 변경 없음) =====================
+     1) 🔄 최신 글 자동 새로고침 — 목록 화면에서 일정 간격으로 서버 최신 글을 확인해
+        새 글이 생겼을 수 있으면 상단 배너('🔄 새 글 N건 · 새로고침')를 띄웁니다.
+        · localStorage 'bossTalk.autoRefresh.v1' ('0' = 끔 · 기본 켜짐) · 백그라운드 탭/상세/글쓰기 중에는 보류
+     2) 📌 안 읽은 새 글 배지 — 게시판별 마지막으로 본 시각(localStorage 'bossTalk.boardSeen.v1') 기준
+     3) 🌙 방해금지 시간 — localStorage 'bossTalk.quietHours.v1' + sw.js isQuietHour (KST)
+     4) 🔍 최근 검색어 — localStorage 'bossTalk.recentSearch.v1' (최대 8개) */
+
+  const AUTO_REFRESH_DEFAULT_MS = 60000;
+  const RECENT_SEARCH_MAX = 8;
+  const QUIET_DEFAULTS = { enabled: false, start: '23:00', end: '08:00' };
+  let autoRefreshIntervalMs = AUTO_REFRESH_DEFAULT_MS;
+  let autoRefreshTimer = null;
+  let autoRefreshChecking = false;
+  let searchTimer = null;
+
+  /* ----- 1) 🔄 최신 글 자동 새로고침 ----- */
+  function readAutoRefreshEnabled() {
+    try { return localStorage.getItem(LS.autoRefresh) !== '0'; } catch (e) { return true; }
+  }
+  function saveAutoRefreshEnabled(on) {
+    try { localStorage.setItem(LS.autoRefresh, on ? '1' : '0'); } catch (e) { /* 무시 */ }
+  }
+  function isListCategoryNow() {
+    if (!state.session || currentRole() === 'guest') return false;
+    if (['배민', '쿠팡', COMBINED_TAB, '매장 ON·OFF', REVIEW_AUTO_TAB, TRASH_TAB].includes(state.category)) return false;
+    const gk = activeNavGroup();
+    if (gk === 'ops' || gk === 'money') return false;
+    return true;
+  }
+  function canAutoRefreshNow() {
+    if (!readAutoRefreshEnabled()) return false;
+    if (!isListCategoryNow()) return false;
+    if (document.hidden) return false;
+    if (isDetailViewOpen()) return false;
+    const fv = $('feedView');
+    if (!fv || fv.hidden) return false;
+    // 글쓰기 모달이 열려 있으면 보류
+    for (const id of ['composeOverlay', 'resourceOverlay', 'recipeOverlay']) {
+      const el = $(id);
+      if (el && !el.hidden) return false;
+    }
+    // 글쓰기·댓글 입력칸에 커서가 있으면 보류 (검색창은 제외)
+    const ae = document.activeElement;
+    if (ae && ae.tagName === 'TEXTAREA') return false;
+    if (ae && ae.tagName === 'INPUT') {
+      const t = String(ae.type || '').toLowerCase();
+      const inSearch = Boolean((ae.closest && ae.closest('.search-box')) || (ae.closest && ae.closest('.recipe-search')));
+      if (!inSearch && (t === 'text' || t === 'search' || t === '')) return false;
+    }
+    return true;
+  }
+  function postInCurrentListScope(p) {
+    const cat = normalizeCategory(p.category);
+    if (state.category !== '전체') return cat === state.category;
+    const gk = activeNavGroup();
+    if (gk) return groupCategoryList(gk).includes(cat);
+    return true;
+  }
+  function renderNewPostsBanner() {
+    const banner = $('newPostsBanner');
+    if (!banner) return;
+    const n = Number(state.newPostsCount) || 0;
+    const show = n > 0 && isListCategoryNow() && !isDetailViewOpen();
+    banner.hidden = !show;
+    if (show) {
+      const btn = $('newPostsRefreshBtn');
+      if (btn) btn.textContent = `🔄 새 글 ${n}건 · 새로고침`;
+    }
+  }
+  async function checkNewPosts(opts) {
+    const o = opts || {};
+    if (!state.session || currentRole() === 'guest') return 0;
+    if (!o.force && !canAutoRefreshNow()) return state.newPostsCount || 0;
+    if (autoRefreshChecking) return state.newPostsCount || 0;
+    autoRefreshChecking = true;
+    state.autoRefreshBusy = true;
+    try {
+      const fresh = await api.listPosts(clientId);
+      const known = new Set(state.posts.map((p) => String(p.id)));
+      const count = fresh.filter((p) => !known.has(String(p.id)) && postInCurrentListScope(p)).length;
+      state.newPostsCount = count;
+      renderNewPostsBanner();
+      return count;
+    } catch (err) {
+      console.warn('[사장님 톡] 새 글을 확인하지 못했어요', err);
+      return state.newPostsCount || 0;
+    } finally {
+      autoRefreshChecking = false;
+      state.autoRefreshBusy = false;
+    }
+  }
+  async function applyNewPostsRefresh() {
+    const keepY = window.scrollY || 0;
+    state.newPostsCount = 0;
+    renderNewPostsBanner();
+    await refreshPosts({ silent: true });
+    // 스크롤 위치 유지
+    requestAnimationFrame(() => { try { window.scrollTo(0, keepY); } catch (e) { /* 무시 */ } });
+    return true;
+  }
+  function scheduleAutoRefresh() {
+    if (autoRefreshTimer) { clearInterval(autoRefreshTimer); autoRefreshTimer = null; }
+    autoRefreshTimer = setInterval(() => {
+      if (canAutoRefreshNow()) checkNewPosts();
+    }, autoRefreshIntervalMs);
+  }
+  function setAutoRefreshInterval(ms) {
+    const n = Number(ms);
+    autoRefreshIntervalMs = (Number.isFinite(n) && n >= 200) ? Math.round(n) : AUTO_REFRESH_DEFAULT_MS;
+    scheduleAutoRefresh();
+    return autoRefreshIntervalMs;
+  }
+  function toggleAutoRefresh() {
+    const next = !readAutoRefreshEnabled();
+    saveAutoRefreshEnabled(next);
+    if (!next) state.newPostsCount = 0;
+    renderSortBar();
+    renderNewPostsBanner();
+    const secs = Math.round(autoRefreshIntervalMs / 1000);
+    toast(next ? `자동 새로고침을 켰어요 · ${secs}초마다 새 글을 확인해요` : '자동 새로고침을 껐어요');
+    if (next) checkNewPosts({ force: true });
+    return next;
+  }
+
+  /* ----- 2) 📌 안 읽은 새 글 배지 ----- */
+  const UNREAD_SKIP_TABS = ['전체', '매장 ON·OFF', REVIEW_AUTO_TAB, TRASH_TAB, COMBINED_TAB];
+
+  function readBoardSeen() {
+    try {
+      const raw = localStorage.getItem(LS.boardSeen);
+      const o = raw ? JSON.parse(raw) : null;
+      return (o && typeof o === 'object' && !Array.isArray(o)) ? o : {};
+    } catch (e) { return {}; }
+  }
+  function writeBoardSeen(map) {
+    try { localStorage.setItem(LS.boardSeen, JSON.stringify(map || {})); } catch (e) { /* 무시 */ }
+  }
+  function ensureBoardSeenBaseline() {
+    const map = readBoardSeen();
+    if (!map.__baseline) {
+      map.__baseline = new Date().toISOString();
+      writeBoardSeen(map);
+    }
+    return map;
+  }
+  function markBoardSeen(name) {
+    if (!name || UNREAD_SKIP_TABS.includes(name)) return;
+    if (!state.session || currentRole() === 'guest') return;
+    const map = ensureBoardSeenBaseline();
+    map[name] = new Date().toISOString();
+    writeBoardSeen(map);
+  }
+  function unreadCountForBoard(name, roleInput) {
+    const role = roleInput || currentRole();
+    if (!name || UNREAD_SKIP_TABS.includes(name)) return 0;
+    if (!state.session || role === 'guest') return 0;
+    if (!canAccessCategory(name, role)) return 0;
+    if (state.category === name && !isDetailViewOpen()) return 0; // 지금 보고 있는 게시판은 항상 0
+    const map = readBoardSeen();
+    const cut = Date.parse(map[name] || map.__baseline || '');
+    if (!Number.isFinite(cut)) return 0;
+    let n = 0;
+    state.posts.forEach((p) => {
+      if (normalizeCategory(p.category) !== name) return;
+      const t = Date.parse(p.created_at);
+      if (Number.isFinite(t) && t > cut) n += 1;
+    });
+    return n;
+  }
+  function unreadCountForNode(node, roleInput) {
+    if (!node) return 0;
+    let n = unreadCountForBoard(node.key, roleInput);
+    (node.children || []).forEach((c) => { n += unreadCountForNode(c, roleInput); });
+    return n;
+  }
+  function unreadBadgeEl(count) {
+    const b = document.createElement('span');
+    b.className = 'unread-badge';
+    b.dataset.unreadBadge = '1';
+    b.textContent = count > 99 ? '99+' : String(count);
+    b.setAttribute('aria-label', `안 읽은 새 글 ${count}개`);
+    b.title = `안 읽은 새 글 ${count}개`;
+    return b;
+  }
+  function upsertUnreadBadge(host, count, beforeEl) {
+    if (!host) return;
+    let el = host.querySelector(':scope > [data-unread-badge]');
+    if (count > 0) {
+      if (!el) {
+        el = unreadBadgeEl(count);
+        if (beforeEl && beforeEl.parentNode === host) host.insertBefore(el, beforeEl);
+        else host.append(el);
+      } else {
+        el.textContent = count > 99 ? '99+' : String(count);
+        el.setAttribute('aria-label', `안 읽은 새 글 ${count}개`);
+        el.title = `안 읽은 새 글 ${count}개`;
+      }
+    } else if (el) {
+      el.remove();
+    }
+  }
+  function updateUnreadBadges() {
+    const role = currentRole();
+    if (!state.session || role === 'guest') return;
+    // PC 사이드바
+    const nav = $('sbNav');
+    if (nav) {
+      const counts = {};
+      const walk = (node) => {
+        counts[node.key] = unreadCountForNode(node, role);
+        (node.children || []).forEach(walk);
+      };
+      sidebarNavGroups(role).forEach((g) => (g.items || []).forEach(walk));
+      nav.querySelectorAll('.sb-item[data-nav-key]').forEach((btn) => {
+        upsertUnreadBadge(btn, counts[btn.dataset.navKey] || 0, null);
+      });
+    }
+    // 상단 필터 칩 (PC·모바일 공통)
+    document.querySelectorAll('#categoryChips [data-tab-key]').forEach((btn) => {
+      const cat = btn.dataset.tabKey;
+      const count = UNREAD_SKIP_TABS.includes(cat) ? 0 : unreadCountForNode(navNodeOf(cat), role);
+      upsertUnreadBadge(btn, count, btn.querySelector('.chip-caret'));
+    });
+    // 모바일 5개 그룹 탭 (그룹 전체 안 읽은 수)
+    const groupCounts = {};
+    mobileNavGroups(role).forEach((g) => {
+      groupCounts[g.key] = (g.items || []).reduce((sum, n) => sum + unreadCountForNode(n, role), 0);
+    });
+    document.querySelectorAll('#btMobileNav .bt-mnav-item[data-group-key]').forEach((btn) => {
+      upsertUnreadBadge(btn, groupCounts[btn.dataset.groupKey] || 0, null);
+    });
+    // 모바일 그룹 바텀 시트 · 게시판 하위 메뉴 시트 (게시판별)
+    ['btGroupSheetList', 'submenuList'].forEach((listId) => {
+      const list = $(listId);
+      if (!list) return;
+      list.querySelectorAll('.submenu-item[data-sub-key]').forEach((btn) => {
+        upsertUnreadBadge(btn, unreadCountForBoard(btn.dataset.subKey, role), btn.querySelector('.submenu-item-arrow'));
+      });
+    });
+  }
+
+  /* ----- 3) 🌙 방해금지 시간 (KST 기준 · sw.js isQuietHour 와 같은 규칙) ----- */
+  function normalizeHHMM(value, fallback) {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(value == null ? '' : value).trim());
+    if (!m) return fallback;
+    const h = Number(m[1]);
+    const mi = Number(m[2]);
+    if (!(h >= 0 && h <= 23 && mi >= 0 && mi <= 59)) return fallback;
+    return (h < 10 ? '0' : '') + h + ':' + (mi < 10 ? '0' : '') + mi;
+  }
+  function readQuietHours() {
+    try {
+      const raw = localStorage.getItem(LS.quietHours);
+      const o = raw ? JSON.parse(raw) : null;
+      return {
+        enabled: Boolean(o && o.enabled === true),
+        start: normalizeHHMM(o && o.start, QUIET_DEFAULTS.start),
+        end: normalizeHHMM(o && o.end, QUIET_DEFAULTS.end)
+      };
+    } catch (e) { return Object.assign({}, QUIET_DEFAULTS); }
+  }
+  function saveQuietHours(cfg) {
+    const next = {
+      enabled: Boolean(cfg && cfg.enabled),
+      start: normalizeHHMM(cfg && cfg.start, QUIET_DEFAULTS.start),
+      end: normalizeHHMM(cfg && cfg.end, QUIET_DEFAULTS.end)
+    };
+    try { localStorage.setItem(LS.quietHours, JSON.stringify(next)); } catch (e) { /* 무시 */ }
+    syncQuietHoursToServiceWorker(next);
+    return next;
+  }
+  function syncQuietHoursToServiceWorker(cfg) {
+    try {
+      if (!('serviceWorker' in navigator)) return;
+      const payload = { type: 'BT_QUIET_HOURS', config: cfg || readQuietHours() };
+      if (navigator.serviceWorker.controller) {
+        try { navigator.serviceWorker.controller.postMessage(payload); } catch (e) { /* 무시 */ }
+      }
+      if (navigator.serviceWorker.ready && navigator.serviceWorker.ready.then) {
+        navigator.serviceWorker.ready.then((reg) => {
+          try { if (reg && reg.active) reg.active.postMessage(payload); } catch (e) { /* 무시 */ }
+        }).catch(() => undefined);
+      }
+    } catch (e) { /* 무시 */ }
+  }
+  function refreshQuietHoursUi() {
+    const cfg = readQuietHours();
+    const box = $('quietHoursEnabled');
+    const start = $('quietStart');
+    const end = $('quietEnd');
+    const stateEl = $('quietHoursState');
+    if (box) box.checked = cfg.enabled;
+    if (start && document.activeElement !== start) start.value = cfg.start;
+    if (end && document.activeElement !== end) end.value = cfg.end;
+    if (stateEl) {
+      stateEl.textContent = cfg.enabled ? `${cfg.start} ~ ${cfg.end}` : '꺼짐';
+      stateEl.classList.toggle('is-on', cfg.enabled);
+    }
+    const desc = $('quietHoursDesc');
+    if (desc) {
+      desc.textContent = cfg.enabled
+        ? `매일 ${cfg.start}~${cfg.end} (한국 시간)에는 휴대폰 알림이 울리지 않아요.`
+        : '이 시간에는 휴대폰 알림이 울리지 않아요. (한국 시간 기준)';
+    }
+  }
+  function onQuietHoursChanged() {
+    const enabled = Boolean($('quietHoursEnabled') && $('quietHoursEnabled').checked);
+    const start = $('quietStart') ? $('quietStart').value : QUIET_DEFAULTS.start;
+    const end = $('quietEnd') ? $('quietEnd').value : QUIET_DEFAULTS.end;
+    const next = saveQuietHours({ enabled, start, end });
+    refreshQuietHoursUi();
+    toast(next.enabled ? `🌙 방해금지 시간을 켰어요 (${next.start}~${next.end})` : '🌙 방해금지 시간을 껐어요');
+  }
+
+  /* ----- 4) 🔍 최근 검색어 ----- */
+  function readRecentSearch() {
+    try {
+      const raw = localStorage.getItem(LS.recentSearch);
+      const arr = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(arr)) return [];
+      const out = [];
+      arr.forEach((x) => {
+        const v = String(x == null ? '' : x).trim();
+        if (v && !out.some((y) => y.toLowerCase() === v.toLowerCase())) out.push(v);
+      });
+      return out.slice(0, RECENT_SEARCH_MAX);
+    } catch (e) { return []; }
+  }
+  function writeRecentSearch(list) {
+    try { localStorage.setItem(LS.recentSearch, JSON.stringify((Array.isArray(list) ? list : []).slice(0, RECENT_SEARCH_MAX))); } catch (e) { /* 무시 */ }
+  }
+  function addRecentSearch(q) {
+    const v = String(q == null ? '' : q).trim();
+    if (!v) return readRecentSearch();
+    const next = [v].concat(readRecentSearch().filter((x) => x.toLowerCase() !== v.toLowerCase())).slice(0, RECENT_SEARCH_MAX);
+    writeRecentSearch(next);
+    renderRecentSearchPanel();
+    return next;
+  }
+  function removeRecentSearch(q) {
+    writeRecentSearch(readRecentSearch().filter((x) => x !== q));
+    renderRecentSearchPanel();
+  }
+  function clearRecentSearch() {
+    writeRecentSearch([]);
+    renderRecentSearchPanel();
+  }
+  function renderRecentSearchPanel() {
+    const panel = $('recentSearchPanel');
+    const chips = $('recentSearchChips');
+    if (!panel || !chips) return;
+    const list = readRecentSearch();
+    chips.textContent = '';
+    list.forEach((q) => {
+      const chip = document.createElement('span');
+      chip.className = 'recent-chip';
+      chip.dataset.recentQuery = q;
+      const go = document.createElement('button');
+      go.type = 'button';
+      go.className = 'recent-chip-go';
+      go.textContent = q;
+      go.title = `‘${q}’ 다시 검색`;
+      go.addEventListener('click', () => applyRecentSearchQuery(q));
+      const x = document.createElement('button');
+      x.type = 'button';
+      x.className = 'recent-chip-x';
+      x.textContent = '✕';
+      x.setAttribute('aria-label', `최근 검색어 ‘${q}’ 삭제`);
+      x.addEventListener('click', (event) => { event.stopPropagation(); removeRecentSearch(q); });
+      chip.append(go, x);
+      chips.append(chip);
+    });
+    if (!list.length && !panel.hidden) {
+      panel.hidden = true;
+      state.recentSearchOpen = false;
+    }
+  }
+  function openRecentSearch() {
+    const panel = $('recentSearchPanel');
+    if (!panel) return;
+    renderRecentSearchPanel();
+    const list = readRecentSearch();
+    panel.hidden = list.length === 0;
+    state.recentSearchOpen = !panel.hidden;
+  }
+  function closeRecentSearch() {
+    const panel = $('recentSearchPanel');
+    if (panel) panel.hidden = true;
+    state.recentSearchOpen = false;
+  }
+  function applyRecentSearchQuery(q) {
+    const v = String(q == null ? '' : q).trim();
+    if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
+    const main = $('searchInput');
+    const rec = $('recipeSearchInput');
+    if (main) main.value = v;
+    if (rec) rec.value = v;
+    if ($('searchClear')) $('searchClear').hidden = !v;
+    if ($('recipeSearchClear')) $('recipeSearchClear').hidden = !v;
+    addRecentSearch(v);
+    closeRecentSearch();
+    state.query = v;
+    renderFeed({ animate: false });
   }
 
   /* ===================== v2.16.0 내 글 새 댓글 알림 (빨간 배지 N) =====================
@@ -15310,6 +15760,8 @@
     const role = currentRole();
     state.category = defaultCategoryForRole(role);
     state.navGroup = null;
+    state.newPostsCount = 0;
+    if (state.category !== '전체') markBoardSeen(state.category);
     renderChips();
     renderFeed({ animate: false });
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -15352,6 +15804,7 @@
     }
     state.category = '전체';
     state.navGroup = null;
+    state.newPostsCount = 0;
     renderChips();
     renderFeed({ animate: false });
     requestAnimationFrame(() => {
@@ -15479,6 +15932,9 @@
       }
       state.detail = data;
       state.lastViewedPostId = data.post.id;
+      // v2.25.0 📌 이 글의 게시판을 본 것으로 기록 → 안 읽은 새 글 배지 0
+      markBoardSeen(normalizeCategory(data.post.category));
+      updateUnreadBadges();
 
       const listPost = state.posts.find((p) => p.id === id);
       if (listPost) {
@@ -19868,7 +20324,8 @@
     }
 
     /* 검색 (일반 검색창 · 레시피 전용 검색창은 같은 검색어를 공유) */
-    let searchTimer = null;
+    // v2.25.0: searchTimer 는 🔍 최근 검색어 칩 클릭 때도 취소할 수 있게 바깥 스코프 변수를 씁니다
+    searchTimer = null;
     const setQueryNow = (value) => {
       state.query = value;
       renderFeed({ animate: false });
@@ -19895,6 +20352,7 @@
       mirrorSearchValue('');
       setQueryNow('');
       $('searchInput').focus();
+      openRecentSearch();
     });
     $('recipeSearchInput').addEventListener('input', (event) => {
       const value = event.target.value;
@@ -19906,6 +20364,59 @@
       mirrorSearchValue('');
       setQueryNow('');
       $('recipeSearchInput').focus();
+      openRecentSearch();
+    });
+
+    /* ---------- v2.25.0 🔍 최근 검색어 (최대 8개 · localStorage 'bossTalk.recentSearch.v1') ----------
+       · 검색창에 포커스하면 최근 검색어 칩(개별 ✕ · 전체 삭제) 표시
+       · 검색 실행(Enter) 시 저장(중복 제거 · 최신 순) · 칩을 누르면 즉시 그 검색어로 검색 */
+    const recentPanel = $('recentSearchPanel');
+    const anchorRecentPanel = (input) => {
+      if (!recentPanel || !input) return;
+      const host = (input.closest && (input.closest('.recipe-search') || input.closest('.search-box'))) || null;
+      if (host && recentPanel.parentNode !== host) host.append(recentPanel);
+    };
+    ['searchInput', 'recipeSearchInput'].forEach((id) => {
+      const input = $(id);
+      if (!input) return;
+      input.addEventListener('focus', () => { anchorRecentPanel(input); openRecentSearch(); });
+      input.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          const v = String(input.value || '');
+          clearTimeout(searchTimer);
+          mirrorSearchValue(v);
+          addRecentSearch(v);
+          closeRecentSearch();
+          setQueryNow(v);
+        } else if (event.key === 'Escape') {
+          closeRecentSearch();
+        }
+      });
+      input.addEventListener('search', () => {
+        const v = String(input.value || '').trim();
+        if (v) addRecentSearch(v);
+      });
+    });
+    if (recentPanel) recentPanel.addEventListener('mousedown', (event) => event.preventDefault());
+    const recentClearAll = $('recentSearchClearAll');
+    if (recentClearAll) recentClearAll.addEventListener('click', () => { clearRecentSearch(); });
+    document.addEventListener('click', (event) => {
+      if (!state.recentSearchOpen) return;
+      const t = event.target;
+      if (t && t.closest && (t.closest('#recentSearchPanel') || t.closest('.search-box') || t.closest('.recipe-search'))) return;
+      closeRecentSearch();
+    });
+
+    /* ---------- v2.25.0 🔄 자동 새로고침 토글 · 배너 · 🌙 방해금지 시간 입력 ---------- */
+    const autoRefreshToggleBtn = $('autoRefreshToggle');
+    if (autoRefreshToggleBtn) autoRefreshToggleBtn.addEventListener('click', () => toggleAutoRefresh());
+    const newPostsRefreshBtn = $('newPostsRefreshBtn');
+    if (newPostsRefreshBtn) newPostsRefreshBtn.addEventListener('click', () => { applyNewPostsRefresh(); });
+    ['quietHoursEnabled', 'quietStart', 'quietEnd'].forEach((id) => {
+      const el = $(id);
+      if (!el) return;
+      el.addEventListener('change', onQuietHoursChanged);
     });
     $('recipeWriteBtn').addEventListener('click', () => openRecipeCompose());
 
@@ -20328,6 +20839,8 @@
   /* ===================== 초기화 ===================== */
   async function init() {
     state.session = loadStoredSession();
+    // v2.25.0 📌 안 읽은 새 글 배지 기준 시각(처음 한 번만 기록 · 이전 글은 안 읽음으로 보지 않음)
+    ensureBoardSeenBaseline();
     const autoExpired = Boolean(state.sessionAutoExpired);
     state.sessionAutoExpired = false;
     scheduleSessionExpiryTimer();
@@ -20374,6 +20887,8 @@
     }, 60000);
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden && state.session) loadNotifications();
+      // v2.25.0 🔄 탭으로 다시 돌아오면 새 글도 바로 확인
+      if (!document.hidden && state.session && canAutoRefreshNow()) checkNewPosts();
     });
     enhancePasswordInputs();
     wireEvents();
@@ -20390,6 +20905,9 @@
 
     await loadBoards();
     await refreshPosts();
+    // v2.25.0 🔄 최신 글 자동 새로고침 타이머 · 🌙 방해금지 시간을 서비스 워커에 전달
+    scheduleAutoRefresh();
+    syncQuietHoursToServiceWorker();
 
     // 메인 좌 배민 / 우 쿠팡 7일 판매 그래프 — 관리자가 '전체' 메인을 보고 있을 때 60초마다 실시간 갱신
     setInterval(() => {
@@ -20552,6 +21070,26 @@
     siteNotices: () => (state.siteNotices ? JSON.parse(JSON.stringify(state.siteNotices)) : null),
     noticePopup: () => (state.noticePopup ? JSON.parse(JSON.stringify(state.noticePopup.notice)) : null),
     checkActiveNotice: () => checkActiveNotice(),
+    // v2.25.0 테스트·디버그용 핸들 (민감 정보 없음)
+    checkNewPosts: (force) => checkNewPosts({ force: force !== false }),
+    applyNewPostsRefresh: () => applyNewPostsRefresh(),
+    newPostsCount: () => Number(state.newPostsCount) || 0,
+    autoRefreshEnabled: () => readAutoRefreshEnabled(),
+    setAutoRefreshInterval: (ms) => setAutoRefreshInterval(ms),
+    boardSeen: () => readBoardSeen(),
+    markBoardSeen: (name) => { markBoardSeen(name); updateUnreadBadges(); },
+    unreadCounts: () => {
+      const out = {};
+      categoriesForRole(currentRole()).forEach((c) => {
+        if (!UNREAD_SKIP_TABS.includes(c)) out[c] = unreadCountForBoard(c, currentRole());
+      });
+      return out;
+    },
+    quietHours: () => readQuietHours(),
+    saveQuietHours: (cfg) => { const next = saveQuietHours(cfg); refreshQuietHoursUi(); return next; },
+    recentSearch: () => readRecentSearch(),
+    openRecentSearch,
+    closeRecentSearch,
     version: APP_VERSION
   };
 
