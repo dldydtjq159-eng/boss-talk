@@ -9311,6 +9311,81 @@
     return item;
   }
 
+  /* ===================== v2.14.6 이전 글 · 다음 글 (제목 표시) =====================
+     지금 보고 있던 목록(filteredPosts: 게시판/묶음 필터 · 검색어 · 공지 고정 · 최신순)을 그대로
+     기준으로 바로 위 글(이전 글)과 바로 아래 글(다음 글)을 찾습니다. 목록 범위 밖의 글
+     (주소로 바로 연 경우)은 현재 등급이 볼 수 있는 전체 글 기준으로 찾습니다.
+     휴지통으로 삭제된 글이나 볼 수 없는 글은 state.posts에 없으므로 절대 노출되지 않습니다. */
+  function detailNavNeighbors(post) {
+    const empty = { prev: null, next: null };
+    if (!post) return empty;
+    const role = currentRole();
+    if (role === 'guest') return empty;
+    let list = filteredPosts();
+    let idx = list.findIndex((p) => p.id === post.id);
+    if (idx === -1) {
+      list = state.posts
+        .filter((p) => canViewPost(p, role))
+        .slice()
+        .sort((a, b) => Number(isNoticePost(b)) - Number(isNoticePost(a)));
+      idx = list.findIndex((p) => p.id === post.id);
+    }
+    if (idx === -1) return empty;
+    return { prev: list[idx - 1] || null, next: list[idx + 1] || null };
+  }
+
+  function buildPostNavRow(dir, target) {
+    const isPrev = dir === 'prev';
+    const dirLabel = isPrev ? '이전 글' : '다음 글';
+    const row = document.createElement(target ? 'button' : 'div');
+    if (target) row.type = 'button';
+    row.className = `post-nav-row post-nav-${dir}` + (target ? '' : ' is-empty');
+    row.dataset.navDir = dir;
+
+    const main = span('post-nav-main');
+    const head = span('post-nav-head');
+    const label = span('post-nav-label');
+    const arrow = span('post-nav-dir', isPrev ? '▲' : '▼');
+    arrow.setAttribute('aria-hidden', 'true');
+    label.append(arrow, document.createTextNode(' ' + dirLabel));
+    head.append(label);
+
+    let fullTitle = isPrev ? '이전 글이 없어요' : '다음 글이 없어요';
+    if (target) {
+      row.dataset.navPostId = String(target.id);
+      fullTitle = noticeInfoOf(target).title;
+      const meta = [target.nickname, formatRelative(target.created_at)].filter(Boolean).join(' · ');
+      if (meta) head.append(span('post-nav-meta', meta));
+    }
+    const title = span('post-nav-title', fullTitle);
+    title.title = fullTitle;
+    main.append(head, title);
+
+    const chev = span('post-nav-arrow', isPrev ? '‹' : '›');
+    chev.setAttribute('aria-hidden', 'true');
+    row.append(main, chev);
+
+    if (target) {
+      row.setAttribute('aria-label', `${dirLabel}: ${fullTitle}`);
+      row.addEventListener('click', () => {
+        navigateToPost(target.id);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    } else {
+      row.setAttribute('aria-disabled', 'true');
+    }
+    return row;
+  }
+
+  function buildPostNav(post) {
+    const nav = document.createElement('nav');
+    nav.className = 'post-nav-card';
+    nav.setAttribute('aria-label', '이전 글 · 다음 글');
+    const near = detailNavNeighbors(post);
+    nav.append(buildPostNavRow('prev', near.prev), buildPostNavRow('next', near.next));
+    return nav;
+  }
+
   function renderDetail(options) {
     const opts = options || {};
     const d = state.detail;
@@ -9379,7 +9454,10 @@
     if (state.session) section.append(buildCommentForm(draft));
     else section.append(buildCommentLoginPrompt());
 
-    wrap.append(article, section);
+    /* ----- 이전 글 · 다음 글 (본문 카드와 댓글 사이) ----- */
+    const postNav = buildPostNav(post);
+
+    wrap.append(article, postNav, section);
 
     $('deletePostBtn').hidden = !canDelete(post);
     $('editPostBtn').hidden = !(canDelete(post) && Boolean(parsedRecipe));
@@ -12077,7 +12155,7 @@
     updateLayout: () => updateLayoutMode({ force: true }),
     mobileGroups: () => mobileNavGroups(currentRole()).map((g) => ({ key: g.key, label: g.label, items: countNavNodes(g.items) })),
     sidebarGroups: () => sidebarNavGroups(currentRole()).map((g) => ({ key: g.key, label: g.label, items: countNavNodes(g.items) })),
-    version: '2.14.5'
+    version: '2.14.6'
   };
 
   init().catch((err) => {
