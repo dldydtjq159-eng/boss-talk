@@ -49,7 +49,7 @@
 
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
   // v2.16.0 새 버전 자동 알림 배너 — 이 스크립트가 실행 중인 버전과 배포된 index.html 의 버전을 비교합니다
-  const APP_VERSION = '2.25.0';
+  const APP_VERSION = '2.26.0';
 
   /* ===================== 게시판(카테고리) =====================
      · 고정 시스템 탭: 전체 / 원가율 계산 / 매장 ON·OFF / 배민 / 쿠팡 / 자료실 (삭제 불가)
@@ -14654,6 +14654,21 @@
     try { renderHomeStoreCard(); } catch (e) { /* 무시 */ }
   }
 
+  /* ===================== v2.26.0 ⏰ 홈 '지금 매장 상태' 카드 — 다음 예약 배너 =====================
+     · store-control.js getNextSchedule() — 가장 이른 pending 1건. 없으면 숨김.
+     · 클릭 시 매장 ON·OFF 탭의 예약 섹션(#scSchedSection)으로 이동 */
+  function syncHomeSchedBanner() {
+    const el = $('homeSchedBanner');
+    if (!el) return;
+    const sc = window.BOSS_STORE_CONTROL;
+    const next = sc && typeof sc.getNextSchedule === 'function' ? sc.getNextSchedule() : null;
+    if (!next) { el.hidden = true; el.textContent = ''; el.removeAttribute('title'); return; }
+    const text = `⏰ 다음 예약: ${next.whenShort} · ${next.label}`;
+    el.hidden = false;
+    el.textContent = text;
+    if (next.memo) el.title = `${text} · 메모: ${next.memo}`; else el.title = text;
+  }
+
   function renderHomeStoreCard() {
     const card = $('homeStoreCard');
     if (!card) return;
@@ -14668,6 +14683,7 @@
     const updated = $('homeStoreUpdated');
     const note = $('homeStoreNote');
     card.hidden = false;
+    syncHomeSchedBanner();
     if (!sum) {
       if (grid) grid.textContent = '';
       if (updated) updated.textContent = '매장 상태를 불러오는 중…';
@@ -19888,6 +19904,17 @@
     });
     const homeStoreGoBtn = $('homeStoreGoBtn');
     if (homeStoreGoBtn) homeStoreGoBtn.addEventListener('click', () => selectCategory('매장 ON·OFF'));
+    /* v2.26.0 ⏰ 홈 다음 예약 배너 — 클릭 시 매장 ON·OFF 탭 예약 섹션으로 이동 */
+    const homeSchedBannerEl = $('homeSchedBanner');
+    if (homeSchedBannerEl) homeSchedBannerEl.addEventListener('click', () => {
+      try { selectCategory('매장 ON·OFF'); } catch (e) { /* 무시 */ }
+      setTimeout(() => {
+        const det = $('scSchedDetails');
+        if (det) det.open = true;
+        const sec = $('scSchedSection');
+        if (sec && typeof sec.scrollIntoView === 'function') sec.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      }, 140);
+    });
     /* v2.23.0 ⚡ 홈 지금 매장 상태 카드 — 자주 쓰는 휴무 프리셋 버튼 */
     const homeStorePresetsEl = $('homeStorePresets');
     if (homeStorePresetsEl) homeStorePresetsEl.addEventListener('click', (event) => {

@@ -2297,3 +2297,19 @@ body:not(.bt-mobile) .bt-row--slim.has-long-excerpt.is-expanded .row-excerpt {
 .home-preset-btn--open { border-color: color-mix(in srgb, var(--ok) 42%, var(--line)); background: var(--ok-soft); color: var(--ok); }
 body.bt-mobile .home-preset-select { flex: 1 1 100%; }
 body.bt-mobile .home-preset-btn { flex: 1 1 calc(50% - 6px); }
+
+/* =========================================================
+   v2.26.0 — ⏰ 홈 지금 매장 상태 카드: 다음 예약 배너
+   ========================================================= */
+.home-sched-banner {
+  display: flex; align-items: center; width: 100%; min-height: 38px;
+  margin: 0 0 10px; padding: 7px 11px; border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--brand) 38%, var(--line));
+  background: var(--brand-soft); color: var(--brand-ink);
+  font-family: inherit; font-size: 12px; font-weight: 800; text-align: left; line-height: 1.35;
+  word-break: keep-all; cursor: pointer;
+  transition: transform 120ms ease, filter 120ms ease;
+}
+.home-sched-banner[hidden] { display: none !important; }
+.home-sched-banner:hover { filter: brightness(1.06); }
+.home-sched-banner:active { transform: scale(0.99); }

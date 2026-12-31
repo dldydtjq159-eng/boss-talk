@@ -64,6 +64,19 @@
     'today': { label: '오늘 마감(내일 10:00까지)', openState: false, until10: true },
     'open': { label: '지금 바로 오픈', openState: true }
   };
+  /* v2.26.0 ⏰ 예약 마감·오픈 — 관리자가 정한 시각에 매장을 자동 마감/오픈하는 예약
+     · 저장소: Supabase public.store_schedules (RLS 잠금) + 관리자 토큰 RPC
+       list_store_schedules_as / create_store_schedule_as / cancel_store_schedule_as
+     · 실제 매장 반영은 5분 간격 자동 반영 스케줄이 get_due_store_schedules 로 due 를 확인해 처리합니다.
+       (사이트는 예약 목록 관리만 — 배민·쿠팡을 직접 건드리지 않음)
+     · 미리보기/DB 미설치 시 localStorage 'bossTalk.storeSchedules.v1' 로 안전하게 폴백 */
+  var RPC_SCHED_LIST = 'list_store_schedules_as';
+  var RPC_SCHED_CREATE = 'create_store_schedule_as';
+  var RPC_SCHED_CANCEL = 'cancel_store_schedule_as';
+  var LS_SCHED_KEY = 'bossTalk.storeSchedules.v1';
+  var SCHED_ACTIONS = { close: '마감', open: '오픈' };
+  var SCHED_STATUS = { pending: '[예정]', done: '[완료]', failed: '[실패]', canceled: '[취소]' };
+  var KST_OFFSET_MS = 9 * 60 * 60 * 1000;
 
   var PLATFORMS = [
     { id: 'baemin', label: '배민', countLabel: '배민' },
@@ -121,6 +134,7 @@
     soRowRefs: null,
     soStoreRefs: null,
     digestSig: '',
+    sched: { loaded: false, loading: false, loadedFor: null, error: '', local: false, busy: false, upcoming: [], recent: [] }, // v2.26.0 ⏰ 예약
     refs: null
   };
 
@@ -190,6 +204,91 @@
     var d = new Date(n);
     if (isNaN(d.getTime())) return '';
     return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+
+  /* ===================== v2.26.0 ⏰ 예약 시각 유틸 (항상 한국 시간 KST 기준) ===================== */
+  function kstShift(ms) { return new Date((ms == null ? Date.now() : ms) + KST_OFFSET_MS); }
+  /* ISO → '1/1 (금) 오전 10:00' (KST) */
+  function fmtSchedFull(iso) {
+    var t = new Date(iso);
+    if (isNaN(t.getTime())) return '-';
+    var k = kstShift(t.getTime());
+    var wd = ['일', '월', '화', '수', '목', '금', '토'][k.getUTCDay()];
+    var h = k.getUTCHours();
+    var m = k.getUTCMinutes();
+    var ampm = h < 12 ? '오전' : '오후';
+    var h12 = h % 12; if (h12 === 0) h12 = 12;
+    return (k.getUTCMonth() + 1) + '/' + k.getUTCDate() + ' (' + wd + ') ' + ampm + ' ' + h12 + ':' + pad2(m);
+  }
+  /* ISO → '1/1 10:00' (KST 24시간 · 홈 배너용) */
+  function fmtSchedShort(iso) {
+    var t = new Date(iso);
+    if (isNaN(t.getTime())) return '-';
+    var k = kstShift(t.getTime());
+    return (k.getUTCMonth() + 1) + '/' + k.getUTCDate() + ' ' + pad2(k.getUTCHours()) + ':' + pad2(k.getUTCMinutes());
+  }
+  /* ms → datetime-local 값 'YYYY-MM-DDTHH:mm' (KST 벽시계) */
+  function kstInputValue(ms) {
+    var k = kstShift(ms);
+    return k.getUTCFullYear() + '-' + pad2(k.getUTCMonth() + 1) + '-' + pad2(k.getUTCDate()) + 'T' + pad2(k.getUTCHours()) + ':' + pad2(k.getUTCMinutes());
+  }
+  function defaultSchedInput() { return kstInputValue(Date.now() + 3600000); }
+  /* 'YYYY-MM-DDTHH:mm'(KST 벽시계) → ISO. 형식이 틀리면 '' */
+  function kstInputToIso(v) {
+    if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(v)) return '';
+    var d = new Date(v + ':00+09:00');
+    if (isNaN(d.getTime())) return '';
+    return d.toISOString();
+  }
+  function platformLabelOf(id) {
+    for (var i = 0; i < PLATFORMS.length; i++) if (PLATFORMS[i].id === id) return PLATFORMS[i].label;
+    return id;
+  }
+  function schedActionLabel(a) { return SCHED_ACTIONS[a] || '마감'; }
+  function schedTargetLabel(targets) {
+    var arr = Array.isArray(targets) ? targets.map(String) : [];
+    if (!arr.length || arr.indexOf('all') !== -1 || arr.length >= STORES.length) return '전체 ' + storeCount() + '곳';
+    if (arr.length === 1) {
+      var st = storeByKey(arr[0]);
+      return st ? (platformLabelOf(st.platform) + ' · ' + st.name) : arr[0];
+    }
+    var first = storeByKey(arr[0]);
+    return (first ? first.name : arr[0]) + ' 외 ' + (arr.length - 1) + '곳';
+  }
+  function normalizeSchedRow(raw) {
+    var o = (raw && typeof raw === 'object') ? raw : {};
+    var status = (o.status === 'done' || o.status === 'failed' || o.status === 'canceled') ? o.status : 'pending';
+    return {
+      id: Number(o.id) || 0,
+      run_at: o.run_at || o.runAt || '',
+      action: o.action === 'open' ? 'open' : 'close',
+      targets: Array.isArray(o.targets) && o.targets.length ? o.targets.map(String) : ['all'],
+      memo: o.memo ? String(o.memo) : '',
+      status: status,
+      result: o.result ? String(o.result) : '',
+      created_by: o.created_by ? String(o.created_by) : '',
+      created_at: o.created_at || '',
+      executed_at: o.executed_at || null
+    };
+  }
+  function sortSchedRows(rows, asc) {
+    return rows.slice().sort(function (a, b) {
+      var ta = new Date(a.run_at).getTime() || 0;
+      var tb = new Date(b.run_at).getTime() || 0;
+      if (ta !== tb) return asc ? (ta - tb) : (tb - ta);
+      return asc ? (a.id - b.id) : (b.id - a.id);
+    });
+  }
+  function schedReasonText(reason) {
+    switch (reason) {
+      case 'forbidden': return '관리자 로그인이 만료됐어요. 다시 로그인해 주세요.';
+      case 'invalid_time': return '예약 시각은 지금보다 최소 1분 이후여야 해요.';
+      case 'invalid_action': return '동작 값이 올바르지 않아요.';
+      case 'invalid_targets': return '대상 매장이 올바르지 않아요.';
+      case 'not_found': return '예약을 찾을 수 없어요.';
+      case 'not_pending': return '이미 처리된 예약이에요.';
+      default: return '예약을 처리하지 못했어요. 잠시 후 다시 시도해 주세요.';
+    }
   }
 
   function formatWon(n) {
@@ -1263,6 +1362,351 @@
     });
   }
 
+  /* ===================== v2.26.0 ⏰ 예약 마감·오픈 =====================
+     · loadSchedules : list_store_schedules_as (미리보기/DB 미설치 시 localStorage 폴백)
+     · createSchedule : create_store_schedule_as(p_token, p_run_at ISO, p_action, p_targets JSON 배열, p_memo)
+     · cancelSchedule : cancel_store_schedule_as(p_token, p_id) — pending 만 취소
+     · getNextSchedule : 홈 '지금 매장 상태' 배너에 가장 이른 pending 1건 */
+  function notifyHomeChange() {
+    try { if (state.ctx && typeof state.ctx.onChange === 'function') state.ctx.onChange(); } catch (e) { /* 무시 */ }
+  }
+
+  function readLocalSchedules() {
+    try {
+      var raw = localStorage.getItem(LS_SCHED_KEY);
+      var arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr.map(normalizeSchedRow) : [];
+    } catch (e) { return []; }
+  }
+  function writeLocalSchedules(rows) {
+    try { localStorage.setItem(LS_SCHED_KEY, JSON.stringify(rows)); } catch (e) { /* 무시 */ }
+  }
+  function applySchedRows(rows) {
+    var all = (rows || []).map(normalizeSchedRow);
+    var cutoff = Date.now() - 30 * 86400000;
+    state.sched.upcoming = sortSchedRows(all.filter(function (r) { return r.status === 'pending'; }), true);
+    state.sched.recent = sortSchedRows(all.filter(function (r) {
+      return r.status !== 'pending' && (new Date(r.run_at).getTime() || 0) >= cutoff;
+    }), false).slice(0, 50);
+    state.sched.loaded = true;
+    state.sched.loading = false;
+    state.sched.error = '';
+  }
+
+  function loadSchedules(force) {
+    var c = state.ctx;
+    if (!state.mounted || !c || !state.admin) return Promise.resolve();
+    var session = typeof c.getSession === 'function' ? c.getSession() : null;
+    var isPreview = typeof c.isPreview === 'function' && c.isPreview();
+    var token = session ? (session.token || null) : null;
+    var forKey = isPreview ? 'local' : (token || '');
+    if (!force && state.sched.loaded && state.sched.loadedFor === forKey) return Promise.resolve();
+    if (state.sched.loading) return Promise.resolve();
+    if (state.sched.loadedFor !== forKey) {
+      state.sched.loaded = false;
+      state.sched.upcoming = [];
+      state.sched.recent = [];
+      state.sched.local = isPreview;
+    }
+    state.sched.loadedFor = forKey;
+    state.sched.loading = true;
+    state.sched.error = '';
+    renderSched();
+    if (isPreview || state.sched.local) {
+      state.sched.local = true;
+      applySchedRows(readLocalSchedules());
+      renderSched();
+      notifyHomeChange();
+      return Promise.resolve();
+    }
+    if (!token) {
+      state.sched.loading = false;
+      state.sched.error = 'forbidden';
+      renderSched();
+      return Promise.resolve();
+    }
+    return rpc(RPC_SCHED_LIST, { p_token: token }).then(function (res) {
+      if (!res || res.ok !== true) throw new Error((res && res.reason === 'forbidden') ? 'forbidden' : 'load_failed');
+      state.sched.local = false;
+      state.sched.upcoming = sortSchedRows((res.upcoming || []).map(normalizeSchedRow).filter(function (r) { return r.status === 'pending'; }), true);
+      state.sched.recent = sortSchedRows((res.recent || []).map(normalizeSchedRow).filter(function (r) { return r.status !== 'pending'; }), false);
+      state.sched.loaded = true;
+      state.sched.loading = false;
+      state.sched.error = '';
+      renderSched();
+      notifyHomeChange();
+    }).catch(function (err) {
+      if (isMissingSchemaError(err)) {
+        state.sched.local = true;
+        applySchedRows(readLocalSchedules());
+        renderSched();
+        notifyHomeChange();
+        return;
+      }
+      state.sched.loading = false;
+      state.sched.loaded = false;
+      state.sched.error = (err && err.message === 'forbidden') ? 'forbidden' : 'error';
+      renderSched();
+    });
+  }
+
+  function createSchedule(opts) {
+    var o = opts || {};
+    if (!state.admin) return Promise.resolve({ ok: false, reason: 'forbidden', error: schedReasonText('forbidden') });
+    var action = o.action === 'open' ? 'open' : 'close';
+    var targets = Array.isArray(o.targets) && o.targets.length ? o.targets.map(String) : ['all'];
+    var iso = kstInputToIso(o.runAtInput || '') || (o.runAt || '');
+    if (!iso || isNaN(new Date(iso).getTime())) return Promise.resolve({ ok: false, reason: 'invalid_time', error: schedReasonText('invalid_time') });
+    var memo = (o.memo == null ? '' : String(o.memo)).trim().slice(0, 60);
+    if (state.sched.busy) return Promise.resolve({ ok: false, reason: 'busy', error: '예약을 처리 중이에요. 잠시 후 다시 시도해 주세요.' });
+    var c = state.ctx || {};
+    var isPreview = typeof c.isPreview === 'function' && c.isPreview();
+    var session = typeof c.getSession === 'function' ? c.getSession() : null;
+    var token = session ? (session.token || null) : null;
+
+    function localCreate() {
+      var rows = readLocalSchedules();
+      var maxId = 0;
+      rows.forEach(function (r) { if (r.id > maxId) maxId = r.id; });
+      var row = normalizeSchedRow({
+        id: maxId + 1, run_at: iso, action: action, targets: targets, memo: memo,
+        status: 'pending', result: '', created_by: session ? (session.userId || '') : '',
+        created_at: new Date().toISOString(), executed_at: null
+      });
+      rows.push(row);
+      writeLocalSchedules(rows);
+      applySchedRows(rows);
+      renderSched();
+      notifyHomeChange();
+      return { ok: true, id: row.id, row: row };
+    }
+
+    if (isPreview || state.sched.local) return Promise.resolve(localCreate());
+    if (!token) return Promise.resolve({ ok: false, reason: 'forbidden', error: schedReasonText('forbidden') });
+
+    state.sched.busy = true;
+    renderSched();
+    return rpc(RPC_SCHED_CREATE, { p_token: token, p_run_at: iso, p_action: action, p_targets: targets, p_memo: memo || null }).then(function (res) {
+      state.sched.busy = false;
+      if (!res || res.ok !== true) {
+        var reason = (res && res.reason) || 'failed';
+        renderSched();
+        return { ok: false, reason: reason, error: schedReasonText(reason) };
+      }
+      var row = normalizeSchedRow(res.row || { id: res.id, run_at: iso, action: action, targets: targets, memo: memo, status: 'pending' });
+      return loadSchedules(true).then(function () { return { ok: true, id: row.id, row: row }; });
+    }).catch(function (err) {
+      state.sched.busy = false;
+      if (isMissingSchemaError(err)) { state.sched.local = true; return localCreate(); }
+      renderSched();
+      return { ok: false, reason: 'failed', error: (err && err.message === 'forbidden') ? schedReasonText('forbidden') : '예약을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.' };
+    });
+  }
+
+  function cancelSchedule(id) {
+    var numId = Number(id) || 0;
+    if (!state.admin || !numId) return Promise.resolve({ ok: false, reason: 'not_found', error: schedReasonText('not_found') });
+    if (state.sched.busy) return Promise.resolve({ ok: false, reason: 'busy', error: '예약을 처리 중이에요. 잠시 후 다시 시도해 주세요.' });
+    var c = state.ctx || {};
+    var isPreview = typeof c.isPreview === 'function' && c.isPreview();
+    var session = typeof c.getSession === 'function' ? c.getSession() : null;
+    var token = session ? (session.token || null) : null;
+
+    function localCancel() {
+      var rows = readLocalSchedules();
+      var hit = null;
+      rows.forEach(function (r) { if (r.id === numId) hit = r; });
+      if (!hit) return { ok: false, reason: 'not_found', error: schedReasonText('not_found') };
+      if (hit.status !== 'pending') return { ok: false, reason: 'not_pending', error: schedReasonText('not_pending') };
+      hit.status = 'canceled';
+      hit.executed_at = new Date().toISOString();
+      writeLocalSchedules(rows);
+      applySchedRows(rows);
+      renderSched();
+      notifyHomeChange();
+      return { ok: true, id: numId, status: 'canceled' };
+    }
+
+    if (isPreview || state.sched.local) return Promise.resolve(localCancel());
+    if (!token) return Promise.resolve({ ok: false, reason: 'forbidden', error: schedReasonText('forbidden') });
+
+    state.sched.busy = true;
+    renderSched();
+    return rpc(RPC_SCHED_CANCEL, { p_token: token, p_id: numId }).then(function (res) {
+      state.sched.busy = false;
+      if (!res || res.ok !== true) {
+        var reason = (res && res.reason) || 'failed';
+        if (reason === 'not_pending' || reason === 'not_found') loadSchedules(true);
+        else renderSched();
+        return { ok: false, reason: reason, error: schedReasonText(reason) };
+      }
+      return loadSchedules(true).then(function () { return { ok: true, id: numId, status: 'canceled' }; });
+    }).catch(function (err) {
+      state.sched.busy = false;
+      if (isMissingSchemaError(err)) { state.sched.local = true; return localCancel(); }
+      renderSched();
+      return { ok: false, reason: 'failed', error: '예약을 취소하지 못했어요. 잠시 후 다시 시도해 주세요.' };
+    });
+  }
+
+  function getNextSchedule() {
+    if (!state.admin) return null;
+    var up = (state.sched && state.sched.upcoming) || [];
+    if (!up.length) return null;
+    var row = up[0];
+    return {
+      id: row.id, runAt: row.run_at, action: row.action, targets: clone(row.targets), memo: row.memo || '',
+      whenShort: fmtSchedShort(row.run_at),
+      label: schedTargetLabel(row.targets) + ' ' + schedActionLabel(row.action)
+    };
+  }
+
+  function schedMainText(row) {
+    return '⏰ ' + fmtSchedFull(row.run_at) + ' · ' + schedTargetLabel(row.targets) + ' · ' + schedActionLabel(row.action);
+  }
+
+  function buildSchedItem(row, isPending) {
+    var item = document.createElement('div');
+    item.className = 'sc-sched-item is-' + row.status;
+    item.dataset.schedId = String(row.id);
+    item.dataset.status = row.status;
+    var top = document.createElement('div');
+    top.className = 'sc-sched-item-top';
+    var badge = document.createElement('span');
+    badge.className = 'sc-sched-badge is-' + row.status;
+    badge.textContent = SCHED_STATUS[row.status] || '[예정]';
+    var main = document.createElement('span');
+    main.className = 'sc-sched-main';
+    main.textContent = schedMainText(row);
+    top.appendChild(main);
+    top.appendChild(document.createTextNode(' · '));
+    top.appendChild(badge);
+    if (isPending) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'sc-sched-cancel';
+      btn.dataset.schedCancel = String(row.id);
+      btn.textContent = '취소';
+      btn.disabled = Boolean(state.sched.busy);
+      btn.addEventListener('click', function () { onSchedCancelClick(row.id, btn); });
+      top.appendChild(btn);
+    }
+    item.appendChild(top);
+    var bits = [];
+    if (row.result) bits.push(row.result);
+    if (row.memo) bits.push('메모: ' + row.memo);
+    if (bits.length) {
+      var sub = document.createElement('div');
+      sub.className = 'sc-sched-sub';
+      sub.textContent = bits.join(' · ');
+      item.appendChild(sub);
+    }
+    return item;
+  }
+
+  function renderSched() {
+    if (!state.mounted || !state.refs) return;
+    var r = state.refs;
+    if (!r.schedSection) return;
+    r.schedSection.hidden = !state.admin;
+    if (!state.admin) return;
+    var sc = state.sched;
+    var upCount = (sc.upcoming || []).length;
+    if (r.schedCount) r.schedCount.textContent = '예정 ' + upCount + '건';
+    if (r.schedList) {
+      r.schedList.textContent = '';
+      (sc.upcoming || []).forEach(function (row) { r.schedList.appendChild(buildSchedItem(row, true)); });
+    }
+    if (r.schedEmpty) {
+      var msg = '';
+      if (sc.loading && !sc.loaded) msg = '예약을 불러오는 중…';
+      else if (sc.error === 'forbidden') msg = '관리자 로그인이 만료됐어요. 다시 로그인해 주세요.';
+      else if (sc.error) msg = '예약 목록을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.';
+      else if (sc.loaded && upCount === 0) msg = '예약된 마감·오픈이 없어요';
+      r.schedEmpty.hidden = !msg;
+      r.schedEmpty.textContent = msg;
+    }
+    var hist = sc.recent || [];
+    if (r.schedHistWrap) r.schedHistWrap.hidden = hist.length === 0;
+    if (r.schedHistory) {
+      r.schedHistory.textContent = '';
+      hist.forEach(function (row) { r.schedHistory.appendChild(buildSchedItem(row, false)); });
+    }
+    if (r.schedLocalNote) {
+      var isPreview = false;
+      try { isPreview = Boolean(state.ctx && state.ctx.isPreview && state.ctx.isPreview()); } catch (e) { isPreview = false; }
+      r.schedLocalNote.hidden = !(sc.local && !isPreview);
+    }
+    if (r.schedAdd) {
+      r.schedAdd.disabled = Boolean(sc.busy);
+      r.schedAdd.textContent = sc.busy ? '처리 중…' : '＋ 예약 추가';
+    }
+    if (r.schedTargetSelect) r.schedTargetSelect.disabled = Boolean(sc.busy);
+    if (r.schedActionSelect) r.schedActionSelect.disabled = Boolean(sc.busy);
+  }
+
+  function setSchedMsg(text, variant) {
+    var el = state.refs && state.refs.schedMsg;
+    if (!el) return;
+    if (!text) { el.hidden = true; el.textContent = ''; el.removeAttribute('data-state'); return; }
+    el.hidden = false;
+    el.textContent = text;
+    el.dataset.state = variant || 'info';
+  }
+
+  function onSchedAddClick() {
+    if (!state.admin || !state.refs) return;
+    var r = state.refs;
+    if (state.sched.busy) return;
+    r.schedRunAt.classList.remove('is-invalid');
+    var target = r.schedTarget ? (r.schedTarget.value || 'all') : 'all';
+    var action = (r.schedAction && r.schedAction.value === 'open') ? 'open' : 'close';
+    var val = r.schedRunAt ? (r.schedRunAt.value || '') : '';
+    var iso = kstInputToIso(val);
+    if (!iso) {
+      r.schedRunAt.classList.add('is-invalid');
+      setSchedMsg('예약 시각을 입력해 주세요.', 'error');
+      return;
+    }
+    if (new Date(iso).getTime() < Date.now() + 60000) {
+      r.schedRunAt.classList.add('is-invalid');
+      setSchedMsg('예약 시각은 지금보다 최소 1분 이후여야 해요.', 'error');
+      return;
+    }
+    var memo = (r.schedMemo && r.schedMemo.value ? r.schedMemo.value : '').trim();
+    var targets = target === 'all' ? ['all'] : [target];
+    setSchedMsg('', '');
+    createSchedule({ runAtInput: val, action: action, targets: targets, memo: memo }).then(function (res) {
+      if (res && res.ok) {
+        var msg = '⏰ 예약 추가됨 — ' + fmtSchedFull(iso) + ' · ' + schedTargetLabel(targets) + ' · ' + schedActionLabel(action);
+        setSchedMsg(msg, 'saved');
+        notify(msg);
+        if (r.schedMemo) r.schedMemo.value = '';
+        if (r.schedRunAt) r.schedRunAt.value = defaultSchedInput();
+      } else {
+        var err = (res && res.error) || '예약을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.';
+        if (res && res.reason === 'invalid_time') r.schedRunAt.classList.add('is-invalid');
+        setSchedMsg(err, 'error');
+        notify(err, 'error');
+      }
+    });
+  }
+
+  function onSchedCancelClick(id, btn) {
+    if (!state.admin || state.sched.busy) return;
+    if (btn) btn.disabled = true;
+    cancelSchedule(id).then(function (res) {
+      if (res && res.ok) {
+        setSchedMsg('예약을 취소했어요.', 'saved');
+        notify('예약을 취소했어요.');
+      } else {
+        var err = (res && res.error) || '예약을 취소하지 못했어요.';
+        setSchedMsg(err, 'error');
+        notify(err, 'error');
+      }
+    });
+  }
+
   function revertDraft() {
     if (!state.saved || state.saving) return;
     if (!isDirty()) { notify('되돌릴 변경이 없어요.'); return; }
@@ -1692,6 +2136,34 @@
               '</div>',
               '<p class="sc-presetbar-hint">선택한 매장(또는 전체 ' + storeCount() + '곳)에 한 번에 적용하고 바로 저장해요. 실패하면 화면 값은 그대로 두고 에러만 알려요.</p>',
             '</section>',
+            /* v2.26.0 ⏰ 예약 마감·오픈 (접기·펼치기 가능 · 기본 펼침) */
+            '<section class="sc-sched" id="scSchedSection" aria-label="예약 마감·오픈">',
+              '<details class="sc-sched-details" id="scSchedDetails" open>',
+                '<summary class="sc-sched-summary">',
+                  '<span class="sc-sched-title">⏰ 예약 마감·오픈</span>',
+                  '<span class="sc-sched-count" id="scSchedCount">예정 0건</span>',
+                  '<span class="sc-sched-caret" aria-hidden="true">▾</span>',
+                '</summary>',
+                '<div class="sc-sched-body">',
+                  '<p class="sc-sched-desc">정해 둔 시각이 되면 5분 주기 자동 반영이 선택한 매장을 <b>마감</b>하거나 <b>오픈</b>해요. 시각은 한국 시간(KST) 기준이에요.</p>',
+                  '<div class="sc-sched-form">',
+                    '<label class="sc-field"><span class="sc-field-label">대상</span><select class="sc-select" id="scSchedTarget" aria-label="예약 대상"></select></label>',
+                    '<label class="sc-field"><span class="sc-field-label">동작</span><select class="sc-select" id="scSchedAction" aria-label="예약 동작"><option value="close">마감</option><option value="open">오픈</option></select></label>',
+                    '<label class="sc-field"><span class="sc-field-label">시각 (한국 시간)</span><input class="sc-dt" type="datetime-local" id="scSchedRunAt" aria-label="예약 시각"></label>',
+                    '<label class="sc-field"><span class="sc-field-label">메모 (선택)</span><input class="sc-input" type="text" id="scSchedMemo" maxlength="60" placeholder="예: 내일 10시 오픈" autocomplete="off" aria-label="예약 메모"></label>',
+                  '</div>',
+                  '<button type="button" class="sc-sched-add" id="scSchedAdd">＋ 예약 추가</button>',
+                  '<p class="sc-sched-msg" id="scSchedMsg" role="status" hidden></p>',
+                  '<p class="sc-sched-local" id="scSchedLocalNote" hidden>예약 기능 DB(store_schedules)가 아직 없어 지금은 이 브라우저에만 저장돼요.</p>',
+                  '<div class="sc-sched-list" id="scSchedList"></div>',
+                  '<p class="sc-sched-empty" id="scSchedEmpty" hidden>예약된 마감·오픈이 없어요</p>',
+                  '<div class="sc-sched-hist" id="scSchedHistoryWrap" hidden>',
+                    '<div class="sc-sched-hist-title">최근 예약 · 30일</div>',
+                    '<div class="sc-sched-list" id="scSchedHistory"></div>',
+                  '</div>',
+                '</div>',
+              '</details>',
+            '</section>',
             /* v2.23.0 📢 품절 메뉴 한눈 모음 + ⏳ 자동 해제 시각 */
             '<section class="sc-so-digest" id="scSoldOutDigest" aria-label="품절 메뉴 한눈 모음">',
               '<div class="sc-digest-head"><h3 class="sc-digest-title">📢 지금 품절된 메뉴</h3><span class="sc-digest-count" id="scDigestCount">0개</span></div>',
@@ -1804,6 +2276,23 @@
       digestCount: q('scDigestCount'),
       digestList: q('scDigestList'),
       digestEmpty: q('scDigestEmpty'),
+      /* v2.26.0 ⏰ 예약 마감·오픈 */
+      schedSection: q('scSchedSection'),
+      schedDetails: q('scSchedDetails'),
+      schedCount: q('scSchedCount'),
+      schedTarget: q('scSchedTarget'),
+      schedAction: q('scSchedAction'),
+      schedRunAt: q('scSchedRunAt'),
+      schedMemo: q('scSchedMemo'),
+      schedAdd: q('scSchedAdd'),
+      schedMsg: q('scSchedMsg'),
+      schedLocalNote: q('scSchedLocalNote'),
+      schedList: q('scSchedList'),
+      schedEmpty: q('scSchedEmpty'),
+      schedHistWrap: q('scSchedHistoryWrap'),
+      schedHistory: q('scSchedHistory'),
+      schedTargetSelect: q('scSchedTarget'),
+      schedActionSelect: q('scSchedAction'),
       presetToday: q('scPresetToday'),
       preset24h: q('scPreset24h'),
       presetNowOpen: q('scPresetNowOpen'),
@@ -2103,6 +2592,24 @@
     refs.quickPreset3h.addEventListener('click', function () { onHolidayPresetClick('3h'); });
     refs.quickPresetToday.addEventListener('click', function () { onHolidayPresetClick('today'); });
     refs.quickPresetOpen.addEventListener('click', function () { onHolidayPresetClick('open'); });
+
+    /* v2.26.0 ⏰ 예약 마감·오픈 — 대상 목록 · 기본 시각(지금+1시간 KST) · 추가 버튼 */
+    (function fillSchedTarget() {
+      var sel = refs.schedTarget;
+      if (!sel) return;
+      var oAll = document.createElement('option');
+      oAll.value = 'all';
+      oAll.textContent = '전체 ' + storeCount() + '곳';
+      sel.appendChild(oAll);
+      STORES.forEach(function (st) {
+        var op = document.createElement('option');
+        op.value = st.key;
+        op.textContent = platformLabelOf(st.platform) + ' · ' + st.name;
+        sel.appendChild(op);
+      });
+    })();
+    if (refs.schedRunAt) refs.schedRunAt.value = defaultSchedInput();
+    if (refs.schedAdd) refs.schedAdd.addEventListener('click', onSchedAddClick);
 
     refs.bulkApply.addEventListener('click', onBulkApply);
     refs.presetToday.addEventListener('click', function () { applyPreset('today-to-10'); });
@@ -2977,6 +3484,7 @@
     renderCards();
     renderStatusBits();
     renderSoldOutDigest();
+    renderSched();
     if (state.subtab === 'soldout') renderSoldOutPanel();
   }
 
@@ -3032,6 +3540,15 @@
       state.draft = null;
       state.storage = 'none';
       state.dbMissing = false;
+      /* v2.26.0 ⏰ 예약 상태도 비움 */
+      state.sched.loaded = false;
+      state.sched.loading = false;
+      state.sched.loadedFor = null;
+      state.sched.error = '';
+      state.sched.local = false;
+      state.sched.busy = false;
+      state.sched.upcoming = [];
+      state.sched.recent = [];
       resetAuto();
     } else {
       var isPreview = false;
@@ -3049,11 +3566,13 @@
         state.loadError = '';
       }
       if (state.tabActive && !state.loaded && !state.loading && state.loadedFor !== forKey) load(true);
+      if (state.tabActive) loadSchedules(false);
     }
     renderAll();
   }
 
   function setTabActive(active) {
+    var wasActive = state.tabActive;
     state.tabActive = Boolean(active);
     if (!state.tabActive) { renderAll(); return; }
     var c = state.ctx || {};
@@ -3061,6 +3580,7 @@
     try { isPreview = Boolean(c.isPreview && c.isPreview()); } catch (e) { isPreview = false; }
     var forKey = isPreview ? 'local' : (sessionToken() || '');
     if (state.admin && !state.loaded && !state.loading && state.loadedFor !== forKey) load();
+    if (state.admin && !wasActive) loadSchedules(true);
     renderAll();
   }
 
@@ -3121,6 +3641,8 @@
   /* 홈 첫 화면(관리자)에서 카드용 데이터를 아직 안 불러왔으면 불러옵니다. */
   function ensureHomeLoaded() {
     if (!state.mounted || !state.admin) return;
+    /* v2.26.0 ⏰ 다음 예약 배너용 — 매장 상태와 별개로 예약 목록도 한 번 불러옵니다 */
+    loadSchedules(false);
     if (state.loaded || state.loading) return;
     var c = state.ctx || {};
     var isPreview = false;
@@ -3188,7 +3710,7 @@
   }
 
   window.BOSS_STORE_CONTROL = {
-    version: '2.25.0',
+    version: '2.26.0',
     mount: mount,
     refreshAuth: refreshAuth,
     setTabActive: setTabActive,
@@ -3197,6 +3719,17 @@
     ensureHomeLoaded: ensureHomeLoaded,
     setStoreOpenFromHome: setStoreOpenFromHome,
     applyHolidayPreset: applyHolidayPreset,
+    /* v2.26.0 ⏰ 예약 마감·오픈 */
+    loadSchedules: loadSchedules,
+    createSchedule: createSchedule,
+    cancelSchedule: cancelSchedule,
+    getNextSchedule: getNextSchedule,
+    getSchedules: function () {
+      return { loaded: state.sched.loaded, loading: state.sched.loading, local: state.sched.local,
+               upcoming: clone(state.sched.upcoming), recent: clone(state.sched.recent) };
+    },
+    formatScheduleFull: fmtSchedFull,
+    formatScheduleShort: fmtSchedShort,
     debug: function () {
       var p = pendingInfo();
       return {
@@ -3229,7 +3762,13 @@
       breakPending: function (key) { return breakPending(key); },
       soldOutItems: function () { return currentSoldOutItems(); },
       untilInfo: function (shopId, name, ts) { return untilInfo(shopId, name, ts); },
-      digestSignature: function () { return digestSignature(); }
+      digestSignature: function () { return digestSignature(); },
+      schedules: function () { return clone(state.sched); },
+      nextSchedule: function () { return getNextSchedule(); },
+      schedInput: function () { return defaultSchedInput(); },
+      kstInputToIso: function (v) { return kstInputToIso(v); },
+      fmtSchedFull: function (iso) { return fmtSchedFull(iso); },
+      fmtSchedShort: function (iso) { return fmtSchedShort(iso); }
     }
   };
 

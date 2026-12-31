@@ -6195,3 +6195,353 @@ grant execute on function public.list_accounts_as_admin(text) to anon, authentic
 
 notify pgrst, 'reload schema';
 
+
+
+-- =========================================================
+-- v2.26.0 추가분 — 위 v2.26.0 마이그레이션 파일과 동일 (멱등)
+-- =========================================================
+-- =========================================================
+-- boss-talk v2.26.0 마이그레이션 (멱등 · 기존 데이터 보존)
+-- ---------------------------------------------------------
+-- ⏰ 매장 예약 마감·오픈 — 관리자가 정한 시각에 매장을 자동으로 마감/오픈하는 예약
+--   · 실행은 별도 스케줄(5분 간격)이 get_due_store_schedules 로 due 예약을 확인해
+--     배민·쿠팡에 반영하고 complete_store_schedule_as 로 완료 처리합니다.
+--   · 사이트(store-control.js)는 예약 목록 관리(list/create/cancel)만 합니다.
+--
+-- 1) public.store_schedules 테이블 (RLS 잠금 · anon/authenticated 직접 접근 불가 · grant 없음)
+-- 2) 관리자 토큰 전용 RPC (SECURITY DEFINER · search_path=public)
+--      - list_store_schedules_as(p_token)                        → 예정(pending) + 최근 30일 완료/실패/취소
+--      - create_store_schedule_as(p_token, p_run_at, p_action, p_targets, p_memo)
+--      - cancel_store_schedule_as(p_token, p_id)                 → pending 만 canceled
+--      - complete_store_schedule_as(p_token, p_id, p_status, p_result) → done / failed (실행기용)
+-- 3) due 조회 RPC (anon/authenticated 실행 허용 · 스케줄 check.sh 용)
+--      - get_due_store_schedules(p_now timestamptz default now())
+--        → { "count": N, "ids": [...], "rows": [ {id, run_at, action, targets, memo} ... ] }
+--
+-- ▶ 사용법: Supabase Dashboard → SQL Editor → 전체 붙여넣고 [Run] (여러 번 실행해도 안전)
+-- =========================================================
+
+-- ---------------------------------------------------------
+-- 1) store_schedules — 예약 마감·오픈
+-- ---------------------------------------------------------
+create table if not exists public.store_schedules (
+  id bigserial primary key,
+  run_at timestamptz not null,
+  action text not null check (action in ('open', 'close')),
+  targets jsonb not null check (jsonb_typeof(targets) = 'array' and jsonb_array_length(targets) > 0),
+  memo text,
+  status text not null default 'pending' check (status in ('pending', 'done', 'failed', 'canceled')),
+  result text,
+  created_by text,
+  created_at timestamptz not null default now(),
+  executed_at timestamptz
+);
+create index if not exists store_schedules_status_run_at_idx on public.store_schedules (status, run_at);
+create index if not exists store_schedules_created_at_idx on public.store_schedules (created_at desc);
+comment on table public.store_schedules is 'v2.26.0 ⏰ 매장 예약 마감·오픈 (RLS 잠금 · SECURITY DEFINER RPC 로만 접근)';
+comment on column public.store_schedules.run_at is '예약 실행 시각 (timestamptz)';
+comment on column public.store_schedules.action is '동작: open(오픈) / close(마감)';
+comment on column public.store_schedules.targets is '대상 매장 키 배열 예: ["baemin:14965894", ...] 또는 ["all"] (전체 8곳)';
+comment on column public.store_schedules.status is 'pending(예정) / done(완료) / failed(실패) / canceled(취소)';
+comment on column public.store_schedules.result is '실행 결과 한 줄 (예: 8곳 반영 완료 · 땡겨요 제외)';
+comment on column public.store_schedules.created_by is '예약을 만든 관리자 계정 user_id';
+
+revoke all on public.store_schedules from anon, authenticated;
+revoke all on sequence public.store_schedules_id_seq from anon, authenticated;
+alter table public.store_schedules enable row level security;
+
+-- ---------------------------------------------------------
+-- 2) 내부 helper — 허용된 매장 키 목록 · 행 JSON
+-- ---------------------------------------------------------
+create or replace function public.bt_store_schedule_row_json(p_row public.store_schedules)
+returns jsonb
+language sql
+immutable
+set search_path = public
+as $$
+  select jsonb_build_object(
+    'id', p_row.id,
+    'run_at', p_row.run_at,
+    'action', p_row.action,
+    'targets', p_row.targets,
+    'memo', coalesce(p_row.memo, ''),
+    'status', p_row.status,
+    'result', coalesce(p_row.result, ''),
+    'created_by', coalesce(p_row.created_by, ''),
+    'created_at', p_row.created_at,
+    'executed_at', p_row.executed_at
+  );
+$$;
+revoke all on function public.bt_store_schedule_row_json(public.store_schedules) from public, anon, authenticated;
+
+-- ---------------------------------------------------------
+-- 3) 관리자 RPC — 예약 목록 (앞으로 예정 + 최근 30일 완료/실패/취소)
+-- ---------------------------------------------------------
+create or replace function public.list_store_schedules_as(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_upcoming jsonb := '[]'::jsonb;
+  v_recent jsonb := '[]'::jsonb;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null or v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  select coalesce(jsonb_agg(public.bt_store_schedule_row_json(s) order by s.run_at asc, s.id asc), '[]'::jsonb)
+    into v_upcoming
+  from public.store_schedules s
+  where s.status = 'pending';
+
+  with picked as (
+    select t.id
+    from public.store_schedules t
+    where t.status in ('done', 'failed', 'canceled')
+      and t.run_at >= now() - interval '30 days'
+    order by t.run_at desc, t.id desc
+    limit 50
+  )
+  select coalesce(jsonb_agg(public.bt_store_schedule_row_json(s) order by s.run_at desc, s.id desc), '[]'::jsonb)
+    into v_recent
+  from public.store_schedules s
+  join picked p on p.id = s.id;
+
+  return jsonb_build_object(
+    'ok', true,
+    'now', now(),
+    'pending_count', jsonb_array_length(v_upcoming),
+    'upcoming', v_upcoming,
+    'recent', v_recent
+  );
+end;
+$$;
+
+-- ---------------------------------------------------------
+-- 4) 관리자 RPC — 예약 추가
+--    · run_at 은 지금보다 최소 1분 이후 (invalid_time)
+--    · action 은 'open' | 'close' (invalid_action)
+--    · targets 는 비어 있지 않은 허용 매장 키 문자열 배열 또는 ["all"] (invalid_targets)
+-- ---------------------------------------------------------
+create or replace function public.create_store_schedule_as(
+  p_token text,
+  p_run_at timestamptz,
+  p_action text,
+  p_targets jsonb,
+  p_memo text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_action text := lower(btrim(coalesce(p_action, '')));
+  v_memo text;
+  v_targets jsonb := p_targets;
+  v_row public.store_schedules%rowtype;
+  v_len integer;
+  v_distinct integer;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null or v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  if p_run_at is null or p_run_at < now() + interval '1 minute' then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_time');
+  end if;
+
+  if v_action not in ('open', 'close') then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_action');
+  end if;
+
+  if v_targets is null or jsonb_typeof(v_targets) <> 'array' then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_targets');
+  end if;
+  v_len := jsonb_array_length(v_targets);
+  if v_len < 1 or v_len > 8 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_targets');
+  end if;
+  if exists (
+    select 1
+    from jsonb_array_elements(v_targets) e
+    where jsonb_typeof(e) <> 'string'
+       or (e #>> '{}') not in (
+         'baemin:14965894', 'baemin:14965895', 'baemin:14843749', 'baemin:14998861',
+         'coupang:967890', 'coupang:1072121', 'coupang:1095076',
+         'ddangyo:kimkyungyoung', 'all'
+       )
+  ) then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_targets');
+  end if;
+  select count(distinct x) into v_distinct from jsonb_array_elements_text(v_targets) x;
+  if v_distinct <> v_len then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_targets');
+  end if;
+  if v_targets @> '["all"]'::jsonb and v_len > 1 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_targets');
+  end if;
+
+  v_memo := nullif(left(btrim(coalesce(p_memo, '')), 100), '');
+
+  insert into public.store_schedules (run_at, action, targets, memo, status, created_by)
+  values (p_run_at, v_action, v_targets, v_memo, 'pending', v_acc.user_id)
+  returning * into v_row;
+
+  return jsonb_build_object('ok', true, 'id', v_row.id, 'row', public.bt_store_schedule_row_json(v_row));
+end;
+$$;
+
+-- ---------------------------------------------------------
+-- 5) 관리자 RPC — 예약 취소 (pending 만 canceled)
+-- ---------------------------------------------------------
+create or replace function public.cancel_store_schedule_as(p_token text, p_id bigint)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_row public.store_schedules%rowtype;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null or v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  select * into v_row from public.store_schedules where id = p_id for update;
+  if v_row.id is null then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  if v_row.status <> 'pending' then
+    return jsonb_build_object('ok', false, 'reason', 'not_pending');
+  end if;
+
+  update public.store_schedules
+     set status = 'canceled',
+         executed_at = now()
+   where id = p_id
+   returning * into v_row;
+
+  return jsonb_build_object('ok', true, 'id', v_row.id, 'status', v_row.status, 'row', public.bt_store_schedule_row_json(v_row));
+end;
+$$;
+
+-- ---------------------------------------------------------
+-- 6) 관리자 RPC — 예약 실행 완료 처리 (실행기용 · done / failed)
+--    · 이미 처리된 건이면 already_done
+-- ---------------------------------------------------------
+create or replace function public.complete_store_schedule_as(
+  p_token text,
+  p_id bigint,
+  p_status text,
+  p_result text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_status text := lower(btrim(coalesce(p_status, '')));
+  v_result text := nullif(left(btrim(coalesce(p_result, '')), 500), '');
+  v_row public.store_schedules%rowtype;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null or v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  if v_status not in ('done', 'failed') then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_status');
+  end if;
+
+  select * into v_row from public.store_schedules where id = p_id for update;
+  if v_row.id is null then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  if v_row.status <> 'pending' then
+    return jsonb_build_object('ok', false, 'reason', 'already_done', 'status', v_row.status);
+  end if;
+
+  update public.store_schedules
+     set status = v_status,
+         result = v_result,
+         executed_at = now()
+   where id = p_id
+   returning * into v_row;
+
+  return jsonb_build_object('ok', true, 'id', v_row.id, 'status', v_row.status,
+                            'executed_at', v_row.executed_at, 'row', public.bt_store_schedule_row_json(v_row));
+end;
+$$;
+
+-- ---------------------------------------------------------
+-- 7) due 예약 조회 (실행기 check.sh 용 · anon/authenticated 실행 허용)
+--    · status = 'pending' and run_at <= p_now (최대 20건 · 오름차순)
+--    · 반환: { "count": N, "ids": [...], "rows": [ {id, run_at, action, targets, memo} ... ] }
+--    · due 가 없으면 { "count": 0, "ids": [], "rows": [] }
+-- ---------------------------------------------------------
+create or replace function public.get_due_store_schedules(p_now timestamptz default now())
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_now timestamptz := coalesce(p_now, now());
+  v_rows jsonb := '[]'::jsonb;
+  v_ids jsonb := '[]'::jsonb;
+begin
+  select coalesce(jsonb_agg(
+           jsonb_build_object(
+             'id', t.id,
+             'run_at', t.run_at,
+             'action', t.action,
+             'targets', t.targets,
+             'memo', coalesce(t.memo, '')
+           ) order by t.run_at asc, t.id asc
+         ), '[]'::jsonb),
+         coalesce(jsonb_agg(t.id order by t.run_at asc, t.id asc), '[]'::jsonb)
+    into v_rows, v_ids
+  from (
+    select s.id, s.run_at, s.action, s.targets, s.memo
+    from public.store_schedules s
+    where s.status = 'pending'
+      and s.run_at <= v_now
+    order by s.run_at asc, s.id asc
+    limit 20
+  ) t;
+
+  return jsonb_build_object(
+    'count', jsonb_array_length(v_rows),
+    'ids', v_ids,
+    'rows', v_rows
+  );
+end;
+$$;
+
+-- ---------------------------------------------------------
+-- 8) 실행 권한
+-- ---------------------------------------------------------
+revoke all on function public.list_store_schedules_as(text) from public;
+revoke all on function public.create_store_schedule_as(text, timestamptz, text, jsonb, text) from public;
+revoke all on function public.cancel_store_schedule_as(text, bigint) from public;
+revoke all on function public.complete_store_schedule_as(text, bigint, text, text) from public;
+revoke all on function public.get_due_store_schedules(timestamptz) from public;
+
+grant execute on function public.list_store_schedules_as(text) to anon, authenticated;
+grant execute on function public.create_store_schedule_as(text, timestamptz, text, jsonb, text) to anon, authenticated;
+grant execute on function public.cancel_store_schedule_as(text, bigint) to anon, authenticated;
+grant execute on function public.complete_store_schedule_as(text, bigint, text, text) to anon, authenticated;
+grant execute on function public.get_due_store_schedules(timestamptz) to anon, authenticated;
+
+notify pgrst, 'reload schema';
