@@ -48,8 +48,15 @@ create table if not exists public.posts (
   -- v2.14.3 휴지통(소프트 삭제): deleted_at 에 값이 있으면 휴지통에 보관 중 (7일 뒤 자동 영구 삭제)
   deleted_at timestamptz default null,
   deleted_by_user_id text default null,
-  deleted_by_nickname text default null
+  deleted_by_nickname text default null,
+  -- v2.17.0 조회수 (increment_post_view RPC 로만 증가)
+  view_count integer not null default 0
 );
+
+-- v2.17.0 기존 DB에 조회수 컬럼이 없으면 추가합니다.
+alter table public.posts add column if not exists view_count integer not null default 0;
+comment on column public.posts.view_count is '글 조회수 (상세 열람 시 increment_post_view RPC 로 1씩 증가)';
+
 
 -- v2.14.3 기존 DB에 휴지통(소프트 삭제) 컬럼이 없으면 추가합니다.
 alter table public.posts add column if not exists deleted_at timestamptz default null;
@@ -509,7 +516,7 @@ revoke all on public.review_auto_settings from anon, authenticated;
 revoke all on public.account_sessions from anon, authenticated;
 revoke all on public.login_challenges from anon, authenticated;
 
-grant select (id, category, title, body, nickname, author_id, created_at, images, read_role, comment_role, link_url, link_label) on public.posts to anon, authenticated;
+grant select (id, category, title, body, nickname, author_id, created_at, images, read_role, comment_role, link_url, link_label, view_count) on public.posts to anon, authenticated;
 -- v2.15.0: 글·댓글 생성은 서버 권한 검증 RPC(create_post_as / create_comment_as)로만 (직접 INSERT 권한 회수)
 revoke insert on public.posts from anon, authenticated;
 
@@ -3868,8 +3875,34 @@ end;
 $$;
 
 -- ---------------------------------------------------------
+-- 11.1) v2.17.0 RPC — 글 조회수 1 증가 (상세 열람 시 클라이언트가 세션당 1회 호출)
+-- ---------------------------------------------------------
+create or replace function public.increment_post_view(p_post_id bigint)
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_count integer;
+begin
+  if p_post_id is null then
+    return null;
+  end if;
+  update public.posts
+     set view_count = coalesce(view_count, 0) + 1
+   where id = p_post_id
+     and deleted_at is null
+  returning view_count into v_count;
+  return v_count;
+end;
+$$;
+
+-- ---------------------------------------------------------
 -- 12) 실행 권한
 -- ---------------------------------------------------------
+revoke all on function public.increment_post_view(bigint) from public;
+grant execute on function public.increment_post_view(bigint) to anon, authenticated;
 revoke all on function public.create_post_as(text, text, text, text, jsonb, text, text, text, text) from public;
 revoke all on function public.create_comment_as(text, bigint, text) from public;
 revoke all on function public.update_post_as(bigint, text, text, text, jsonb, text, text, text, text) from public;

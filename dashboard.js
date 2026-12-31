@@ -89,6 +89,10 @@
     const head = blockHead('정산 예정 금액', s.meta);
     block.append(head);
 
+    // v2.17.0 다음 입금 D-day 배지 (이 플랫폼만)
+    const pInfo = payoutInfoFor(platform, d);
+    if (pInfo) block.append(payoutBadgeEl(pInfo, { long: true }));
+
     const hero = el('div', 'dash-hero');
     hero.append(
       el('span', 'dash-hero-label', '합계'),
@@ -1017,6 +1021,10 @@
     updated.append(el('span', 'dash-live-dot'), document.createTextNode(`업데이트 ${DATA.updatedAt} 기준`));
     root.append(head, sub, updated);
 
+    // v2.17.0 다음 입금 D-day 배지 (배민 + 쿠팡이츠 통합)
+    const nInfo = nextPayoutInfo(DATA);
+    if (nInfo) root.append(payoutBadgeEl(nInfo, { combined: true, long: true }));
+
     const days = combineDailyDays(b.daily7, c.daily7);
     root.append(buildCombinedSummary(b, c));
     const schedBlock = buildCombinedPayoutSchedule(b, c);
@@ -1282,7 +1290,120 @@
     PLATFORMS.forEach(({ key }) => render(key));
     renderCombined();
     renderMainSales();
+    // v2.17.0 홈 다음 입금 배지 (app.js 가 #homePayoutRow 를 그림)
+    try { if (typeof window.__BT_RENDER_HOME_PAYOUT__ === 'function') window.__BT_RENDER_HOME_PAYOUT__(); } catch (e) { /* 무시 */ }
     return true;
+  }
+
+  /* ===================== v2.17.0 📅 정산 입금 D-day 배지 =====================
+     · 데이터 소스: get_dashboard_snapshot 의 baemin.scheduled / coupang.scheduled
+       - 배민: items[{date, amount, status, period}] — 날짜별 합산
+       - 쿠팡이츠: payoutSchedule[{date, amount, byStore}] 우선, 없으면 items[].nextPayoutDate / nextPayoutDate
+     · 오늘(Asia/Seoul) 기준 date >= 오늘인 가장 이른 입금일을 골라 D-day 와 금액을 계산합니다. */
+  function kstTodayYmd() {
+    try {
+      return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    } catch (e) {
+      const n = new Date(Date.now() + 9 * 3600000);
+      return `${n.getUTCFullYear()}-${String(n.getUTCMonth() + 1).padStart(2, '0')}-${String(n.getUTCDate()).padStart(2, '0')}`;
+    }
+  }
+  function ymdParts(s) {
+    const m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (!m) return null;
+    return { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]) };
+  }
+  function ddayFromToday(dateStr) {
+    const p = ymdParts(dateStr);
+    const t = ymdParts(kstTodayYmd());
+    if (!p || !t) return null;
+    return Math.round((Date.UTC(p.y, p.m - 1, p.d) - Date.UTC(t.y, t.m - 1, t.d)) / 86400000);
+  }
+  function payoutDateMap(platform, d) {
+    const map = new Map();
+    const add = (date, amount) => {
+      if (!ymdParts(date)) return;
+      const amt = Number(amount) || 0;
+      if (amt <= 0) return;
+      map.set(date, (map.get(date) || 0) + amt);
+    };
+    const s = (d && d.scheduled) || {};
+    if (platform === 'coupang') {
+      if (Array.isArray(s.payoutSchedule) && s.payoutSchedule.length) {
+        s.payoutSchedule.forEach((row) => { if (row) add(row.date, row.amount); });
+      } else if (Array.isArray(s.items) && s.items.length) {
+        s.items.forEach((it) => { if (it && it.nextPayoutDate) add(it.nextPayoutDate, it.amount); });
+      }
+      if (!map.size && s.nextPayoutDate) add(s.nextPayoutDate, s.total);
+    } else {
+      (Array.isArray(s.items) ? s.items : []).forEach((it) => { if (it && it.date) add(it.date, it.amount); });
+      if (!map.size && s.nextPayoutDate) add(s.nextPayoutDate, s.total);
+    }
+    return map;
+  }
+  function payoutInfoFor(platform, d) {
+    if (!d) return null;
+    const map = payoutDateMap(platform, d);
+    const dates = Array.from(map.keys()).sort();
+    for (let i = 0; i < dates.length; i++) {
+      const dd = ddayFromToday(dates[i]);
+      if (dd != null && dd >= 0) {
+        return {
+          platform: platform,
+          label: platform === 'coupang' ? '쿠팡이츠' : '배민',
+          date: dates[i],
+          dday: dd,
+          amount: Number(map.get(dates[i])) || 0
+        };
+      }
+    }
+    return null;
+  }
+  function nextPayoutInfo(data) {
+    const src = data || DATA;
+    if (!src) return null;
+    const parts = [];
+    const b = payoutInfoFor('baemin', src.baemin);
+    const c = payoutInfoFor('coupang', src.coupang);
+    if (b) parts.push(b);
+    if (c) parts.push(c);
+    if (!parts.length) return null;
+    const minDate = parts.map((x) => x.date).sort()[0];
+    const onDate = parts.filter((x) => x.date === minDate);
+    return {
+      date: minDate,
+      dday: onDate[0].dday,
+      amount: onDate.reduce((sum, x) => sum + (Number(x.amount) || 0), 0),
+      platforms: onDate.map((x) => x.platform),
+      parts: parts
+    };
+  }
+  function payoutDdayText(dday) {
+    return dday === 0 ? 'D-0' : `D-${dday}`;
+  }
+  function payoutShortMd(dateStr) {
+    const p = ymdParts(dateStr);
+    return p ? `${p.m}/${p.d}` : String(dateStr || '');
+  }
+  function payoutBadgeEl(info, opts) {
+    const o = opts || {};
+    const box = el('div', 'payout-badge' + (o.combined ? ' payout-badge--combined' : ''));
+    box.dataset.payoutDday = String(info.dday);
+    box.dataset.payoutDate = info.date;
+    box.append(el('span', 'payout-badge-ic', '📅'));
+    const main = el('span', 'payout-badge-main');
+    main.append(document.createTextNode('다음 입금 '));
+    main.append(el('strong', 'payout-badge-dday', payoutDdayText(info.dday)));
+    main.append(document.createTextNode(' · '));
+    main.append(el('strong', 'payout-badge-amt', fmtWon(info.amount)));
+    box.append(main);
+    const parts = (opts.combined ? info.parts : [info]) || [];
+    if (parts.length) {
+      const detail = el('span', 'payout-badge-detail');
+      detail.textContent = parts.map((p) => `${p.label} ${payoutShortMd(p.date)} ${fmtWon(p.amount)} (${payoutDdayText(p.dday)})`).join(' · ');
+      box.append(detail);
+    }
+    return box;
   }
 
   function setCombinedLabel(label) {
@@ -1293,7 +1414,7 @@
   }
 
   window.BOSS_DASHBOARD = {
-    version: '2.16.1',
+    version: '2.17.0',
     setupNotice: SETUP_NOTICE,
     loadingNotice: LOADING_NOTICE,
     expiredNotice: EXPIRED_NOTICE,
@@ -1305,9 +1426,16 @@
     showSetupNotice,
     showExpiredNotice,
     setCombinedLabel,
-    hasData: () => Boolean(DATA)
+    hasData: () => Boolean(DATA),
+    // v2.17.0 다음 입금 D-day
+    nextPayoutInfo,
+    payoutInfoFor,
+    payoutDdayText,
+    payoutShortMd,
+    kstTodayYmd,
+    ddayFromToday
   };
-  window.__BOSS_TALK_DASH__ = { version: '2.16.1', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE), mainSummary: () => (document.getElementById('mainSalesSummary') || {}).textContent || '' };
+  window.__BOSS_TALK_DASH__ = { version: '2.17.0', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE), mainSummary: () => (document.getElementById('mainSalesSummary') || {}).textContent || '' };
 
   /* 시작 상태: 데이터 로드 전 — 로딩 안내 문구 */
   clearData();

@@ -2348,6 +2348,8 @@
 
   function renderAll() {
     if (!state.mounted || !state.refs) return;
+    // v2.17.0: 홈 첫 화면 매장 상태 카드(app.js)가 최신 상태를 다시 그리도록 알림
+    try { if (state.ctx && typeof state.ctx.onChange === 'function') state.ctx.onChange(); } catch (e) { /* 무시 */ }
     var r = state.refs;
 
     // 잠금 카드 / 본문 전환
@@ -2498,11 +2500,79 @@
     renderAll();
   }
 
+  /* ===================== v2.17.0 홈 첫 화면 매장 상태 카드 =====================
+     · 저장된(또는 기본) store_controls 8곳을 앱 첫 화면 카드가 읽어 갑니다.
+     · 상태: open(영업중) / break(브레이크 — 전체 24시간 임시중지 또는 마감 기간 진행 중) / closed(마감) */
+  function homeStoreStatus(cur, pause, nowTs) {
+    if (pause && pause.active) {
+      var until = pause.untilIso ? new Date(pause.untilIso).getTime() : NaN;
+      if (isNaN(until) || until > nowTs) return 'break';
+    }
+    if (cur && cur.open) return 'open';
+    var s = cur && cur.startAt ? new Date(cur.startAt).getTime() : NaN;
+    var e = cur && cur.endAt ? new Date(cur.endAt).getTime() : NaN;
+    if (!isNaN(s) && !isNaN(e) && nowTs >= s && nowTs < e) return 'break';
+    return 'closed';
+  }
+
+  function getHomeSummary() {
+    if (!state.admin || !state.saved) return null;
+    var nowTs = Date.now();
+    var pause = state.saved.pause || { active: false, startedAt: null, untilIso: null };
+    var stores = STORES.map(function (s) {
+      var cur = (state.saved.stores && state.saved.stores[s.key]) || {};
+      var plat = null;
+      for (var i = 0; i < PLATFORMS.length; i++) if (PLATFORMS[i].id === s.platform) plat = PLATFORMS[i];
+      return {
+        key: s.key,
+        platform: s.platform,
+        platformLabel: plat ? plat.label : s.platform,
+        name: s.name,
+        id: s.id,
+        open: Boolean(cur.open),
+        startAt: cur.startAt || '',
+        endAt: cur.endAt || '',
+        memo: cur.memo || '',
+        updatedAt: cur.updatedAt || null,
+        status: homeStoreStatus(cur, pause, nowTs)
+      };
+    });
+    return {
+      savedAt: state.saved.savedAt || null,
+      savedBy: state.saved.savedBy || null,
+      storage: state.storage,
+      dbMissing: Boolean(state.dbMissing),
+      loading: Boolean(state.loading),
+      loadError: state.loadError || '',
+      pause: {
+        active: Boolean(pause.active),
+        startedAt: pause.startedAt || null,
+        untilIso: pause.untilIso || null
+      },
+      stores: stores
+    };
+  }
+
+  /* 홈 첫 화면(관리자)에서 카드용 데이터를 아직 안 불러왔으면 불러옵니다. */
+  function ensureHomeLoaded() {
+    if (!state.mounted || !state.admin) return;
+    if (state.loaded || state.loading) return;
+    var c = state.ctx || {};
+    var isPreview = false;
+    try { isPreview = Boolean(c.isPreview && c.isPreview()); } catch (e) { isPreview = false; }
+    var forKey = isPreview ? 'local' : (sessionToken() || '');
+    if (state.loadError && state.loadedFor === forKey) return;
+    if (state.loadedFor !== forKey) state.loadedFor = null;
+    load();
+  }
+
   window.BOSS_STORE_CONTROL = {
     mount: mount,
     refreshAuth: refreshAuth,
     setTabActive: setTabActive,
     reload: function () { return load(true); },
+    getHomeSummary: getHomeSummary,
+    ensureHomeLoaded: ensureHomeLoaded,
     debug: function () {
       var p = pendingInfo();
       return {
@@ -2530,7 +2600,8 @@
       storeKeys: function () { return STORES.map(function (s) { return s.key; }); },
       saveNow: function () { return save(); },
       retryAutosave: function () { retryAutosave(); },
-      closingWindow: function (iso) { return closingWindow(iso ? new Date(iso) : new Date()); }
+      closingWindow: function (iso) { return closingWindow(iso ? new Date(iso) : new Date()); },
+      homeStoreStatus: function (cur, pause, ts) { return homeStoreStatus(cur || {}, pause || {}, ts || Date.now()); }
     }
   };
 

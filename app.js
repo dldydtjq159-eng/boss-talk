@@ -49,7 +49,7 @@
 
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
   // v2.16.0 새 버전 자동 알림 배너 — 이 스크립트가 실행 중인 버전과 배포된 index.html 의 버전을 비교합니다
-  const APP_VERSION = '2.16.1';
+  const APP_VERSION = '2.17.0';
 
   /* ===================== 게시판(카테고리) =====================
      · 고정 시스템 탭: 전체 / 원가율 계산 / 매장 ON·OFF / 배민 / 쿠팡 / 자료실 (삭제 불가)
@@ -522,8 +522,39 @@
     sidebarGroupsCollapsed: 'bossTalk.sbGroupsCollapsed.v1',
     adminSecurity: 'bossTalk.adminSecurity.v1',
     mainSalesCollapsed: 'bossTalk.mainSalesCollapsed.v1',
-    seenCommentsPrefix: 'bossTalk.seenComments.v1.'
+    seenCommentsPrefix: 'bossTalk.seenComments.v1.',
+    // v2.17.0: 글 임시저장 · 글자 크기 · 포인트 색상 · 세션당 조회수 1회 기록
+    composeDrafts: 'bossTalk.composeDrafts.v1',
+    fontSize: 'bossTalk.fontSize.v1',
+    accentTheme: 'bossTalk.accentTheme.v1',
+    viewedPosts: 'bossTalk.viewedPosts.v1'
   };
+
+  /* ===================== v2.17.0 편의 기능 상수 ===================== */
+  // 글자 크기 4단계 (90% · 100% · 115% · 130%) — :root[data-fontsize] + --read-scale
+  const FONT_STEPS = [90, 100, 115, 130];
+  const FONT_DEFAULT = 100;
+  // 포인트 색상 6종 (기본 = 현행 크림슨, 주황·초록·파랑·보라·분홍)
+  const ACCENT_PALETTES = [
+    { id: 'default', label: '기본', color: '#FF5C6C' },
+    { id: 'orange', label: '주황', color: '#FF8A3D',
+      dark: { brand: '#FF8A3D', strong: '#FFA25C', soft: 'rgba(255, 138, 61, 0.16)', ink: '#FFB27A', glow: 'rgba(255, 138, 61, 0.09)' },
+      light: { brand: '#D9661A', strong: '#B85512', soft: '#FDF0E4', ink: '#A34A0F' } },
+    { id: 'green', label: '초록', color: '#34D399',
+      dark: { brand: '#34D399', strong: '#5BE0AC', soft: 'rgba(52, 211, 153, 0.15)', ink: '#6EE7B7', glow: 'rgba(52, 211, 153, 0.08)' },
+      light: { brand: '#15803D', strong: '#116631', soft: '#E6F5EB', ink: '#14532D' } },
+    { id: 'blue', label: '파랑', color: '#60A5FA',
+      dark: { brand: '#60A5FA', strong: '#7DB7FF', soft: 'rgba(96, 165, 250, 0.16)', ink: '#93C5FD', glow: 'rgba(96, 165, 250, 0.09)' },
+      light: { brand: '#1D4ED8', strong: '#1A44BE', soft: '#E0EEFF', ink: '#1E40AF' } },
+    { id: 'purple', label: '보라', color: '#A78BFA',
+      dark: { brand: '#A78BFA', strong: '#B9A2FF', soft: 'rgba(167, 139, 250, 0.16)', ink: '#C4B5FD', glow: 'rgba(167, 139, 250, 0.09)' },
+      light: { brand: '#6D28D9', strong: '#5B21B6', soft: '#EFE9FE', ink: '#5B21B6' } },
+    { id: 'pink', label: '분홍', color: '#F472B6',
+      dark: { brand: '#F472B6', strong: '#FF8FC6', soft: 'rgba(244, 114, 182, 0.16)', ink: '#F9A8D4', glow: 'rgba(244, 114, 182, 0.09)' },
+      light: { brand: '#BE185D', strong: '#9D174D', soft: '#FDE7F2', ink: '#9D174D' } }
+  ];
+  const COMPOSE_DRAFT_DELAY = 800;
+  const AUTHOR_FILTER_TITLE_MAX = 12;
 
   /* ===================== DOM 헬퍼 ===================== */
   const $ = (id) => document.getElementById(id);
@@ -691,6 +722,7 @@
     if (feedViewEl) feedViewEl.classList.toggle('guest-mode', role === 'guest');
     const chipsWrap = $('chipsWrap');
     if (chipsWrap) chipsWrap.hidden = role === 'guest';
+    if (role === 'guest' || o.resetCategory) state.authorFilter = null;
     if (role === 'guest' || o.resetCategory || !canAccessCategory(state.category, role)) {
       state.category = defaultCategoryForRole(role);
     }
@@ -1658,6 +1690,7 @@
           link_label: sanitizeLinkUrl(p.link_url) ? (String(p.link_label || '').trim() || null) : null,
           likeCount: likeCounts.get(p.id) || 0,
           commentCount: commentCounts.get(p.id) || 0,
+          viewCount: Number(p.view_count) || 0,
           liked: liked.has(p.id),
           file: previewFileToClient(filesByPost.get(p.id))
         }))
@@ -1683,6 +1716,7 @@
         comment_role: validRole(p.comment_role, false),
         link_url: sanitizeLinkUrl(p.link_url) || null,
         link_label: sanitizeLinkUrl(p.link_url) ? (String(p.link_label || '').trim() || null) : null,
+        viewCount: Number(p.view_count) || 0,
         file: previewFileToClient(db.files.find((f) => f.post_id === id))
       };
       const likes = db.likes.filter((l) => l.post_id === id);
@@ -1705,6 +1739,41 @@
         }));
       mapped.commentCount = comments.length;
       return { post: mapped, comments };
+    },
+
+    // v2.17.0 조회수 1 증가 (미리보기 — localStorage · 세션당 1회는 호출부에서 보장)
+    async incrementPostView(id) {
+      const db = previewDb.read();
+      const p = db.posts.find((x) => x.id === Number(id) && !x.deleted_at);
+      if (!p) return null;
+      p.view_count = (Number(p.view_count) || 0) + 1;
+      previewDb.write(db);
+      return p.view_count;
+    },
+
+    // v2.17.0 @멘션 알림: 내 닉네임(@닉네임)이 들어간 댓글을 모아옵니다(미리보기 — localStorage)
+    async listMentionComments(nickname) {
+      const nick = String(nickname || '').trim();
+      if (!nick) return [];
+      const db = previewDb.read();
+      const role = currentRole();
+      const needle = `@${nick}`.toLowerCase();
+      const allowed = new Set(db.posts.filter((p) => !p.deleted_at && canViewPost({
+        category: normalizeCategory(p.category),
+        read_role: validRole(p.read_role, true),
+        author_id: p.author_id || ''
+      }, role)).map((p) => p.id));
+      return db.comments
+        .filter((c) => allowed.has(c.post_id) && String(c.body || '').toLowerCase().includes(needle))
+        .map((c) => ({
+          id: c.id,
+          post_id: c.post_id,
+          body: c.body,
+          nickname: c.nickname,
+          author_id: c.author_id || '',
+          created_at: c.created_at
+        }))
+        .sort((a, b) => (new Date(b.created_at) - new Date(a.created_at)) || (b.id - a.id));
     },
 
     // v2.16.0 알림: 내 글들에 달린 댓글을 한 번에 모아옵니다(미리보기 — localStorage)
@@ -1821,6 +1890,7 @@
         link_label: post.link_label,
         likeCount: 0,
         commentCount: 0,
+        viewCount: 0,
         liked: false,
         file: previewFileToClient(fileRecord)
       };
@@ -2838,7 +2908,7 @@
   const supabaseApi = {
     async listPosts(clientId) {
       const posts = await sbRequest(
-        '/rest/v1/posts?select=id,category,title,body,nickname,author_id,created_at,images,read_role,comment_role,link_url,link_label,comments(count),post_likes(count),files(id,file_name,mime_type,size_bytes,storage_path,created_at)&order=created_at.desc&limit=200'
+        '/rest/v1/posts?select=id,category,title,body,nickname,author_id,created_at,images,read_role,comment_role,link_url,link_label,view_count,comments(count),post_likes(count),files(id,file_name,mime_type,size_bytes,storage_path,created_at)&order=created_at.desc&limit=200'
       );
       const mine = await sbRequest(
         `/rest/v1/post_likes?select=post_id&client_id=eq.${encodeURIComponent(clientId)}&limit=1000`
@@ -2859,6 +2929,7 @@
         link_label: sanitizeLinkUrl(p.link_url) ? (String(p.link_label || '').trim() || null) : null,
         likeCount: embeddedCount(p.post_likes),
         commentCount: embeddedCount(p.comments),
+        viewCount: Number(p.view_count) || 0,
         liked: likedSet.has(p.id),
         file: mapFileRow(Array.isArray(p.files) ? p.files[0] : p.files)
       }));
@@ -2866,7 +2937,7 @@
 
     async getPost(id, clientId) {
       const rows = await sbRequest(
-        `/rest/v1/posts?id=eq.${id}&select=id,category,title,body,nickname,author_id,created_at,images,read_role,comment_role,link_url,link_label,post_likes(count),files(id,file_name,mime_type,size_bytes,storage_path,created_at)&limit=1`
+        `/rest/v1/posts?id=eq.${id}&select=id,category,title,body,nickname,author_id,created_at,images,read_role,comment_role,link_url,link_label,view_count,post_likes(count),files(id,file_name,mime_type,size_bytes,storage_path,created_at)&limit=1`
       );
       if (!rows || !rows.length) return null;
       const p = rows[0];
@@ -2893,6 +2964,7 @@
           link_label: sanitizeLinkUrl(p.link_url) ? (String(p.link_label || '').trim() || null) : null,
           likeCount: embeddedCount(p.post_likes),
           commentCount: list.length,
+          viewCount: Number(p.view_count) || 0,
           liked: Array.isArray(likedRows) && likedRows.length > 0,
           file: mapFileRow(Array.isArray(p.files) ? p.files[0] : p.files)
         },
@@ -2905,6 +2977,38 @@
           created_at: c.created_at
         }))
       };
+    },
+
+    // v2.17.0 조회수 1 증가 — increment_post_view SECURITY DEFINER RPC
+    async incrementPostView(id) {
+      const n = Number(id);
+      if (!Number.isFinite(n)) return null;
+      const data = await sbRequest('/rest/v1/rpc/increment_post_view', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: { p_post_id: n }
+      });
+      const v = Array.isArray(data) ? data[0] : data;
+      const num = Number(v);
+      return Number.isFinite(num) ? num : null;
+    },
+
+    // v2.17.0 @멘션 알림: 내 닉네임이 들어간 댓글을 모아옵니다 (RLS 상 내가 볼 수 있는 글의 댓글만 내려옴)
+    async listMentionComments(nickname) {
+      const nick = String(nickname || '').trim();
+      if (!nick) return [];
+      const pat = encodeURIComponent(`*@${nick}*`);
+      const rows = await sbRequest(
+        `/rest/v1/comments?body=ilike.${pat}&select=id,post_id,body,nickname,author_id,created_at&order=created_at.desc&limit=100`
+      );
+      return (rows || []).map((c) => ({
+        id: c.id,
+        post_id: c.post_id,
+        body: c.body,
+        nickname: c.nickname,
+        author_id: c.author_id || '',
+        created_at: c.created_at
+      }));
     },
 
     // v2.16.0 알림: 내 글들에 달린 댓글을 한 번에 모아옵니다 (RLS 상 내가 볼 수 있는 글의 댓글만 내려옴)
@@ -2997,6 +3101,7 @@
         link_label: sanitizeLinkUrl(row.link_url) ? (String(row.link_label || '').trim() || null) : null,
         likeCount: 0,
         commentCount: 0,
+        viewCount: 0,
         liked: false,
         file
       };
@@ -3684,6 +3789,15 @@
     // v2.16.0: 정렬(최신순/좋아요순/댓글 많은순) · 내 글만 보기 · 새 댓글 알림 · 새 버전 배너
     sortMode: 'latest',
     mineOnly: false,
+    // v2.17.0: 작성자 필터 · 글자 크기 · 포인트 색상 · 임시저장 · 조회수
+    authorFilter: null,
+    fontSize: FONT_DEFAULT,
+    accentTheme: 'default',
+    composeDraftPrompt: null,
+    composeDraftTimer: null,
+    composeDraftCat: null,
+    composeDraftActive: false,
+    viewBusy: new Set(),
     notifComments: [],
     notifSeen: new Set(),
     notifBusy: false,
@@ -7505,6 +7619,123 @@
     if (next === 'light') document.documentElement.dataset.theme = 'light';
     else delete document.documentElement.dataset.theme;
     updateThemeButton();
+    // v2.17.0: 라이트/다크에 따라 포인트 색상 팔레트 값이 달라지므로 다시 적용
+    applyAccentTheme(state.accentTheme || 'default');
+  }
+
+  /* ===================== v2.17.0 🔤 글자 크기 A- / A+ =====================
+     · 읽기 화면(상세 본문·레시피·댓글·목록 글자)을 90% · 100% · 115% · 130% 4단계로 조절
+     · :root[data-fontsize] + CSS 변수 --read-scale 로 확대·축소 · localStorage 'bossTalk.fontSize.v1' 에 기억 */
+  function readStoredFontSize() {
+    try {
+      const n = Number(localStorage.getItem(LS.fontSize));
+      return FONT_STEPS.includes(n) ? n : FONT_DEFAULT;
+    } catch (e) { return FONT_DEFAULT; }
+  }
+  function applyFontSize(step) {
+    const n = FONT_STEPS.includes(Number(step)) ? Number(step) : FONT_DEFAULT;
+    state.fontSize = n;
+    const root = document.documentElement;
+    if (n === FONT_DEFAULT) delete root.dataset.fontsize;
+    else root.dataset.fontsize = String(n);
+    const now = $('fontSizeNow');
+    if (now) now.textContent = `지금 글자 크기 ${n}%`;
+    document.querySelectorAll('#fontSizeSteps [data-font-step]').forEach((btn) => {
+      const on = Number(btn.dataset.fontStep) === n;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-checked', String(on));
+    });
+    const down = $('fontSizeDown');
+    const up = $('fontSizeUp');
+    if (down) down.disabled = n <= FONT_STEPS[0];
+    if (up) up.disabled = n >= FONT_STEPS[FONT_STEPS.length - 1];
+  }
+  function setFontSize(step, opts) {
+    applyFontSize(step);
+    try { localStorage.setItem(LS.fontSize, String(state.fontSize)); } catch (e) { /* 무시 */ }
+    if (!opts || opts.toast !== false) toast(`글자 크기 ${state.fontSize}%`);
+  }
+  function stepFontSize(dir) {
+    const idx = FONT_STEPS.indexOf(state.fontSize);
+    const nextIdx = Math.max(0, Math.min(FONT_STEPS.length - 1, (idx < 0 ? 1 : idx) + (dir > 0 ? 1 : -1)));
+    if (FONT_STEPS[nextIdx] === state.fontSize) return;
+    setFontSize(FONT_STEPS[nextIdx]);
+  }
+
+  /* ===================== v2.17.0 🎨 포인트 색상 테마 =====================
+     · 사이트 강조색(--brand·--brand-strong·--brand-soft·--brand-ink)을 고른 팔레트로 교체합니다.
+     · 기본(현행 크림슨) + 주황 · 초록 · 파랑 · 보라 · 분홍 6종 · localStorage 'bossTalk.accentTheme.v1' 에 기억 */
+  function readStoredAccent() {
+    try {
+      const v = localStorage.getItem(LS.accentTheme);
+      return ACCENT_PALETTES.some((p) => p.id === v) ? v : 'default';
+    } catch (e) { return 'default'; }
+  }
+  function applyAccentTheme(id) {
+    const pal = ACCENT_PALETTES.find((p) => p.id === id) || ACCENT_PALETTES[0];
+    state.accentTheme = pal.id;
+    const st = document.documentElement.style;
+    ['--brand', '--brand-strong', '--brand-soft', '--brand-ink', '--bg-glow-1'].forEach((k) => st.removeProperty(k));
+    if (pal.id !== 'default') {
+      const light = effectiveTheme() === 'light';
+      const c = light ? pal.light : pal.dark;
+      st.setProperty('--brand', c.brand);
+      st.setProperty('--brand-strong', c.strong);
+      st.setProperty('--brand-soft', c.soft);
+      st.setProperty('--brand-ink', c.ink);
+      if (!light && c.glow) st.setProperty('--bg-glow-1', c.glow);
+    }
+    document.documentElement.dataset.accent = pal.id;
+    document.querySelectorAll('#accentPalette [data-accent]').forEach((btn) => {
+      const on = btn.dataset.accent === pal.id;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-checked', String(on));
+    });
+  }
+  function setAccentTheme(id) {
+    const pal = ACCENT_PALETTES.find((p) => p.id === id) || ACCENT_PALETTES[0];
+    applyAccentTheme(pal.id);
+    try { localStorage.setItem(LS.accentTheme, pal.id); } catch (e) { /* 무시 */ }
+    toast(`포인트 색상 · ${pal.label}`);
+  }
+
+  /* ===================== v2.17.0 보기 설정 패널 (글자 크기 · 포인트 색상) ===================== */
+  function positionDisplayPanel(btn) {
+    const panel = $('displayPanel');
+    if (!panel) return;
+    if (document.body.classList.contains('bt-mobile') || isMobileLayout()) {
+      panel.style.top = '';
+      panel.style.right = '';
+      return;
+    }
+    if (btn && btn.getBoundingClientRect) {
+      const r = btn.getBoundingClientRect();
+      panel.style.top = `${Math.round(r.bottom + 8)}px`;
+      panel.style.right = `${Math.max(8, Math.round(window.innerWidth - r.right))}px`;
+    }
+  }
+  function openDisplayPanel(btn) {
+    const panel = $('displayPanel');
+    if (!panel) return;
+    applyFontSize(state.fontSize);
+    applyAccentTheme(state.accentTheme);
+    positionDisplayPanel(btn);
+    panel.hidden = false;
+    void panel.offsetWidth;
+    panel.classList.add('open');
+    ['displayBtnPc', 'displayBtnMobile'].forEach((id) => { const b = $(id); if (b) b.setAttribute('aria-expanded', 'true'); });
+  }
+  function closeDisplayPanel() {
+    const panel = $('displayPanel');
+    if (!panel || panel.hidden) return;
+    panel.classList.remove('open');
+    panel.hidden = true;
+    ['displayBtnPc', 'displayBtnMobile'].forEach((id) => { const b = $(id); if (b) b.setAttribute('aria-expanded', 'false'); });
+  }
+  function toggleDisplayPanel(btn) {
+    const panel = $('displayPanel');
+    if (panel && !panel.hidden) closeDisplayPanel();
+    else openDisplayPanel(btn);
   }
 
   /* ===================== 모드 UI ===================== */
@@ -7580,7 +7811,15 @@
       if (Number.isFinite(n) && n >= 0) amount = n;
       else unit = '적당량';
     }
-    return { name, amount, unit };
+    // v2.17.0 선택 입력 단가(원) — 1g·1ml·1개당 가격 · 없으면 null (기존 레시피와 그대로 호환)
+    let price = null;
+    if (raw.price !== undefined && raw.price !== null && raw.price !== '') {
+      const p = Number(raw.price);
+      if (Number.isFinite(p) && p > 0) price = Math.round(p * 100) / 100;
+    }
+    const item = { name, amount, unit };
+    if (price != null) item.price = price;
+    return item;
   }
 
   function parseRecipe(body) {
@@ -7596,8 +7835,16 @@
     if (!items.length) return null;
     const base = String(data.base || '').trim().slice(0, 20) || RECIPE_DEFAULT_BASE;
     const memo = String(data.memo || '').replace(/\r\n/g, '\n').trim().slice(0, RECIPE_MEMO_MAX);
+    // v2.17.0 선택 판매가(원) — 없으면 null
+    let salePrice = null;
+    if (data.salePrice !== undefined && data.salePrice !== null && data.salePrice !== '') {
+      const sp = Number(data.salePrice);
+      if (Number.isFinite(sp) && sp > 0) salePrice = sp;
+    }
     const plain = text.slice(0, at).replace(/\s+$/, '');
-    return { recipe: { v: 1, base, items, memo }, plain };
+    const recipe = { v: 1, base, items, memo };
+    if (salePrice != null) recipe.salePrice = salePrice;
+    return { recipe, plain };
   }
 
   function isRecipePost(post) {
@@ -7626,14 +7873,26 @@
 
   // posts.body 로 저장할 텍스트: 사람이 읽는 일반 텍스트 + JSON 마커(끝)
   function serializeRecipeBody(recipe) {
-    const items = (recipe.items || []).map((it) => ({
-      name: String(it.name || '').trim().slice(0, RECIPE_NAME_MAX),
-      amount: it.unit === '적당량' ? null : Number(it.amount),
-      unit: it.unit === '적당량' ? '적당량' : cleanRecipeUnit(it.unit, 'g')
-    })).filter((it) => it.name);
+    const items = (recipe.items || []).map((it) => {
+      const out = {
+        name: String(it.name || '').trim().slice(0, RECIPE_NAME_MAX),
+        amount: it.unit === '적당량' ? null : Number(it.amount),
+        unit: it.unit === '적당량' ? '적당량' : cleanRecipeUnit(it.unit, 'g')
+      };
+      // v2.17.0 단가(원) — 입력한 행만 price 필드를 저장(없으면 기존과 같은 형식)
+      if (it.price !== undefined && it.price !== null && it.price !== '') {
+        const p = Number(it.price);
+        if (Number.isFinite(p) && p > 0) out.price = Math.round(p * 100) / 100;
+      }
+      return out;
+    }).filter((it) => it.name);
     const base = String(recipe.base || '').trim().slice(0, 20) || RECIPE_DEFAULT_BASE;
     const memo = String(recipe.memo || '').replace(/\r\n/g, '\n').trim();
     const data = { v: 1, base, items, memo };
+    if (recipe.salePrice !== undefined && recipe.salePrice !== null && recipe.salePrice !== '') {
+      const sp = Number(recipe.salePrice);
+      if (Number.isFinite(sp) && sp > 0) data.salePrice = sp;
+    }
     // 사용자 입력에 <!-- 나 --> 가 들어가도 마커가 깨지지 않게 < > 를 이스케이프
     const json = JSON.stringify(data).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
     const lines = [`[레시피 · ${base}]`];
@@ -7649,6 +7908,61 @@
     const r = parsed.recipe;
     const itemText = r.items.map((it) => `${it.name} ${recipeAmountText(it, 1)}`).join(' ');
     return [r.base, itemText, r.memo].join(' ');
+  }
+
+  /* ===================== v2.17.0 🧮 레시피 원가 자동 계산 =====================
+     · 재료 행의 선택 입력 ‘단가(원)’ = 1g·1ml·1개당 가격 → 행 원가 = 용량 × 단가 (×배수 반영)
+     · ‘적당량’ 행은 용량이 없으므로 입력한 단가를 그 행의 원가로 계산
+     · 글에 ‘판매가’를 넣으면 원가율(원가 ÷ 판매가 × 100)을 함께 표시 · 단가가 없으면 기존 화면 그대로 */
+  function recipeItemCost(item, scale) {
+    if (!item || item.price == null) return null;
+    const price = Number(item.price);
+    if (!Number.isFinite(price) || price <= 0) return null;
+    const s = scale == null ? 1 : Number(scale);
+    if (item.unit === '적당량' || item.amount == null || !Number.isFinite(Number(item.amount))) return price * s;
+    return Number(item.amount) * s * price;
+  }
+  function recipeCostSummary(recipe, scale) {
+    let hasCost = false;
+    let cost = 0;
+    (recipe && Array.isArray(recipe.items) ? recipe.items : []).forEach((it) => {
+      const c = recipeItemCost(it, scale);
+      if (c != null) { hasCost = true; cost += c; }
+    });
+    const sale = recipe && Number(recipe.salePrice) > 0 ? Number(recipe.salePrice) : null;
+    return {
+      hasCost,
+      hasPriceInput: (recipe && Array.isArray(recipe.items) ? recipe.items : []).some((it) => it && it.price != null),
+      cost: Math.round(cost * 100) / 100,
+      sale,
+      rate: (sale && hasCost) ? (cost / sale) * 100 : null
+    };
+  }
+  function updateRecipeCostBox(box, recipe, scale) {
+    if (!box) return;
+    const sum = recipeCostSummary(recipe, scale);
+    const totalEl = box.querySelector('.recipe-cost-total');
+    const saleEl = box.querySelector('.recipe-cost-sale');
+    const rateEl = box.querySelector('.recipe-cost-rate');
+    const noteEl = box.querySelector('.recipe-cost-note');
+    if (totalEl) totalEl.textContent = sum.hasCost ? formatWon(Math.round(sum.cost)) : '-';
+    if (saleEl) saleEl.textContent = sum.sale ? formatWon(sum.sale) : '—';
+    if (rateEl) {
+      if (sum.rate != null) {
+        rateEl.textContent = `${sum.rate.toFixed(1)}%`;
+        rateEl.dataset.rate = sum.rate.toFixed(1);
+        box.dataset.level = sum.rate <= 35 ? 'good' : sum.rate <= 50 ? 'mid' : 'high';
+      } else {
+        rateEl.textContent = '판매가를 넣으면 계산돼요';
+        delete rateEl.dataset.rate;
+        box.dataset.level = 'none';
+      }
+    }
+    if (noteEl) {
+      noteEl.textContent = sum.hasCost
+        ? `단가 × 용량 합계로 계산한 재료 원가예요${scale && scale !== 1 ? ` (×${scale} 환산 반영)` : ''}. 수수료·포장비는 빠져 있어요.`
+        : '재료 행에 단가(원)를 넣으면 재료 원가 합계와 원가율이 자동으로 계산돼요.';
+    }
   }
 
   /* ===================== 레시피 카드 / 상세 보기 (배수 환산) ===================== */
@@ -7700,11 +8014,9 @@
     }    if (post.file) card.append(buildCardFile(post.file));
 
     const foot = div('card-foot');
-    const author = div('author');
-    author.append(avatarEl(post.nickname, 24), span('author-name', post.nickname));
-    if (post.author_id === ADMIN_ID) author.append(span('author-badge', '관리자'));
+    const author = buildAuthorButton(post, 'author', 24);
     const actions = div('card-actions');
-    actions.append(buildLikeButton(post), buildCommentCount(post));
+    actions.append(buildLikeButton(post), buildCommentCount(post), buildViewCount(post));
     foot.append(author, actions);
     card.append(foot);
     return card;
@@ -7730,6 +8042,8 @@
         : `×${scale}로 환산했어요 · 모든 재료·소스 용량이 ${scale}배로 계산됐어요.`;
       note.classList.toggle('is-scaled', scale !== 1);
     }
+    // v2.17.0 원가 요약도 배수에 맞춰 다시 계산
+    if (box._recipe) updateRecipeCostBox(box.querySelector('.recipe-cost-box'), box._recipe, scale);
     const tableWrap = box.querySelector('.recipe-table-wrap');
     if (tableWrap && scale !== 1) {
       tableWrap.classList.remove('flash');
@@ -7788,6 +8102,16 @@
     thAmt.className = 'recipe-amount-col';
     thAmt.textContent = '용량';
     hr.append(thName, thAmt);
+    // v2.17.0 단가(원)를 넣은 재료가 있을 때만 단가 컬럼 추가 (없으면 기존과 같은 2열 표)
+    const costSum = recipeCostSummary(recipe, 1);
+    const showPriceCol = costSum.hasPriceInput;
+    if (showPriceCol) {
+      const thPrice = document.createElement('th');
+      thPrice.scope = 'col';
+      thPrice.className = 'recipe-price-col';
+      thPrice.textContent = '단가';
+      hr.append(thPrice);
+    }
     thead.append(hr);
 
     const tbody = document.createElement('tbody');
@@ -7802,12 +8126,41 @@
       tdAmt.dataset.unit = it.unit;
       tdAmt.textContent = recipeAmountText(it, 1);
       tr.append(tdName, tdAmt);
+      if (showPriceCol) {
+        const tdPrice = document.createElement('td');
+        tdPrice.className = 'recipe-price';
+        tdPrice.textContent = it.price != null ? formatWon(Number(it.price)) : '—';
+        tr.append(tdPrice);
+      }
       tbody.append(tr);
     });
     table.append(thead, tbody);
     tableWrap.append(table);
     box.append(tableWrap);
 
+    // v2.17.0 재료 원가 합계 · 판매가 · 원가율 요약 (단가·판매가가 없으면 표시하지 않음 — 하위 호환)
+    if (costSum.hasPriceInput || costSum.sale) {
+      const costBox = div('recipe-cost-box');
+      costBox.id = 'recipeCostBox';
+      costBox.setAttribute('aria-label', '재료 원가와 원가율');
+      const rows = [
+        ['recipe-cost-total', '재료 원가 합계'],
+        ['recipe-cost-sale', '판매가'],
+        ['recipe-cost-rate', '원가율']
+      ];
+      rows.forEach(([cls, label]) => {
+        const r = div('recipe-cost-row' + (cls === 'recipe-cost-rate' ? ' recipe-cost-row--rate' : ''));
+        r.append(span('recipe-cost-label', label), document.createElement('strong'));
+        const strong = r.querySelector('strong');
+        strong.className = cls;
+        costBox.append(r);
+      });
+      const costNote = div('recipe-cost-note');
+      costBox.append(costNote);
+      box.append(costBox);
+      updateRecipeCostBox(costBox, recipe, 1);
+    }
+    box._recipe = recipe;
     if (recipe.memo) {
       const memoBox = div('recipe-memo-box');
       const h = document.createElement('h3');
@@ -7907,6 +8260,22 @@
     syncAmountState();
     void effectiveUnit;
 
+    // v2.17.0 선택 입력 — 단가(원): 1g·1ml·1개당 가격. 비워 두면 원가 계산을 하지 않음
+    const priceEl = document.createElement('input');
+    priceEl.type = 'number';
+    priceEl.className = 'input recipe-item-price';
+    priceEl.inputMode = 'numeric';
+    priceEl.min = '0';
+    priceEl.step = 'any';
+    priceEl.placeholder = '단가(원) · 1g·1개당 (선택)';
+    priceEl.autocomplete = 'off';
+    priceEl.setAttribute('aria-label', '단가(원, 선택)');
+    priceEl.title = '1g·1ml·1개당 가격(원) · 적당량은 입력값을 그대로 원가로 계산해요';
+    if (data.price != null && data.price !== '' && Number.isFinite(Number(data.price))) {
+      priceEl.value = String(data.price);
+    }
+    priceEl.addEventListener('input', () => priceEl.classList.remove('invalid'));
+
     const del = document.createElement('button');
     del.type = 'button';
     del.className = 'recipe-row-del';
@@ -7919,6 +8288,7 @@
         amountEl.value = '';
         unitEl.value = 'g';
         customUnitEl.value = '';
+        priceEl.value = '';
         syncAmountState();
         if ($(itemsErrorId)) $(itemsErrorId).textContent = '';
         nameEl.focus();
@@ -7927,7 +8297,7 @@
       row.remove();
     });
 
-    row.append(nameEl, amountEl, unitEl, customUnitEl, del);
+    row.append(nameEl, amountEl, unitEl, customUnitEl, priceEl, del);
     return row;
   }
 
@@ -8022,7 +8392,23 @@
         }
         amount = Math.round(amount * 1000) / 1000;
       }
-      items.push({ name, amount, unit });
+      // v2.17.0 선택 입력 단가(원) — 비어 있으면 저장하지 않음(기존과 같은 형식)
+      let price = null;
+      const priceEl = row.querySelector('.recipe-item-price');
+      const priceRaw = priceEl ? priceEl.value.trim() : '';
+      if (priceRaw !== '') {
+        price = Number(priceRaw);
+        if (!Number.isFinite(price) || price < 0) {
+          if (!error) error = `‘${name}’의 단가(원)는 0 이상의 숫자로 입력해 주세요.`;
+          if (priceEl) priceEl.classList.add('invalid');
+          return;
+        }
+        price = Math.round(price * 100) / 100;
+        if (price === 0) price = null;
+      }
+      const item = { name, amount, unit };
+      if (price != null) item.price = price;
+      items.push(item);
     });
     if (!error && !items.length) error = '재료/소스를 1개 이상 입력해 주세요. (이름 · 양 · 단위)';
     if (!error && items.length > RECIPE_ITEM_MAX) error = `재료/소스는 최대 ${RECIPE_ITEM_MAX}개까지 넣을 수 있어요.`;
@@ -8064,6 +8450,7 @@
     if (recipePinBox) recipePinBox.checked = Boolean(canRecipePin && editNotice.pinned);
     $('recipeTitle').value = editingPost ? String(editNotice.title || '').slice(0, 80) : '';
     $('recipeBase').value = parsed ? parsed.recipe.base : '';
+    if ($('recipeSalePrice')) $('recipeSalePrice').value = parsed && parsed.recipe.salePrice ? String(parsed.recipe.salePrice) : '';
     $('recipeMemo').value = parsed ? parsed.recipe.memo : '';
 
     // 수정할 때는 기존 첨부 사진·파일을 그대로 두고, 새 첨부는 받지 않아요
@@ -8144,7 +8531,15 @@
       return;
     }
 
-    const body = serializeRecipeBody({ base, items: collected.items, memo });
+    // v2.17.0 선택 판매가(원) — 비어 있거나 0 이하면 저장하지 않음
+    let recipeSalePrice = null;
+    const saleEl = $('recipeSalePrice');
+    const saleRaw = saleEl ? String(saleEl.value).trim() : '';
+    if (saleRaw !== '') {
+      const sp = Number(saleRaw);
+      if (Number.isFinite(sp) && sp > 0) recipeSalePrice = sp;
+    }
+    const body = serializeRecipeBody({ base, items: collected.items, memo, salePrice: recipeSalePrice });
     if (body.length > RECIPE_BODY_MAX) {
       $('recipeMemoError').textContent = '레시피 내용이 너무 길어요(5000자 제한). 재료/소스나 조리 내용을 조금 줄여 주세요.';
       $('recipeMemo').focus();
@@ -8515,6 +8910,8 @@
     const myId = state.session ? normalizeUserId(state.session.userId) : '';
     const list = state.posts.filter((p) => {
       if (!canViewPost(p, role)) return false;
+      // v2.17.0 작성자 글 모아보기 필터
+      if (state.authorFilter && !authorFilterMatches(p)) return false;
       // v2.16.0 '내 글만' 토글 — 로그인한 내가 쓴 글만
       if (state.mineOnly && (!myId || normalizeUserId(p.author_id) !== myId)) return false;
       if (groupSet) {
@@ -8893,12 +9290,10 @@
     const shortcut = buildLinkShortcut(post, 'card');
 
     const foot = div('card-foot');
-    const author = div('author');
-    author.append(avatarEl(post.nickname, 24), span('author-name', post.nickname));
-    if (post.author_id === ADMIN_ID) author.append(span('author-badge', '관리자'));
+    const author = buildAuthorButton(post, 'author', 24);
 
     const actions = div('card-actions');
-    actions.append(buildLikeButton(post), buildCommentCount(post));
+    actions.append(buildLikeButton(post), buildCommentCount(post), buildViewCount(post));
 
     foot.append(author, actions);
     card.append(top);
@@ -9014,6 +9409,11 @@
     if (feedViewEl) feedViewEl.classList.toggle('guest-mode', guest);
     const guestGate = $('guestGate');
     if (guestGate) guestGate.hidden = !guest;
+    // v2.17.0: 홈 다음 입금 D-day 배지 · 매장 상태 카드
+    renderHomePayoutBadge();
+    renderHomeStoreCard();
+    const afBarReset = $('authorFilterBar');
+    if (afBarReset) afBarReset.hidden = true;
     // v2.14.3 휴지통 패널 (최고 관리자 전용) — 휴지통 탭에서는 필터 칩을 숨깁니다
     const trashOnly = !guest && state.category === TRASH_TAB && isOwnerUser();
     // v2.15.0 채팅 게시판: 한줄 입력창 (메신저처럼 바로 전송)
@@ -9147,6 +9547,9 @@
     else if (state.category === '전체') countEl.textContent = `${labelOf('전체')} 글 ${list.length}개`;
     else countEl.textContent = `${labelOf(state.category)} · ${list.length}개`;
     if (state.mineOnly) countEl.textContent += ' · 내 글만';
+    // v2.17.0: 작성자 필터 칩
+    updateAuthorFilterBar(list.length);
+    if (state.authorFilter) countEl.textContent += ` · 작성자 ${state.authorFilter.nickname}`;
 
     if (!list.length) {
       empty.hidden = false;
@@ -10379,7 +10782,7 @@
   function buildRowHeader() {
     const head = div('bt-feed-cols');
     head.setAttribute('aria-hidden', 'true');
-    ['게시판', '제목', '작성자', '작성일', '좋아요', '댓글'].forEach((t, i) => {
+    ['게시판', '제목', '작성자', '작성일', '조회', '좋아요', '댓글'].forEach((t, i) => {
       head.append(span(i >= 4 ? 'c-stat' : '', t));
     });
     return head;
@@ -10440,12 +10843,28 @@
     const shortcut = buildLinkShortcut(post, 'row');
     if (shortcut) main.append(shortcut);
 
-    const author = div('cell-author');
+    // v2.17.0 작성자 닉네임 클릭 → 그 작성자 글만 모아보기
+    const author = document.createElement('button');
+    author.type = 'button';
+    author.className = 'cell-author author-link';
+    author.dataset.authorFilter = String(post.author_id || post.nickname || '');
+    author.setAttribute('aria-label', `${post.nickname || '작성자'}님 글만 모아보기`);
+    author.title = `${post.nickname || '작성자'}님 글만 모아보기`;
     author.append(miniAv(post.nickname), span('author-name', post.nickname));
+    author.addEventListener('click', (event) => {
+      event.stopPropagation();
+      event.preventDefault();
+      toggleAuthorFilter(post);
+    });
+    author.addEventListener('keydown', (event) => event.stopPropagation());
     const date = div('cell-date', formatDateShort(post.created_at));
+    const view = div('cell-stat cell-view');
+    const viewNum = span('view-num', String(Number(post.viewCount) || 0));
+    viewNum.dataset.viewPost = String(post.id);
+    view.append(viewNum);
     const like = div('cell-stat', String(post.likeCount || 0));
     const comment = div('cell-stat', String(post.commentCount || 0));
-    row.append(badgeCell, main, author, date, like, comment);
+    row.append(badgeCell, main, author, date, view, like, comment);
     return row;
   }
 
@@ -10557,6 +10976,318 @@
     renderNavigation();
   }
 
+  /* ===================== v2.17.0 👤 작성자 글 모아보기 필터 =====================
+     · 목록·상세의 작성자 닉네임을 누르면 그 작성자 글만 모아서 보고, 다시 누르거나 [해제]로 풉니다.
+     · 기존 필터 칩(게시판) 위에 별도 칩(#authorFilterBar)을 보여 주고, 켜면 ‘전체’ 게시판 기준으로 봅니다. */
+  function authorFilterMatches(post) {
+    const af = state.authorFilter;
+    if (!af || !post) return true;
+    const afId = af.authorId ? normalizeUserId(af.authorId) : '';
+    const pId = normalizeUserId(post.author_id || '');
+    if (afId && pId) return afId === pId;
+    return String(post.nickname || '') === String(af.nickname || '');
+  }
+  function authorFilterSameAsPost(post) {
+    const af = state.authorFilter;
+    if (!af || !post) return false;
+    const afId = af.authorId ? normalizeUserId(af.authorId) : '';
+    const pId = normalizeUserId(post.author_id || '');
+    if (afId && pId) return afId === pId;
+    return String(post.nickname || '') === String(af.nickname || '');
+  }
+  function updateAuthorFilterBar(count) {
+    const bar = $('authorFilterBar');
+    if (!bar) return;
+    const show = Boolean(state.authorFilter);
+    bar.hidden = !show;
+    if (!show) return;
+    const nameEl = $('authorFilterName');
+    if (nameEl) nameEl.textContent = state.authorFilter.nickname || '알 수 없음';
+    const countEl = $('authorFilterCount');
+    if (countEl) countEl.textContent = count == null ? '' : `글 ${count}개`;
+  }
+  function clearAuthorFilter(silent) {
+    if (!state.authorFilter) return;
+    state.authorFilter = null;
+    renderFeed({ animate: false });
+    if (!silent) toast('작성자 필터를 해제했어요');
+  }
+  function toggleAuthorFilter(post, opts) {
+    if (!post) return;
+    const o = opts || {};
+    if (authorFilterSameAsPost(post)) {
+      clearAuthorFilter();
+      return;
+    }
+    state.authorFilter = {
+      nickname: String(post.nickname || '알 수 없음'),
+      authorId: post.author_id ? String(post.author_id) : ''
+    };
+    state.category = '전체';
+    state.navGroup = null;
+    state.mineOnly = false;
+    state.query = '';
+    syncSearchInputs();
+    if (o.fromDetail || isDetailViewOpen()) {
+      state.returnFocusPostId = null;
+      state.feedScrollY = 0;
+      if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+      showFeedView();
+      document.body.classList.remove('view-detail');
+      const dv = $('detailView');
+      if (dv) dv.hidden = true;
+      const fv = $('feedView');
+      if (fv) fv.hidden = false;
+      state.currentPostId = null;
+      state.detail = null;
+    }
+    if (document.querySelector('.chip-item.open')) closeChipDropdowns();
+    renderChips();
+    renderFeed({ animate: false });
+    toast(`‘${state.authorFilter.nickname}’님 글만 보여드려요`);
+    requestAnimationFrame(() => { try { scrollToFeedList(); } catch (e) { /* 무시 */ } });
+  }
+  // 작성자 닉네임을 누를 수 있는 버튼으로 만듭니다 (목록 카드·PC 행·레시피 카드·상세 공통)
+  function buildAuthorButton(post, cls, avatarSize) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'author-link' + (cls ? ' ' + cls : '');
+    btn.dataset.authorFilter = String(post.author_id || post.nickname || '');
+    btn.setAttribute('aria-label', `${post.nickname || '작성자'}님 글만 모아보기`);
+    btn.title = `${post.nickname || '작성자'}님 글만 모아보기`;
+    btn.append(avatarEl(post.nickname, avatarSize || 24), span('author-name', post.nickname));
+    if (post.author_id === ADMIN_ID) btn.append(span('author-badge', '관리자'));
+    btn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      event.preventDefault();
+      toggleAuthorFilter(post, { fromDetail: Boolean(cls && cls.indexOf('detail') >= 0) });
+    });
+    btn.addEventListener('keydown', (event) => event.stopPropagation());
+    return btn;
+  }
+
+  /* ===================== v2.17.0 🔥 조회수 =====================
+     · 상세를 열면 api.incrementPostView 로 1 올리고 반환된 숫자를 목록·상세에 바로 반영
+     · 같은 세션(탭)에서 같은 글은 sessionStorage 'bossTalk.viewedPosts.v1' 로 1회만 올림 */
+  function readViewedPosts() {
+    try {
+      const arr = JSON.parse(sessionStorage.getItem(LS.viewedPosts) || '[]');
+      return new Set((Array.isArray(arr) ? arr : []).map(Number).filter((n) => Number.isFinite(n)));
+    } catch (e) { return new Set(); }
+  }
+  function saveViewedPosts(set) {
+    try { sessionStorage.setItem(LS.viewedPosts, JSON.stringify(Array.from(set).slice(-500))); } catch (e) { /* 무시 */ }
+  }
+  function buildViewCount(post) {
+    const n = Number(post && post.viewCount) || 0;
+    const node = span('view-count');
+    node.setAttribute('aria-label', `조회수 ${n}`);
+    const ic = span('view-count-ic', '👁');
+    ic.setAttribute('aria-hidden', 'true');
+    const num = span('view-num', String(n));
+    num.dataset.viewPost = String(post.id);
+    node.append(ic, num);
+    return node;
+  }
+  function applyViewCount(postId, count) {
+    const id = Number(postId);
+    const n = Number(count);
+    if (!Number.isFinite(id) || !Number.isFinite(n)) return;
+    state.posts = state.posts.map((p) => (p.id === id ? Object.assign({}, p, { viewCount: n }) : p));
+    if (state.detail && state.detail.post && state.detail.post.id === id) state.detail.post.viewCount = n;
+    document.querySelectorAll(`.view-num[data-view-post="${id}"]`).forEach((el) => { el.textContent = String(n); });
+  }
+  async function recordPostView(id) {
+    const key = Number(id);
+    if (!Number.isFinite(key)) return;
+    const viewed = readViewedPosts();
+    if (viewed.has(key)) return;
+    viewed.add(key);
+    saveViewedPosts(viewed);
+    try {
+      const count = await api.incrementPostView(key);
+      if (count != null) applyViewCount(key, count);
+    } catch (e) {
+      /* 조회수 증가 실패는 화면에 영향을 주지 않습니다 */
+      console.warn('[사장님 톡] 조회수 증가를 건너넸어요', e);
+    }
+  }
+
+  /* ===================== v2.17.0 💬 댓글 @멘션 =====================
+     · 댓글 본문의 @닉네임(2~12자)을 강조 표시
+     · 내 닉네임이 멘션된 댓글은 알림 목록에 합쳐서 배지 숫자에 포함(기존 localStorage 읽음 방식 그대로) */
+  function mentionRegex() {
+    return /(^|[^A-Za-z0-9_@])@([A-Za-z0-9가-힣_]{2,12})/g;
+  }
+  function extractMentions(text) {
+    const s = String(text || '');
+    const out = [];
+    const re = mentionRegex();
+    let m;
+    while ((m = re.exec(s))) out.push(m[2]);
+    return out;
+  }
+  function bodyMentionsNickname(text, nickname) {
+    const nick = String(nickname || '').trim().toLowerCase();
+    if (!nick) return false;
+    return extractMentions(text).some((n) => n.toLowerCase() === nick);
+  }
+  function renderCommentBody(text) {
+    const s = String(text || '');
+    const body = div('comment-body');
+    const re = mentionRegex();
+    let last = 0;
+    let m;
+    while ((m = re.exec(s))) {
+      const at = m.index + m[1].length;
+      if (at > last) body.append(document.createTextNode(s.slice(last, at)));
+      const sp = span('mention', `@${m[2]}`);
+      sp.dataset.mention = m[2];
+      sp.title = `@${m[2]} 멘션`;
+      body.append(sp);
+      last = at + 1 + m[2].length;
+      re.lastIndex = last;
+    }
+    if (last < s.length) body.append(document.createTextNode(s.slice(last)));
+    return body;
+  }
+
+  /* ===================== v2.17.0 🔗 카카오톡·문자 공유 (Web Share API + 링크 복사 폴백) ===================== */
+  async function shareCurrentPost() {
+    const d = state.detail;
+    if (!d || !d.post) return;
+    const post = d.post;
+    const title = noticeInfoOf(post).title || '사장님 톡 글';
+    const url = postShareUrl(post.id);
+    const text = `${title} · 김경영 요리연구소 · 사장님 톡`;
+    if (typeof navigator.share === 'function') {
+      try {
+        await navigator.share({ title: `${title} · 사장님 톡`, text, url });
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return; // 사용자가 공유 시트를 닫은 경우
+        // 그 외 실패는 링크 복사로 대체
+      }
+    }
+    try {
+      await copyTextToClipboard(url);
+      toast('공유 기능이 없는 브라우저라 링크를 복사했어요! 카톡·문자에 붙여 넣으세요');
+    } catch (e) {
+      console.error('[사장님 톡] 공유 링크 복사 실패', e);
+      toast('공유하지 못했어요. 주소를 길게 눌러 복사해 주세요.', 'error');
+    }
+  }
+
+  /* ===================== v2.17.0 📅 홈 다음 입금 D-day 배지 (관리자 전용) =====================
+     · dashboard.js 의 nextPayoutInfo(state.dashboardData) 로 배민·쿠팡 다음 입금일과 금액을 읽어
+       홈 첫 화면(#homePayoutRow)에 ‘다음 입금 D-0 · 170,272원’ 배지를 그립니다. */
+  function renderHomePayoutBadge() {
+    const row = $('homePayoutRow');
+    const badge = $('homePayoutBadge');
+    const detail = $('homePayoutDetail');
+    if (!row || !badge) return;
+    const admin = isAdminUser();
+    const onHome = admin && currentRole() !== 'guest' && state.category === '전체' && !state.navGroup && !state.authorFilter;
+    const apiDash = window.BOSS_DASHBOARD;
+    let info = null;
+    if (admin && apiDash && typeof apiDash.nextPayoutInfo === 'function' && state.dashboardData) {
+      info = apiDash.nextPayoutInfo(state.dashboardData);
+    }
+    if (!onHome || !info) {
+      row.hidden = true;
+      return;
+    }
+    row.hidden = false;
+    badge.dataset.payoutDday = String(info.dday);
+    badge.dataset.payoutDate = info.date;
+    badge.textContent = '';
+    badge.append(span('home-payout-ic', '📅'));
+    badge.append(document.createTextNode('다음 입금 '));
+    badge.append(span('home-payout-dday', apiDash.payoutDdayText(info.dday)));
+    badge.append(document.createTextNode(' · '));
+    badge.append(span('home-payout-amt', formatWon(info.amount)));
+    if (detail) {
+      const parts = (info.parts || []).map((p) => `${p.label} ${apiDash.payoutShortMd(p.date)} ${formatWon(p.amount)} (${apiDash.payoutDdayText(p.dday)})`);
+      detail.textContent = parts.join(' · ');
+    }
+  }
+  window.__BT_RENDER_HOME_PAYOUT__ = renderHomePayoutBadge;
+
+  /* ===================== v2.17.0 🏪 홈 첫 화면 매장 상태 카드 (관리자 전용) =====================
+     · store-control.js 의 getHomeSummary() 를 읽어 8곳 상태를 카드로 표시
+     · 영업중 / 브레이크(24시간 임시중지·마감 기간 진행 중) / 마감 · 마지막 저장 시각 */
+  function fmtStoreShort(v) {
+    if (!v) return '';
+    const d = new Date(v);
+    if (isNaN(d.getTime())) return '';
+    return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+  function fmtStoreStamp(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+  function renderHomeStoreCard() {
+    const card = $('homeStoreCard');
+    if (!card) return;
+    const admin = isAdminUser();
+    const onHome = admin && currentRole() !== 'guest' && state.category === '전체' && !state.navGroup && !state.authorFilter;
+    if (!onHome) { card.hidden = true; return; }
+    const sc = window.BOSS_STORE_CONTROL;
+    if (!sc || typeof sc.getHomeSummary !== 'function') { card.hidden = true; return; }
+    try { if (typeof sc.ensureHomeLoaded === 'function') sc.ensureHomeLoaded(); } catch (e) { /* 무시 */ }
+    const sum = sc.getHomeSummary();
+    const grid = $('homeStoreGrid');
+    const updated = $('homeStoreUpdated');
+    const note = $('homeStoreNote');
+    card.hidden = false;
+    if (!sum) {
+      if (grid) grid.textContent = '';
+      if (updated) updated.textContent = '매장 상태를 불러오는 중…';
+      if (note) { note.hidden = false; note.textContent = '관리자로 로그인하면 배민·쿠팡이츠·땡겨요 8곳 매장의 지금 상태를 볼 수 있어요.'; }
+      return;
+    }
+    const labelOfStatus = { open: '영업중', break: '브레이크', closed: '마감' };
+    const savedText = sum.savedAt ? `마지막 저장 ${fmtStoreStamp(sum.savedAt)}` : '아직 저장된 설정이 없어 기본값이에요';
+    const pauseText = sum.pause && sum.pause.active
+      ? ` · 전체 24시간 중지${sum.pause.untilIso ? ` (~${fmtStoreShort(sum.pause.untilIso)})` : ''}` : '';
+    if (updated) updated.textContent = `${savedText}${pauseText}`;
+    if (note) {
+      if (sum.loadError) { note.hidden = false; note.textContent = '매장 상태를 불러오지 못했어요. 새로고침을 눌러 다시 시도해 주세요.'; }
+      else if (sum.dbMissing) { note.hidden = false; note.textContent = '지금은 이 브라우저(localStorage)에 저장된 매장 상태예요.'; }
+      else { note.hidden = true; note.textContent = ''; }
+    }
+    if (!grid) return;
+    grid.textContent = '';
+    (sum.stores || []).forEach((st) => {
+      const status = st.status === 'open' ? 'open' : st.status === 'break' ? 'break' : 'closed';
+      const item = document.createElement('article');
+      item.className = `home-store-item is-${status}`;
+      item.dataset.storeKey = st.key;
+      item.dataset.storeStatus = status;
+      const top = div('home-store-item-top');
+      top.append(span(`home-store-plat home-store-plat--${st.platform}`, st.platformLabel));
+      const badge = span(`home-store-badge home-store-badge--${status}`, labelOfStatus[status]);
+      top.append(badge);
+      const nm = div('home-store-name', st.name);
+      const meta = div('home-store-meta');
+      const bits = [];
+      if (st.startAt || st.endAt) {
+        const s = st.startAt ? fmtStoreShort(st.startAt) : '지금';
+        const e = st.endAt ? fmtStoreShort(st.endAt) : '오픈 시';
+        bits.push(`${s} ~ ${e}`);
+      }
+      if (status === 'break' && sum.pause && sum.pause.active) bits.push('24시간 임시중지');
+      if (st.memo) bits.push(st.memo);
+      meta.textContent = bits.join(' · ');
+      item.append(top, nm);
+      if (bits.length) item.append(meta);
+      item.title = `${st.platformLabel} · ${st.name} — ${labelOfStatus[status]}${st.memo ? ' · ' + st.memo : ''}`;
+      grid.append(item);
+    });
+  }
+
   async function refreshPosts(options) {
     const opts = options || {};
     const silent = Boolean(opts.silent);
@@ -10640,8 +11371,9 @@
       return;
     }
     const myIds = myPostIdsForNotif();
+    const myNick = String(state.session.nickname || '').trim();
     state.notifSeen = loadSeenCommentIds(state.session.userId);
-    if (!myIds.length) {
+    if (!myIds.length && !myNick) {
       state.notifComments = [];
       renderNotifications();
       return;
@@ -10649,11 +11381,26 @@
     if (state.notifBusy) return;
     state.notifBusy = true;
     try {
-      const rows = await api.listCommentsForPosts(myIds);
+      // v2.17.0: 내 글의 새 댓글 + 내 닉네임(@멘션)이 들어간 댓글을 함께 모아 알림으로 표시
+      const [rows, mentions] = await Promise.all([
+        myIds.length ? api.listCommentsForPosts(myIds) : Promise.resolve([]),
+        (myNick && typeof api.listMentionComments === 'function')
+          ? api.listMentionComments(myNick).catch(() => [])
+          : Promise.resolve([])
+      ]);
       if (!state.session || normalizeUserId(state.session.userId) === '') return;
       const idSet = new Set(myIds.map((n) => Number(n)));
-      state.notifComments = (Array.isArray(rows) ? rows : [])
-        .filter((c) => idSet.has(Number(c.post_id)) && isOtherUsersComment(c))
+      const merged = new Map();
+      (Array.isArray(rows) ? rows : []).forEach((c) => {
+        if (idSet.has(Number(c.post_id)) && isOtherUsersComment(c)) merged.set(Number(c.id), c);
+      });
+      (Array.isArray(mentions) ? mentions : []).forEach((c) => {
+        if (!isOtherUsersComment(c)) return;
+        if (!bodyMentionsNickname(c.body, myNick)) return;
+        const prev = merged.get(Number(c.id));
+        merged.set(Number(c.id), Object.assign({}, prev || c, { mention: true }));
+      });
+      state.notifComments = Array.from(merged.values())
         .sort((a, b) => (new Date(b.created_at) - new Date(a.created_at)) || (Number(b.id) - Number(a.id)));
       renderNotifications();
     } catch (err) {
@@ -10709,12 +11456,14 @@
       const seen = state.notifSeen.has(Number(c.id));
       const item = document.createElement('button');
       item.type = 'button';
-      item.className = 'notif-item' + (seen ? '' : ' is-unseen');
+      item.className = 'notif-item' + (seen ? '' : ' is-unseen') + (c.mention ? ' notif-item--mention' : '');
       item.dataset.notifComment = String(c.id);
       item.dataset.notifPost = String(c.post_id);
+      if (c.mention) item.dataset.notifMention = '1';
       const top = div('notif-item-top');
       if (!seen) top.append(span('notif-dot'));
       top.append(span('notif-item-author', c.nickname || '회원'));
+      if (c.mention) top.append(span('notif-mention-tag', '@멘션'));
       top.append(timeEl(c.created_at));
       const title = div('notif-item-title', `📄 ${noticeInfoOf(post).title || '글'}`);
       const body = div('notif-item-body', notifPreviewText(c.body));
@@ -10836,6 +11585,9 @@
       const count = btn.querySelector('.like-count');
       if (count) count.textContent = String(post.likeCount);
     });
+    if (post.viewCount != null) {
+      document.querySelectorAll(`.view-num[data-view-post="${post.id}"]`).forEach((el) => { el.textContent = String(Number(post.viewCount) || 0); });
+    }
     document.querySelectorAll(`[data-comment-post="${post.id}"]`).forEach((el) => {
       el.textContent = String(post.commentCount);
     });
@@ -11009,6 +11761,9 @@
   function setCopyLinkVisible(show) {
     const btn = $('copyLinkBtn');
     if (btn) btn.hidden = !show;
+    // v2.17.0 공유 버튼도 상세에서만 표시
+    const shareBtn = $('sharePostBtn');
+    if (shareBtn) shareBtn.hidden = !show;
   }
 
   function parsePostHash() {
@@ -11300,11 +12055,14 @@
         listPost.likeCount = data.post.likeCount;
         listPost.liked = data.post.liked;
         listPost.commentCount = data.comments.length;
+        if (data.post.viewCount != null) listPost.viewCount = data.post.viewCount;
       }
 
       document.title = `${data.post.title} · 김경영 요리연구소`;
       renderDetail();
       syncPostDom(data.post);
+      // v2.17.0: 조회수 1 증가 (같은 세션·같은 글은 1회만)
+      recordPostView(id);
       // v2.16.0: 이 글을 열어 읽으면 그 글의 새 댓글은 확인한 것으로 처리 + 알림에서 온 댓글 위치로 스크롤
       markPostCommentsSeen(id);
       focusPendingComment();
@@ -11392,7 +12150,8 @@
       head.append(del);
     }
 
-    const body = div('comment-body', comment.body);
+    // v2.17.0: 댓글 본문의 @닉네임 강조 표시
+    const body = renderCommentBody(comment.body);
     main.append(head, body);
     item.append(main);
     return item;
@@ -11653,8 +12412,15 @@
     title.textContent = noticeInfoOf(post).title;
 
     const meta = div('post-meta');
-    meta.append(avatarEl(post.nickname, 28), span('post-author', post.nickname));
-    if (post.author_id === ADMIN_ID) meta.append(span('author-badge', '관리자'));
+    // v2.17.0 작성자 닉네임 클릭 → 그 작성자 글만 모아보기
+    meta.append(buildAuthorButton(post, 'post-author-btn', 28));
+    const viewMeta = span('post-view');
+    const vIc = span('post-view-ic', '👁');
+    vIc.setAttribute('aria-hidden', 'true');
+    const vNum = span('view-num', String(Number(post.viewCount) || 0));
+    vNum.dataset.viewPost = String(post.id);
+    viewMeta.append(vIc, document.createTextNode(' 조회 '), vNum);
+    meta.append(viewMeta);
 
     // 레시피 글이면 다크 재료·그램수 표 + 배수 환산 화면으로 보여 줍니다
     const parsedRecipe = parseRecipe(post.body);
@@ -12668,6 +13434,7 @@
     const rows = $('composeRecipeRows');
     if (rows) rows.textContent = '';
     if ($('composeRecipeBase')) $('composeRecipeBase').value = '';
+    if ($('composeRecipeSalePrice')) $('composeRecipeSalePrice').value = '';
     if ($('composeRecipeItemsError')) $('composeRecipeItemsError').textContent = '';
     if ($('composeCalcSale')) $('composeCalcSale').value = '';
     if ($('composeCalcCost')) $('composeCalcCost').value = '';
@@ -12837,15 +13604,27 @@
       btn.disabled = true;
       box.append(btn);
       syncComposeCategoryUI();
+      hideComposeDraftBanner();
       return;
     }
     renderCategoryPicker('composeCategories', state.composeCategory, (cat) => {
+      if (state.composeDraftTimer) { clearTimeout(state.composeDraftTimer); state.composeDraftTimer = null; }
+      const prevCat = state.composeCategory;
+      if (prevCat === cat) return;
+      // v2.17.0: 입력 중인 내용이 있으면 새 게시판 초안으로 이어서 씁니다 (돌아오면 옛 초안은 정리)
+      const cur = collectComposeDraft();
+      const moveContent = !cur.empty;
+      if (moveContent) deleteComposeDraft(prevCat);
       state.composeCategory = cat;
       $('postCategoryError').textContent = '';
       syncComposeLinkOpenForCategory();
       renderComposeCategories();
+      if (moveContent) scheduleComposeDraftSave();
     });
     syncComposeCategoryUI();
+    // v2.17.0: 이 게시판에 임시저장한 글이 있으면 ‘이어서 쓰기 / 새로 쓰기’ 안내
+    if (state.composeEditing) hideComposeDraftBanner();
+    else maybeShowComposeDraftPrompt();
   }
 
   /* ===================== v2.15.0 글쓰기: 이미지 다중 업로더 · 링크 · 개별 권한 ===================== */
@@ -12857,13 +13636,64 @@
     if (!listBox) return;
     const cap = composeImageCap();
     listBox.textContent = '';
+    // v2.17.0 대표사진 선택 · 사진 순서 바꾸기 — 첫 장이 대표(목록 썸네일·갤러리 첫 사진)
     state.composeImages.forEach((im, idx) => {
-      const cell = div('compose-image-item');
+      const total = state.composeImages.length;
+      const cell = div('compose-image-item' + (idx === 0 ? ' is-main' : ''));
+      cell.dataset.imageIndex = String(idx);
       const img = document.createElement('img');
       img.src = im.dataUrl;
       img.alt = im.name || `이미지 ${idx + 1}`;
       img.loading = 'lazy';
-      const num = span('compose-image-num', String(idx + 1));
+      const num = span('compose-image-num', idx === 0 ? '대표' : String(idx + 1));
+      if (idx === 0) num.classList.add('compose-image-num--main');
+
+      const ctrls = div('compose-image-ctrls');
+      const swap = (a, b) => {
+        const arr = state.composeImages;
+        if (a < 0 || b < 0 || a >= arr.length || b >= arr.length) return;
+        const tmp = arr[a]; arr[a] = arr[b]; arr[b] = tmp;
+        const err = $('composeImageError');
+        if (err) err.textContent = '';
+        renderComposeImages();
+        scheduleComposeDraftSave();
+      };
+      const left = document.createElement('button');
+      left.type = 'button';
+      left.className = 'compose-image-move compose-image-left';
+      left.textContent = '←';
+      left.disabled = idx === 0;
+      left.setAttribute('aria-label', `${idx + 1}번째 이미지 앞으로`);
+      left.title = '앞으로';
+      left.addEventListener('click', () => swap(idx, idx - 1));
+
+      const mainBtn = document.createElement('button');
+      mainBtn.type = 'button';
+      mainBtn.className = 'compose-image-main-btn';
+      mainBtn.textContent = idx === 0 ? '★ 대표' : '대표로';
+      mainBtn.disabled = idx === 0;
+      mainBtn.setAttribute('aria-label', idx === 0 ? '지금 대표사진이에요' : `${idx + 1}번째 이미지를 대표사진으로`);
+      mainBtn.title = idx === 0 ? '대표사진' : '대표사진으로 (첫 장으로)';
+      mainBtn.addEventListener('click', () => {
+        if (idx <= 0) return;
+        const arr = state.composeImages;
+        const picked = arr.splice(idx, 1)[0];
+        arr.unshift(picked);
+        renderComposeImages();
+        scheduleComposeDraftSave();
+      });
+
+      const right = document.createElement('button');
+      right.type = 'button';
+      right.className = 'compose-image-move compose-image-right';
+      right.textContent = '→';
+      right.disabled = idx === total - 1;
+      right.setAttribute('aria-label', `${idx + 1}번째 이미지 뒤로`);
+      right.title = '뒤로';
+      right.addEventListener('click', () => swap(idx, idx + 1));
+
+      ctrls.append(left, mainBtn, right);
+
       const del = document.createElement('button');
       del.type = 'button';
       del.className = 'compose-image-remove';
@@ -12874,8 +13704,9 @@
         const err = $('composeImageError');
         if (err) err.textContent = '';
         renderComposeImages();
+        scheduleComposeDraftSave();
       });
-      cell.append(img, num, del);
+      cell.append(img, num, ctrls, del);
       listBox.append(cell);
     });
     const countEl = $('composeImageCount');
@@ -12925,6 +13756,7 @@
     const input = $('composeImageInput');
     if (input) input.value = '';
     renderComposeImages();
+    scheduleComposeDraftSave();
   }
   function fillRoleOptions(sel, placeholderText, roles) {
     if (!sel) return;
@@ -13031,6 +13863,195 @@
     document.querySelectorAll('#composeRecipeRows .invalid').forEach((el) => el.classList.remove('invalid'));
   }
 
+  /* ===================== v2.17.0 📝 글 임시저장 =====================
+     · 새 글 쓰기 모달에서 입력을 멈추고 0.8초 뒤 제목·본문·카테고리·이미지·링크·권한·레시피 입력을
+       localStorage 'bossTalk.composeDrafts.v1' (게시판별) 에 자동 저장
+     · 다시 열면 ‘이어서 쓰기 / 새로 쓰기’ 안내 · 등록하거나 취소하면 그 게시판 초안 삭제 */
+  function readComposeDrafts() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(LS.composeDrafts) || '{}');
+      return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    } catch (e) { return {}; }
+  }
+  function writeComposeDrafts(map) {
+    try { localStorage.setItem(LS.composeDrafts, JSON.stringify(map)); return true; } catch (e) { return false; }
+  }
+  function deleteComposeDraft(cat) {
+    const c = normalizeCategory(cat || '');
+    if (!c) return;
+    const map = readComposeDrafts();
+    if (map[c]) { delete map[c]; writeComposeDrafts(map); }
+  }
+  function hideComposeDraftBanner() {
+    const b = $('composeDraftBanner');
+    if (b) b.hidden = true;
+    state.composeDraftPrompt = null;
+  }
+  function collectComposeDraft() {
+    const cat = state.composeCategory;
+    const title = ($('postTitle') || {}).value || '';
+    const body = ($('postBody') || {}).value || '';
+    const images = (state.composeImages || []).map((im) => Object.assign(
+      { name: im.name || '', dataUrl: im.dataUrl, width: im.width || 0, height: im.height || 0 },
+      typeof im.thumb === 'string' && im.thumb ? { thumb: im.thumb } : {}
+    ));
+    const linkUrl = ($('composeLinkUrl') || {}).value || '';
+    const linkLabel = ($('composeLinkLabel') || {}).value || '';
+    let recipe = null;
+    if (cat === RECIPE_CATEGORY) {
+      const rows = [];
+      document.querySelectorAll('#composeRecipeRows .recipe-row').forEach((row) => {
+        const q = (sel) => row.querySelector(sel);
+        rows.push({
+          name: q('.recipe-item-name') ? q('.recipe-item-name').value : '',
+          amount: q('.recipe-item-amount') ? q('.recipe-item-amount').value : '',
+          unitChoice: q('.recipe-item-unit') ? q('.recipe-item-unit').value : 'g',
+          customUnit: q('.recipe-item-unit-custom') ? q('.recipe-item-unit-custom').value : '',
+          price: q('.recipe-item-price') ? q('.recipe-item-price').value : ''
+        });
+      });
+      recipe = {
+        base: ($('composeRecipeBase') || {}).value || '',
+        salePrice: ($('composeRecipeSalePrice') || {}).value || '',
+        rows
+      };
+    }
+    const recipeEmpty = !recipe || (!String(recipe.base).trim() && !String(recipe.salePrice).trim()
+      && !recipe.rows.some((r) => String(r.name).trim() || String(r.amount).trim() || String(r.price).trim()));
+    const empty = !String(title).trim() && !String(body).trim() && !images.length
+      && !String(linkUrl).trim() && !String(linkLabel).trim() && recipeEmpty;
+    return {
+      category: cat,
+      title, body, images,
+      linkUrl, linkLabel,
+      readRole: state.composeReadRole || '',
+      commentRole: state.composeCommentRole || '',
+      recipe,
+      savedAt: Date.now(),
+      empty
+    };
+  }
+  function saveComposeDraftNow() {
+    state.composeDraftTimer = null;
+    if (state.composeEditing || state.composing) return;
+    const overlay = $('composeOverlay');
+    if (!overlay || overlay.hidden) return;
+    const cat = state.composeCategory;
+    if (!cat) return;
+    const d = collectComposeDraft();
+    const map = readComposeDrafts();
+    if (d.empty) {
+      if (map[cat]) { delete map[cat]; writeComposeDrafts(map); }
+      return;
+    }
+    const payload = Object.assign({}, d);
+    delete payload.empty;
+    map[cat] = payload;
+    if (!writeComposeDrafts(map)) {
+      // 저장 용량(5MB)이 부족하면 사진을 빼고 다시 시도합니다
+      payload.images = [];
+      map[cat] = payload;
+      writeComposeDrafts(map);
+    }
+    state.composeDraftCat = cat;
+  }
+  function scheduleComposeDraftSave() {
+    if (state.composeEditing || state.composing) return;
+    // ‘이어서/새로’ 안내에 답하지 않고 입력을 시작하면 그 입력을 새 초안으로 봅니다
+    if (state.composeDraftPrompt) hideComposeDraftBanner();
+    if (state.composeDraftTimer) clearTimeout(state.composeDraftTimer);
+    state.composeDraftTimer = setTimeout(saveComposeDraftNow, COMPOSE_DRAFT_DELAY);
+  }
+  function draftStamp(ts) {
+    const d = new Date(Number(ts) || Date.now());
+    const p2 = (n) => String(n).padStart(2, '0');
+    return `${d.getMonth() + 1}/${d.getDate()} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+  }
+  function showComposeDraftBanner(draft) {
+    const banner = $('composeDraftBanner');
+    const info = $('composeDraftInfo');
+    if (!banner) return;
+    state.composeDraftPrompt = draft;
+    if (info) {
+      const bits = [`${draftStamp(draft.savedAt)} 저장`];
+      const t = String(draft.title || '').trim();
+      if (t) bits.push(`‘${t.length > 18 ? t.slice(0, 18) + '…' : t}’`);
+      const imgN = Array.isArray(draft.images) ? draft.images.length : 0;
+      if (imgN) bits.push(`사진 ${imgN}장`);
+      info.textContent = bits.join(' · ');
+    }
+    banner.hidden = false;
+  }
+  function maybeShowComposeDraftPrompt() {
+    if (state.composeEditing || state.composing) { hideComposeDraftBanner(); return; }
+    const cat = state.composeCategory;
+    const drafts = readComposeDrafts();
+    const d = drafts[cat];
+    if (!d) { hideComposeDraftBanner(); return; }
+    const cur = collectComposeDraft();
+    if (!cur.empty) { hideComposeDraftBanner(); return; }
+    showComposeDraftBanner(d);
+  }
+  function applyComposeDraft(d) {
+    if (!d) return;
+    hideComposeDraftBanner();
+    if ($('postTitle')) $('postTitle').value = String(d.title || '').slice(0, 80);
+    if ($('postBody')) $('postBody').value = String(d.body || '').slice(0, 5000);
+    state.composeImages = (Array.isArray(d.images) ? d.images : [])
+      .filter((im) => im && typeof im.dataUrl === 'string' && validImageDataUrl(im.dataUrl))
+      .slice(0, composeImageCap())
+      .map((im) => Object.assign(
+        { name: im.name || '', dataUrl: im.dataUrl, width: im.width || 0, height: im.height || 0 },
+        typeof im.thumb === 'string' && im.thumb ? { thumb: im.thumb } : {}
+      ));
+    if ($('composeLinkUrl')) $('composeLinkUrl').value = String(d.linkUrl || '');
+    if ($('composeLinkLabel')) $('composeLinkLabel').value = String(d.linkLabel || '');
+    state.composeReadRole = BT_READ_ROLES.includes(d.readRole) ? d.readRole : '';
+    state.composeCommentRole = BT_WRITE_ROLES.includes(d.commentRole) ? d.commentRole : '';
+    if (state.composeCategory === RECIPE_CATEGORY) {
+      const r = d.recipe || {};
+      if ($('composeRecipeBase')) $('composeRecipeBase').value = String(r.base || '');
+      if ($('composeRecipeSalePrice')) $('composeRecipeSalePrice').value = String(r.salePrice || '');
+      const box = $('composeRecipeRows');
+      if (box) {
+        box.textContent = '';
+        const rows = Array.isArray(r.rows) ? r.rows : [];
+        rows.forEach((rr) => {
+          const unit = rr.unitChoice === RECIPE_CUSTOM_UNIT ? (String(rr.customUnit || '').trim() || 'g') : cleanRecipeUnit(rr.unitChoice, 'g');
+          const item = { name: rr.name || '', amount: rr.amount === '' || rr.amount == null ? null : Number(rr.amount), unit };
+          if (rr.price !== '' && rr.price != null && Number.isFinite(Number(rr.price))) item.price = Number(rr.price);
+          box.append(createRecipeRow(item, COMPOSE_RECIPE_CTX));
+        });
+        if (!box.children.length) ensureComposeRecipeRows();
+      }
+    }
+    syncComposeCategoryUI();
+    updateCounters();
+    updateComposeLinkPreview();
+    syncComposePermissionUI();
+    syncComposeLinkOpenForCategory();
+    scheduleComposeDraftSave();
+  }
+  function discardComposeDraft() {
+    const cat = state.composeDraftPrompt && state.composeDraftPrompt.category ? state.composeDraftPrompt.category : state.composeCategory;
+    hideComposeDraftBanner();
+    deleteComposeDraft(cat);
+    if (state.composeDraftTimer) { clearTimeout(state.composeDraftTimer); state.composeDraftTimer = null; }
+    if ($('postTitle')) $('postTitle').value = '';
+    if ($('postBody')) $('postBody').value = '';
+    state.composeImages = [];
+    if ($('composeLinkUrl')) $('composeLinkUrl').value = '';
+    if ($('composeLinkLabel')) $('composeLinkLabel').value = '';
+    state.composeReadRole = '';
+    state.composeCommentRole = '';
+    if (state.composeCategory === RECIPE_CATEGORY) resetComposeExtras();
+    syncComposeCategoryUI();
+    updateCounters();
+    updateComposeLinkPreview();
+    syncComposePermissionUI();
+    toast('새로 쓰기 시작 — 임시저장을 지웠어요');
+  }
+
   function openCompose(draft) {
     if (!ensureActiveSession()) return;
     const d = draft && typeof draft === 'object' ? draft : null;
@@ -13081,6 +14102,9 @@
     }
     $('composeFileInput').value = '';
     state.composeFile = null;
+    state.composeDraftCat = state.composeCategory;
+    state.composeDraftActive = !editPost;
+    hideComposeDraftBanner();
     renderSelectedFile('compose');
     resetComposeExtras();
     renderComposeCategories();
@@ -13108,6 +14132,16 @@
   }
 
   function closeCompose() {
+    if (state.composeDraftTimer) { clearTimeout(state.composeDraftTimer); state.composeDraftTimer = null; }
+    // v2.17.0: 새 글 모달을 취소·닫기·등록 완료하면 그 게시판 임시저장을 지웁니다 (수정 모달은 건드리지 않음)
+    if (state.composeDraftActive) {
+      const cat = state.composeDraftCat || state.composeCategory;
+      if (cat) deleteComposeDraft(cat);
+      deleteComposeDraft(state.composeCategory);
+    }
+    hideComposeDraftBanner();
+    state.composeDraftCat = null;
+    state.composeDraftActive = false;
     state.composeEditing = null;
     closeOverlay($('composeOverlay'));
   }
@@ -13165,7 +14199,15 @@
         }
       } else {
         const base = $('composeRecipeBase') ? $('composeRecipeBase').value.trim().slice(0, 20) : '';
-        body = serializeRecipeBody({ base, items: collected.items, memo: rawBody });
+        // v2.17.0 선택 판매가(원)
+        let composeSalePrice = null;
+        const composeSaleEl = $('composeRecipeSalePrice');
+        const composeSaleRaw = composeSaleEl ? String(composeSaleEl.value).trim() : '';
+        if (composeSaleRaw !== '') {
+          const sp = Number(composeSaleRaw);
+          if (Number.isFinite(sp) && sp > 0) composeSalePrice = sp;
+        }
+        body = serializeRecipeBody({ base, items: collected.items, memo: rawBody, salePrice: composeSalePrice });
         if (body.length > RECIPE_BODY_MAX) {
           fail('postBody', 'postBodyError', '레시피 내용이 너무 길어요(5000자 제한). 재료/소스나 조리 내용을 조금 줄여 주세요.');
         }
@@ -13215,6 +14257,7 @@
 
     try {
       if (editing) {
+        if (state.composeDraftTimer) { clearTimeout(state.composeDraftTimer); state.composeDraftTimer = null; }
         const res = await api.updatePost(editing.id, {
           title,
           body,
@@ -13280,6 +14323,11 @@
         link_label: linkUrl ? (linkLabelRaw || null) : null
       });
 
+      // v2.17.0: 등록 완료 → 이 게시판 임시저장 삭제
+      if (state.composeDraftTimer) { clearTimeout(state.composeDraftTimer); state.composeDraftTimer = null; }
+      deleteComposeDraft(category);
+      state.composeDraftCat = null;
+      state.composeDraftActive = false;
       state.posts = [created, ...state.posts.filter((p) => p.id !== created.id)];
       if (isRecipe) {
         state.category = RECIPE_CATEGORY;
@@ -14134,6 +15182,54 @@
     const mtThemeToggle = $('mtThemeToggle');
     if (mtThemeToggle) mtThemeToggle.addEventListener('click', toggleTheme);
 
+    /* ---------- v2.17.0 슼 🌴 보기 설정(글자 크기 · 포인트 색상) · 작성자 필터 · 공유 · 매장 상태 카드 · 임시저장 ---------- */
+    const displayBtnPc = $('displayBtnPc');
+    if (displayBtnPc) displayBtnPc.addEventListener('click', (event) => { event.stopPropagation(); toggleDisplayPanel(displayBtnPc); });
+    const displayBtnMobile = $('displayBtnMobile');
+    if (displayBtnMobile) displayBtnMobile.addEventListener('click', (event) => { event.stopPropagation(); toggleDisplayPanel(displayBtnMobile); });
+    const displayClose = $('displayClose');
+    if (displayClose) displayClose.addEventListener('click', closeDisplayPanel);
+    const fontSizeDown = $('fontSizeDown');
+    if (fontSizeDown) fontSizeDown.addEventListener('click', () => stepFontSize(-1));
+    const fontSizeUp = $('fontSizeUp');
+    if (fontSizeUp) fontSizeUp.addEventListener('click', () => stepFontSize(1));
+    document.querySelectorAll('#fontSizeSteps [data-font-step]').forEach((btn) => {
+      btn.addEventListener('click', () => setFontSize(Number(btn.dataset.fontStep)));
+    });
+    document.querySelectorAll('#accentPalette [data-accent]').forEach((btn) => {
+      btn.addEventListener('click', () => setAccentTheme(btn.dataset.accent));
+    });
+    const displayPanelEl = $('displayPanel');
+    if (displayPanelEl) displayPanelEl.addEventListener('click', (event) => event.stopPropagation());
+    document.addEventListener('click', (event) => {
+      const panel = $('displayPanel');
+      if (!panel || panel.hidden) return;
+      const t = event.target;
+      if (t && t.closest && (t.closest('#displayPanel') || t.closest('#displayBtnPc') || t.closest('#displayBtnMobile'))) return;
+      closeDisplayPanel();
+    });
+    const authorFilterClear = $('authorFilterClear');
+    if (authorFilterClear) authorFilterClear.addEventListener('click', () => clearAuthorFilter());
+    const sharePostBtn = $('sharePostBtn');
+    if (sharePostBtn) sharePostBtn.addEventListener('click', shareCurrentPost);
+    const homeStoreRefreshBtn = $('homeStoreRefreshBtn');
+    if (homeStoreRefreshBtn) homeStoreRefreshBtn.addEventListener('click', () => {
+      if (window.BOSS_STORE_CONTROL && typeof window.BOSS_STORE_CONTROL.reload === 'function') window.BOSS_STORE_CONTROL.reload();
+      setTimeout(() => { try { renderHomeStoreCard(); } catch (e) { /* 무시 */ } }, 60);
+    });
+    const homeStoreGoBtn = $('homeStoreGoBtn');
+    if (homeStoreGoBtn) homeStoreGoBtn.addEventListener('click', () => selectCategory('매장 ON·OFF'));
+    const composeDraftResume = $('composeDraftResume');
+    if (composeDraftResume) composeDraftResume.addEventListener('click', () => applyComposeDraft(state.composeDraftPrompt));
+    const composeDraftDiscard = $('composeDraftDiscard');
+    if (composeDraftDiscard) composeDraftDiscard.addEventListener('click', discardComposeDraft);
+    const composeFormEl = $('composeForm');
+    if (composeFormEl) {
+      const onDraftInput = () => scheduleComposeDraftSave();
+      composeFormEl.addEventListener('input', onDraftInput);
+      composeFormEl.addEventListener('change', onDraftInput);
+    }
+
     /* ---------- v2.14.0 사이드바(시안 B) · 모바일 그룹 탭(시안 A) ---------- */
     const sbCollapseBtn = $('sbCollapseBtn');
     if (sbCollapseBtn) sbCollapseBtn.addEventListener('click', toggleSidebarCollapsed);
@@ -14884,6 +15980,7 @@
       }
       if (event.key !== 'Escape') return;
       if (state.notifPanelOpen) { closeNotifPanel(); return; }
+      if ($('displayPanel') && !$('displayPanel').hidden) { closeDisplayPanel(); return; }
       if (document.querySelector('.chip-item.open')) {
         closeChipDropdowns();
       } else if (!$('btGroupOverlay').hidden) closeGroupSheet();
@@ -14926,6 +16023,9 @@
     scheduleSessionExpiryTimer();
     // v2.14.2: 뷰포트/레이아웃 모드는 서버 응답(loadTabLabels)을 기다리지 않고 첫 렌더 전에 먼저 적용합니다.
     applyStoredTheme();
+    // v2.17.0: 글자 크기 · 포인트 색상 설정 복원
+    applyFontSize(readStoredFontSize());
+    applyAccentTheme(readStoredAccent());
     applySidebarCollapsed(readStoredSidebarCollapsed());
     applyMainSalesCollapsed(readMainSalesCollapsed());
     applyInitialViewMode();
@@ -14938,7 +16038,9 @@
         isPreview: () => PREVIEW_MODE,
         supabaseUrl: SUPABASE_URL,
         supabaseKey: SUPABASE_KEY,
-        toast: toast
+        toast: toast,
+        // v2.17.0: 홈 첫 화면 매장 상태 카드가 최신 상태를 다시 그리도록
+        onChange: () => { try { renderHomeStoreCard(); } catch (e) { /* 무시 */ } }
       });
     }
     updateAuthUI();
@@ -15006,6 +16108,8 @@
 
   // 디버그/테스트용 핸들 (앱 동작에는 영향 없음, 민감 정보 없음)
   window.__BOSS_TALK__ = {
+    openCompose: (d) => openCompose(d),
+    closeCompose: () => closeCompose(),
     mode: PREVIEW_MODE ? 'preview' : 'supabase',
     errors: runtimeErrors,
     sha256Hex,
@@ -15060,6 +16164,21 @@
     setSortMode: (m) => setSortMode(m),
     toggleMineOnly: () => toggleMineOnly(),
     shareUrl: (id) => postShareUrl(id),
+    // v2.17.0 테스트·디버그용 핸들 (민감 정보 없음)
+    fontSize: () => state.fontSize,
+    setFontSize: (n) => setFontSize(n, { toast: false }),
+    accentTheme: () => state.accentTheme,
+    setAccentTheme: (id) => setAccentTheme(id),
+    openDisplayPanel,
+    closeDisplayPanel,
+    authorFilter: () => (state.authorFilter ? Object.assign({}, state.authorFilter) : null),
+    clearAuthorFilter: () => clearAuthorFilter(true),
+    toggleAuthorFilter: (post) => toggleAuthorFilter(post),
+    composeDrafts: () => readComposeDrafts(),
+    saveComposeDraftNow,
+    homePayout: () => (window.BOSS_DASHBOARD && state.dashboardData ? window.BOSS_DASHBOARD.nextPayoutInfo(state.dashboardData) : null),
+    renderHomeStoreCard, shareCurrentPost,
+    openDetail: (id) => navigateToPost(id),
     notifications: () => ({
       unseen: notifUnseenList().length,
       total: state.notifComments.length,
