@@ -2199,3 +2199,9 @@ body.sb-collapsed:not(.bt-mobile) .bt-sidebar .sb-sub-chevron { display: none; }
   color: color-mix(in srgb, #60A5FA 70%, var(--ink)); white-space: nowrap;
 }
 .notif-item--reply.is-unseen { box-shadow: inset 2px 0 0 #60A5FA; }
+
+
+/* v2.21.0 접힌 한 줄 요약에 예상 입금액까지 — 길어지면 줄바꿈 허용 (PC·모바일 공통) */
+.main-sales.is-collapsed .main-sales-head { flex-wrap: wrap; }
+.main-sales.is-collapsed .main-sales-head-actions { flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-start; }
+.main-sales.is-collapsed .main-sales-summary { flex: 1 0 100%; height: auto; min-height: 28px; padding: 5px 10px; white-space: normal; line-height: 1.4; text-overflow: clip; justify-content: flex-start; }

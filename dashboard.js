@@ -53,6 +53,69 @@
     return `${man.toString().replace(/\.0$/, '')}만`;
   }
 
+  /* ===================== v2.21.0 💰 매출 예상 입금액 =====================
+     · 판매금액에서 중개수수료·배달비(건당 ~3,400원)·결제수수료·고객할인·부가세를 뺀 실제 입금 비율을
+       최근 14일 입금 완료 스냅샷(recentPaid.total ÷ recentPaid.orderTotal)에서 계산해 판매금액에 곱합니다.
+     · 비율은 0.2~0.9 범위로 클램프, 값이 없거나 0이면 기본값 배민 53.8% · 쿠팡 55.8% (2026-12-31 실데이터). */
+  const EST_RATE_DEFAULT = { baemin: 0.538, coupang: 0.558 };
+  const EST_RATE_MIN = 0.2;
+  const EST_RATE_MAX = 0.9;
+  const EST_RATE_BASIS = '최근 14일 실제 정산 입금률(중개수수료·배달비·결제수수료·고객할인·부가세 반영)';
+
+  function estRateOf(platform, d) {
+    const def = EST_RATE_DEFAULT[platform] || EST_RATE_DEFAULT.baemin;
+    const src = d || (DATA && DATA[platform]);
+    if (!src) return def;
+    const rp = src.recentPaid || {};
+    let order = Number(rp.orderTotal);
+    let paid = Number(rp.total);
+    if (!(order > 0)) {
+      order = Number(src.total_recent_order_amount);
+      paid = Number(src.total_recent_paid);
+    }
+    if (order > 0 && paid > 0) {
+      const r = paid / order;
+      if (isFinite(r) && r > 0) return Math.min(EST_RATE_MAX, Math.max(EST_RATE_MIN, r));
+    }
+    return def;
+  }
+
+  function fmtEstPct(rate) {
+    return `${(Math.round((Number(rate) || 0) * 1000) / 10).toFixed(1).replace(/\.0$/, '')}%`;
+  }
+
+  /* 판매금액 → 예상 입금액 (100원 단위 반올림) */
+  function estDeposit(platform, amount, d) {
+    const amt = Number(amount) || 0;
+    if (amt <= 0) return 0;
+    const rate = estRateOf(platform, d);
+    return Math.round((amt * rate) / 100) * 100;
+  }
+
+  function estCombinedRange(baeminAmount, coupangAmount) {
+    const b = estDeposit('baemin', baeminAmount);
+    const c = estDeposit('coupang', coupangAmount);
+    return { b, c, total: b + c };
+  }
+
+  function estDayText(baeminAmount, coupangAmount) {
+    const e = estCombinedRange(baeminAmount, coupangAmount);
+    if (e.total <= 0) return '예상 입금 0원';
+    const parts = [];
+    if (Number(baeminAmount) > 0) parts.push(`배민 ~${fmtWon(e.b)}`);
+    if (Number(coupangAmount) > 0) parts.push(`쿠팡 ~${fmtWon(e.c)}`);
+    return `예상 입금 약 ${fmtWon(e.total)}${parts.length ? ` (${parts.join(' · ')})` : ''}`;
+  }
+
+  function estShortText(platform, amount) {
+    const amt = Number(amount) || 0;
+    return amt > 0 ? `예상 ~${fmtWon(estDeposit(platform, amt))}` : '예상 0원';
+  }
+
+  function estFootnoteText() {
+    return `예상 입금액은 ${EST_RATE_BASIS} 기준이에요 — 배민 ${fmtEstPct(estRateOf('baemin'))} · 쿠팡 ${fmtEstPct(estRateOf('coupang'))} 기준이며 실제 정산액과 조금 다를 수 있어요.`;
+  }
+
   function dateParts(dateStr) {
     const arr = String(dateStr || '').split('-').map(Number);
     const wd = new Date(Date.UTC(arr[0], (arr[1] || 1) - 1, arr[2] || 1)).getUTCDay();
@@ -178,7 +241,8 @@
     const totalLine = el('div', 'dash-total-line');
     totalLine.append(
       el('strong', 'dash-total-value', fmtWon(q.total)),
-      el('span', 'dash-total-sub', `${fmtNum(q.count)}건 · ${q.metricLabel} 기준`)
+      el('span', 'dash-total-sub', `${fmtNum(q.count)}건 · ${q.metricLabel} 기준`),
+      el('span', 'dash-total-est', `예상 입금 약 ${fmtWon(estDeposit(platform, q.total, d))} (입금률 ${fmtEstPct(estRateOf(platform, d))})`)
     );
     block.append(totalLine);
 
@@ -649,11 +713,10 @@
     root.append(buildStore7(d, platform));
     root.append(buildRecentPaid(platform, d));
 
-    if (Array.isArray(d.footnotes) && d.footnotes.length) {
-      const foot = el('div', 'dash-foot');
-      d.footnotes.forEach((text) => foot.append(el('p', null, text)));
-      root.append(foot);
-    }
+    const estFoot = el('div', 'dash-foot');
+    if (Array.isArray(d.footnotes)) d.footnotes.forEach((text) => estFoot.append(el('p', null, text)));
+    estFoot.append(el('p', 'dash-est-note', estFootnoteText()));
+    root.append(estFoot);
   }
 
 
@@ -762,12 +825,19 @@
       `배민 ${fmtWon(bSched)} · 쿠팡 ${fmtWon(cSched)}${cDatesText}`,
       'is-scheduled'
     ));
-    grid.append(card(
+    const est7 = estCombinedRange(b7, c7);
+    const weekCard = card(
       '통합 최근 7일 판매금액',
       fmtWon(total7),
       `${fmtNum(count7)}건 · ${mdRange(bq)} · 오픈~마감 영업일 기준`,
       'is-week'
-    ));
+    );
+    weekCard.append(el('span', 'dash-cd-sub dash-cd-est', est7.total > 0 ? `예상 입금 합계 약 ${fmtWon(est7.total)}` : '예상 입금 0원'));
+    const estParts7 = [];
+    if (b7 > 0) estParts7.push(`배민 약 ${fmtWon(est7.b)}`);
+    if (c7 > 0) estParts7.push(`쿠팡 약 ${fmtWon(est7.c)}`);
+    if (estParts7.length) weekCard.append(el('span', 'dash-cd-sub', estParts7.join(' · ')));
+    grid.append(weekCard);
     grid.append(card(
       '통합 최근 14일 입금 완료',
       fmtWon(paid14),
@@ -814,10 +884,14 @@
     const total7 = days.reduce((sum, d) => sum + d.total, 0);
     const count7 = days.reduce((sum, d) => sum + d.count, 0);
 
+    const b7sum = days.reduce((sum, x) => sum + x.baemin.amount, 0);
+    const c7sum = days.reduce((sum, x) => sum + x.coupang.amount, 0);
+    const est7 = estCombinedRange(b7sum, c7sum);
     const totalLine = el('div', 'dash-total-line');
     totalLine.append(
       el('strong', 'dash-total-value', fmtWon(total7)),
-      el('span', 'dash-total-sub', `${fmtNum(count7)}건 · 영업일 기준`)
+      el('span', 'dash-total-sub', `${fmtNum(count7)}건 · 영업일 기준`),
+      el('span', 'dash-total-est', est7.total > 0 ? `예상 입금 합계 약 ${fmtWon(est7.total)}` : '예상 입금 0원')
     );
     block.append(totalLine);
 
@@ -906,6 +980,7 @@
       };
       split.append(pill('baemin', '배민', day.baemin.amount), pill('coupang', '쿠팡이츠', day.coupang.amount));
       sum.append(split);
+      sum.append(el('div', 'dash-cd-sum-est', estDayText(day.baemin.amount, day.coupang.amount)));
       det.append(sum);
 
       const detail = el('div', 'dash-cd-day-detail');
@@ -916,7 +991,8 @@
           el('i', `dash-cd-dot is-${cls}`),
           el('b', null, title),
           el('span', 'dash-cd-plat-amt', fmtWon(dayPart.amount)),
-          el('em', null, `${fmtNum(dayPart.count)}건`)
+          el('em', null, `${fmtNum(dayPart.count)}건`),
+          el('em', 'dash-cd-plat-est', estShortText(cls, dayPart.amount))
         );
         box.append(head);
         box.append(storeTagList(dayPart.byStore, storeOrder, storeShort));
@@ -1133,16 +1209,22 @@
     let mTotal = 0;
     let mOrders = 0;
     let mDays = 0;
+    let mBaemin = 0;
+    let mCoupang = 0;
     CAL.days.forEach((d) => {
       if (!d.date.startsWith(monthPrefix)) return;
       mTotal += d.totalAmount;
       mOrders += d.totalOrders;
       mDays += 1;
+      mBaemin += d.baeminAmount;
+      mCoupang += d.coupangAmount;
     });
     const sum = el('div', 'sales-cal-sum');
     sum.id = 'salesCalMonthSum';
     if (mDays) {
+      const mEst = estCombinedRange(mBaemin, mCoupang);
       sum.append(document.createTextNode('이 달 합계 '), el('strong', null, fmtWon(mTotal)), el('span', null, ` · ${fmtNum(mOrders)}건 · ${mDays}일`));
+      sum.append(el('span', 'sales-cal-est', mEst.total > 0 ? ` · 예상 입금 약 ${fmtWon(mEst.total)}` : ' · 예상 입금 0원'));
     } else {
       sum.append(document.createTextNode('이 달은 기록된 매출이 없어요'));
     }
@@ -1224,12 +1306,17 @@
       detail.append(head);
       const rec = map.get(sel);
       if (rec) {
+        const bEst = estDeposit('baemin', rec.baeminAmount);
+        const cEst = estDeposit('coupang', rec.coupangAmount);
+        const dayEst = bEst + cEst;
+        const platDetail = (label, orders, amount, est) => `${label} ${fmtNum(orders)}건 ${fmtWon(amount)}${amount > 0 ? `(예상 ~${fmtWon(est)})` : ''}`;
         const line = el('p', 'sales-cal-detail-line');
         line.id = 'salesCalDetailLine';
-        line.textContent = `배민 ${fmtNum(rec.baeminOrders)}건 ${fmtWon(rec.baeminAmount)} · 쿠팡 ${fmtNum(rec.coupangOrders)}건 ${fmtWon(rec.coupangAmount)}`;
+        line.textContent = `${platDetail('배민', rec.baeminOrders, rec.baeminAmount, bEst)} · ${platDetail('쿠팡', rec.coupangOrders, rec.coupangAmount, cEst)}`;
         detail.append(line);
         const tot = el('p', 'sales-cal-detail-total');
         tot.append(document.createTextNode('합계 '), el('strong', null, `${fmtNum(rec.totalOrders)}건 ${fmtWon(rec.totalAmount)}`));
+        tot.append(el('span', 'sales-cal-detail-est', dayEst > 0 ? ` · 예상 입금 약 ${fmtWon(dayEst)}` : ' · 예상 입금 0원'));
         detail.append(tot);
       } else {
         detail.append(el('p', 'sales-cal-hint', '이 날은 기록된 매출이 없어요.'));
@@ -1237,6 +1324,7 @@
     }
     block.append(detail);
     block.append(el('p', 'dash-mini-note', '날짜 경계는 매일 오전 10시예요. 다음날 오전 10시 이전(심야·연장) 주문은 전날 영업일에 합산하고, 칸 금액은 배민+쿠팡 합계(참고용)예요.'));
+    block.append(el('p', 'dash-mini-note dash-est-note', estFootnoteText()));
     return block;
   }
 
@@ -1280,6 +1368,7 @@
       '쿠팡이츠 입금 예정일은 사장님 포털 매출 관리의 주문별 “기본 정산 예정 금액(날짜)” 기준이에요. 매출일 D+4 영업일(주말·공휴일 제외)이며, 그날 출금 가능 금액으로 바뀌어 직접 출금하면 계좌로 입금돼요.',
       '최근 7일 판매금액은 오픈~마감 영업일 기준이고, 휴무일은 0원으로 표시돼요. 자세한 정산·리뷰는 배민·쿠팡 탭에서 볼 수 있어요.'
     ].forEach((text) => foot.append(el('p', null, text)));
+    foot.append(el('p', 'dash-est-note', estFootnoteText()));
     root.append(foot);
   }
 
@@ -1455,7 +1544,8 @@
     const foot = el('div', 'ms-foot');
     foot.append(
       el('span', 'ms-foot-label', `최근 ${days.length}일 합계`),
-      el('strong', 'ms-foot-val', `${fmtWon(totalAmount)} · ${fmtNum(totalCount)}건`)
+      el('strong', 'ms-foot-val', `${fmtWon(totalAmount)} · ${fmtNum(totalCount)}건`),
+      el('span', 'ms-foot-est', `예상 입금 약 ${fmtWon(estDeposit(key, totalAmount, d))} · 입금률 ${fmtEstPct(estRateOf(key, d))}`)
     );
 
     root.append(top, hero, deltaRow);
@@ -1465,6 +1555,7 @@
 
   function renderMainSales() {
     const updated = document.getElementById('mainSalesUpdated');
+    updateMainEstNote();
     if (!DATA) {
       renderMainPlaceholder(LOADING_NOTICE);
       renderMainSummary();
@@ -1485,13 +1576,37 @@
     const days = extractDailyDays(DATA[key]);
     const a = analyzeDailyDays(days);
     if (!a) return '';
-    return `${MAIN_PLATFORM_LABEL[key]} ${fmtWon(a.latest.amount)}(${fmtNum(a.latest.count)}건)`;
+    const amt = Number(a.latest.amount) || 0;
+    const estPart = amt > 0 ? ` · 예상 약 ${fmtWon(estDeposit(key, amt, DATA[key]))}` : '';
+    return `${MAIN_PLATFORM_LABEL[key]} ${fmtWon(amt)}(${fmtNum(a.latest.count)}건${estPart})`;
+  }
+  function mainLatestEstimateTotal() {
+    let total = 0;
+    Object.keys(MAIN_CARD_IDS).forEach((key) => {
+      if (!DATA || !DATA[key]) return;
+      const a = analyzeDailyDays(extractDailyDays(DATA[key]));
+      const amt = a ? (Number(a.latest.amount) || 0) : 0;
+      if (amt > 0) total += estDeposit(key, amt, DATA[key]);
+    });
+    return total;
   }
   function renderMainSummary() {
     const box = document.getElementById('mainSalesSummary');
     if (!box) return;
     const parts = [mainLatestLine('baemin'), mainLatestLine('coupang')].filter(Boolean);
+    if (parts.length) parts.push(`예상 입금 합계 약 ${fmtWon(mainLatestEstimateTotal())}`);
     box.textContent = parts.length ? parts.join(' · ') : '매출 데이터 없음';
+  }
+  function updateMainEstNote() {
+    const note = document.getElementById('mainSalesEstNote');
+    if (!note) return;
+    if (!DATA) {
+      note.hidden = true;
+      note.textContent = '';
+      return;
+    }
+    note.hidden = false;
+    note.textContent = estFootnoteText();
   }
 
   /* ===================== 안내 문구 (데이터 없음 / 초기화 전) ===================== */
@@ -1658,7 +1773,7 @@
   }
 
   window.BOSS_DASHBOARD = {
-    version: '2.20.0',
+    version: '2.21.0',
     setupNotice: SETUP_NOTICE,
     loadingNotice: LOADING_NOTICE,
     expiredNotice: EXPIRED_NOTICE,
@@ -1680,9 +1795,17 @@
     ddayFromToday,
     // v2.19.0 🗓️ 매출 달력
     setSalesCalendar,
-    hasSalesCalendar: () => Boolean(CAL)
+    hasSalesCalendar: () => Boolean(CAL),
+    // v2.21.0 💰 매출 예상 입금액
+    estRateOf,
+    estDeposit,
+    fmtEstPct,
+    estRates: () => ({
+      baemin: { rate: estRateOf('baemin'), pct: fmtEstPct(estRateOf('baemin')), default: EST_RATE_DEFAULT.baemin },
+      coupang: { rate: estRateOf('coupang'), pct: fmtEstPct(estRateOf('coupang')), default: EST_RATE_DEFAULT.coupang }
+    })
   };
-  window.__BOSS_TALK_DASH__ = { version: '2.20.0', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE), mainSummary: () => (document.getElementById('mainSalesSummary') || {}).textContent || '', calendar: () => ({ hasData: Boolean(CAL), days: CAL ? CAL.days.length : 0, today: CAL ? CAL.today : null, ym: CAL_STATE.ym, selected: CAL_STATE.selected }) };
+  window.__BOSS_TALK_DASH__ = { version: '2.21.0', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE), mainSummary: () => (document.getElementById('mainSalesSummary') || {}).textContent || '', calendar: () => ({ hasData: Boolean(CAL), days: CAL ? CAL.days.length : 0, today: CAL ? CAL.today : null, ym: CAL_STATE.ym, selected: CAL_STATE.selected }), est: () => ({ baemin: { rate: estRateOf('baemin'), pct: fmtEstPct(estRateOf('baemin')) }, coupang: { rate: estRateOf('coupang'), pct: fmtEstPct(estRateOf('coupang')) } }) };
 
   /* 시작 상태: 데이터 로드 전 — 로딩 안내 문구 */
   clearData();
