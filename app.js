@@ -9101,6 +9101,50 @@
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
+  /* ===================== v2.14.7 통계 배지(글 · 댓글) 클릭 → 전체 보기 =====================
+     · 히어로 카드(모바일)의 `N 글` · `M 댓글` 배지와 PC 본문 헤더의 글·댓글 통계 배지를 누르면
+       지금 보고 있는 탭 · 묶음 필터 · 검색어 · 글 상세 화면을 벗어나 `전체`(모든 게시판 글)로 전환하고
+       글 목록(`#feedToolbar` / `#feedList`)이 바로 보이는 지점까지 부드럽게 스크롤합니다. */
+  function scrollToFeedList() {
+    const toolbar = $('feedToolbar');
+    const list = $('feedList');
+    const target = (toolbar && !toolbar.hidden) ? toolbar : (list && !list.hidden ? list : null);
+    if (!target) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    // sticky 상단 바(모바일: topbar + 5개 그룹 탭 · PC: 본문 상단 바)의 높이를 실측해서
+    // 글 목록이 그 바로 아래(간격 10px)에 오도록 스크롤합니다.
+    const sticky = isMobileLayout() ? document.querySelector('.topbar') : document.querySelector('.bt-topbar');
+    const barBottom = sticky ? Math.max(0, sticky.getBoundingClientRect().bottom) : 0;
+    const top = Math.max(0, target.getBoundingClientRect().top + window.scrollY - barBottom - 10);
+    window.scrollTo({ top: top, behavior: 'smooth' });
+  }
+
+  function goAllPostsFromStats() {
+    const role = currentRole();
+    if (role === 'guest') return;
+    if (!canAccessCategory('전체', role)) {
+      toast('현재 등급에서는 볼 수 없는 메뉴예요', 'error');
+      return;
+    }
+    state.query = '';
+    state.pendingAction = null;
+    syncSearchInputs();
+    closeChipDropdowns();
+    const groupOverlay = $('btGroupOverlay');
+    if (groupOverlay && !groupOverlay.hidden) closeGroupSheet();
+    if (!$('submenuOverlay').hidden) closeSubmenuSheet();
+    if (!$('detailView').hidden) {
+      history.replaceState(null, '', location.pathname + location.search);
+      showFeedView();
+    }
+    state.category = '전체';
+    state.navGroup = null;
+    renderChips();
+    renderFeed({ animate: false });
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => scrollToFeedList());
+    });
+  }
+
   function renderDetailLoading() {
     const wrap = $('detailContent');
     wrap.textContent = '';
@@ -11964,6 +12008,12 @@
       });
     }
 
+    /* v2.14.7 통계 배지(글·댓글) 클릭 → 전체 보기 + 글 목록으로 스크롤 (히어로 카드 · PC 본문 헤더) */
+    ['heroStatPostsBtn', 'heroStatCommentsBtn', 'pageStatPostsBtn', 'pageStatCommentsBtn'].forEach((id) => {
+      const el = $(id);
+      if (el) el.addEventListener('click', goAllPostsFromStats);
+    });
+
     /* 비회원 로그인 안내 카드 버튼 */
     const guestLoginBtn = $('guestLoginBtn');
     if (guestLoginBtn) guestLoginBtn.addEventListener('click', () => openAuth('login'));
@@ -12127,6 +12177,7 @@
     role: () => currentRole(),
     category: () => state.category,
     goHome: () => goHomeMain(),
+    goAllPosts: () => goAllPostsFromStats(),
     parseRecipe,
     serializeRecipeBody,
     recipeScale: () => state.recipeScale,
@@ -12155,7 +12206,7 @@
     updateLayout: () => updateLayoutMode({ force: true }),
     mobileGroups: () => mobileNavGroups(currentRole()).map((g) => ({ key: g.key, label: g.label, items: countNavNodes(g.items) })),
     sidebarGroups: () => sidebarNavGroups(currentRole()).map((g) => ({ key: g.key, label: g.label, items: countNavNodes(g.items) })),
-    version: '2.14.6'
+    version: '2.14.7'
   };
 
   init().catch((err) => {

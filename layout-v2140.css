@@ -294,6 +294,24 @@ body:not(.bt-mobile) .bt-pagehead[hidden] { display: none !important; }
 .pstat strong { font-size: 17px; font-weight: 800; letter-spacing: -0.02em; color: var(--ink); }
 .pstat span { font-size: 10.5px; color: var(--muted); font-weight: 600; }
 
+/* v2.14.7 PC 본문 헤더 글·댓글 배지 — 누르면 `전체` 보기로 이동하는 버튼 */
+.pstat--btn {
+  font-family: inherit;
+  cursor: pointer;
+  min-height: 36px;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+}
+.pstat--btn strong { transition: color 0.15s ease; }
+.pstat--btn:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.pstat--btn:active { transform: translateY(1px); }
+@media (hover: hover) {
+  .pstat--btn:hover { border-color: var(--line-strong); background: var(--surface-2); }
+  .pstat--btn:hover strong { color: var(--brand-strong); }
+}
+
+/* v2.14.7 통계 배지 → 전체 보기 스크롤: sticky 상단 바 높이는 app.js `scrollToFeedList()`가 실측해 보정합니다 */
+
+
 /* PC 실시간 매출 카드 */
 body:not(.bt-mobile) .main-sales {
   margin-top: 0;

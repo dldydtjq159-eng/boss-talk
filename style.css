@@ -472,6 +472,33 @@ a { color: inherit; }
 .stat strong { font-size: 14px; font-weight: 800; color: #FFFFFF; }
 .stat-sep { width: 1px; height: 12px; background: #343945; }
 
+/* v2.14.7 통계 배지(글 · 댓글) — 누르면 `전체` 보기로 이동하는 버튼 (히어로 카드는 항상 다크)
+   · padding 과 같은 크기의 음수 margin 으로 알약 크기는 그대로 두고 터치 영역만 넓힙니다. */
+.stat--btn {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 6px;
+  margin: -8px -6px;
+  min-height: 40px;
+  border-radius: 999px;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.stat--btn strong { transition: color 0.15s ease; }
+.stat--btn:focus-visible { outline: 2px solid #F5C76A; outline-offset: 2px; }
+.stat--btn:active { background: rgba(255, 255, 255, 0.12); }
+.stat--btn:active strong { color: #F5C76A; }
+@media (hover: hover) {
+  .stat--btn:hover { background: rgba(255, 255, 255, 0.09); }
+  .stat--btn:hover strong { color: #F5C76A; }
+}
+
 /* ---------- 검색 ---------- */
 .search-box {
   margin-top: 12px;
