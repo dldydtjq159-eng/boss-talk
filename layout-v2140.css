@@ -1305,15 +1305,33 @@ body.lightbox-open { overflow: hidden; }
 #composeImageError { margin: 6px 0 0; }
 
 .compose-link-extra {
-  margin: 4px 0 12px; padding: 11px 12px;
+  margin: 4px 0 12px; padding: 10px 12px;
   border-radius: 14px; border: 1px solid var(--line); background: var(--surface-2);
 }
 .compose-link-extra .field { margin-bottom: 8px; }
 .compose-link-extra .field:last-of-type { margin-bottom: 0; }
 .compose-link-extra.is-emphasis { border-color: color-mix(in srgb, var(--brand) 55%, var(--line)); background: color-mix(in srgb, var(--brand) 8%, var(--surface-2)); }
-.compose-link-head { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
-.compose-link-head strong { font-size: 12.5px; font-weight: 800; color: var(--ink); }
-.compose-link-head span { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+.compose-link-sum {
+  cursor: pointer; list-style: none;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-size: 12.5px; font-weight: 800; color: var(--ink);
+  min-height: 26px;
+}
+.compose-link-sum::-webkit-details-marker { display: none; }
+.compose-link-sum::before { content: '▸'; font-size: 11px; color: var(--muted); }
+.compose-link-extra[open] .compose-link-sum::before { content: '▾'; }
+.compose-link-sum-title { display: inline-flex; align-items: center; gap: 4px; }
+.compose-link-opt { font-style: normal; font-weight: 700; font-size: 11.5px; color: var(--muted); }
+.compose-link-badge {
+  margin-left: auto; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 10.5px; font-weight: 800; padding: 2px 8px; border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--brand) 45%, var(--line));
+  background: color-mix(in srgb, var(--brand) 12%, var(--surface));
+  color: var(--brand-ink, var(--brand));
+}
+.compose-link-badge[hidden] { display: none !important; }
+.compose-link-body { margin-top: 10px; }
+.compose-link-hint { margin: 0 0 8px; font-size: 11.5px; color: var(--muted); line-height: 1.45; }
 .compose-link-preview { margin: 8px 0 0; font-size: 12px; font-weight: 700; color: var(--brand-ink, var(--brand)); }
 .compose-link-preview[hidden] { display: none !important; }
 

@@ -26,9 +26,9 @@
 <meta name="description" content="김경영 요리연구소 사장님 톡 — 배달·자영업 사장님 소통방 &amp; 자료실. 매출·정산, 배민, 쿠팡, 식자재, 리뷰 대응·리뷰 자동 답글, 자료 공유까지">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-<link rel="stylesheet" href="style.css?v=2.15.0">
-<link rel="stylesheet" href="store-control.css?v=2.15.0">
-<link rel="stylesheet" href="layout-v2140.css?v=2.15.0">
+<link rel="stylesheet" href="style.css?v=2.15.1">
+<link rel="stylesheet" href="store-control.css?v=2.15.1">
+<link rel="stylesheet" href="layout-v2140.css?v=2.15.1">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2316181D'/%3E%3Crect x='0' y='0' width='8' height='64' fill='%23E23744'/%3E%3Cpath d='M18 20h34a5 5 0 0 1 5 5v17a5 5 0 0 1-5 5H37l-9 8v-8H18a5 5 0 0 1-5-5V25a5 5 0 0 1 5-5z' fill='%23F5C76A'/%3E%3Cpath d='M24 29h22M24 36h14' stroke='%2316181D' stroke-width='3.5' stroke-linecap='round'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -77,7 +77,7 @@
       </button>
     </div>
     <button class="auth-btn sb-login" id="sbLoginBtn" type="button">로그인</button>
-    <span class="sb-ver" id="sbVer">김경영 요리연구소 · 사장님 톡 v2.15.0</span>
+    <span class="sb-ver" id="sbVer">김경영 요리연구소 · 사장님 톡 v2.15.1</span>
   </div>
 </aside>
 
@@ -683,7 +683,7 @@
     </div>
 
     <footer class="app-footer">
-      <p class="footer-brand">김경영 요리연구소 · 사장님 톡 <span class="footer-version" id="footerVersion">v2.15.0</span></p>
+      <p class="footer-brand">김경영 요리연구소 · 사장님 톡 <span class="footer-version" id="footerVersion">v2.15.1</span></p>
       <p class="footer-preview" id="previewNote" hidden>
         지금은 미리보기 모드예요. 작성한 글·댓글·계정·파일은 이 브라우저에만 저장돼요.
         실제 DB 연결 방법은 <code>README.md</code>를 참고하세요.
@@ -1071,21 +1071,27 @@
           <span class="counter" id="postTitleCount">0/80</span>
         </div>
       </div>
-      <!-- v2.15.0 링크 (모든 게시판에서 선택 · 링크 게시판은 강조) -->
-      <div class="compose-link-extra" id="composeLinkExtra">
-        <div class="compose-link-head"><strong>🔗 링크</strong><span>바로가기를 누르면 새 탭에서 열려요. http:// 또는 https:// 주소만 넣을 수 있어요.</span></div>
-        <div class="field">
-          <label class="label" for="composeLinkUrl">링크 주소 <em class="label-opt" id="composeLinkOpt">선택 · https://...</em></label>
-          <input id="composeLinkUrl" class="input" type="url" inputmode="url" maxlength="500" placeholder="https://..." autocomplete="off">
-          <p class="field-error" id="composeLinkUrlError" role="alert"></p>
+      <!-- v2.15.1 링크: 기본 접힘 · 헤더를 누르면 펼침 (link 게시판·기존 링크 있는 수정 글은 자동 펼침) -->
+      <details class="compose-link-extra" id="composeLinkExtra">
+        <summary class="compose-link-sum">
+          <span class="compose-link-sum-title">🔗 링크 추가 <em class="compose-link-opt" id="composeLinkReq">(선택)</em></span>
+          <span class="compose-link-badge" id="composeLinkBadge" hidden></span>
+        </summary>
+        <div class="compose-link-body">
+          <p class="compose-link-hint">바로가기를 누르면 새 탭에서 열려요. http:// 또는 https:// 주소만 넣을 수 있어요.</p>
+          <div class="field">
+            <label class="label" for="composeLinkUrl">링크 주소 <em class="label-opt" id="composeLinkOpt">선택 · https://...</em></label>
+            <input id="composeLinkUrl" class="input" type="url" inputmode="url" maxlength="500" placeholder="https://..." autocomplete="off">
+            <p class="field-error" id="composeLinkUrlError" role="alert"></p>
+          </div>
+          <div class="field">
+            <label class="label" for="composeLinkLabel">링크 이름 <em class="label-opt">선택 · 비우면 도메인 표시</em></label>
+            <input id="composeLinkLabel" class="input" type="text" maxlength="40" placeholder="예: 쿠팡 최저가 보기" autocomplete="off">
+            <p class="field-error" id="composeLinkLabelError" role="alert"></p>
+          </div>
+          <p class="compose-link-preview" id="composeLinkPreview" hidden></p>
         </div>
-        <div class="field">
-          <label class="label" for="composeLinkLabel">링크 이름 <em class="label-opt">선택 · 비우면 도메인 표시</em></label>
-          <input id="composeLinkLabel" class="input" type="text" maxlength="40" placeholder="예: 쿠팡 최저가 보기" autocomplete="off">
-          <p class="field-error" id="composeLinkLabelError" role="alert"></p>
-        </div>
-        <p class="compose-link-preview" id="composeLinkPreview" hidden></p>
-      </div>
+      </details>
       <!-- v2.14.1 레시피 전용 입력 (레시피 카테고리일 때만) -->
       <div class="compose-recipe-extra" id="composeRecipeExtra" hidden>
         <div class="field">
@@ -1167,6 +1173,11 @@
           <span class="counter" id="recipeTitleCount">0/80</span>
         </div>
       </div>
+      <!-- v2.15.1 레시피 공지 상단 고정 (최고 관리자 전용 · 일반 글쓰기 모달과 동일 규칙) -->
+      <label class="compose-pin-row" id="recipePinRow" hidden for="recipePinNotice">
+        <input type="checkbox" id="recipePinNotice">
+        <span>📌 공지로 상단 고정<small>제목 앞에 [공지]가 붙어 글 목록 맨 위에 고정돼요 (최고 관리자)</small></span>
+      </label>
       <div class="field">
         <label class="label" for="recipeBase">기준 <em class="label-opt">선택 · 예: 1인분, 소스 1통</em></label>
         <input id="recipeBase" class="input" type="text" maxlength="20" placeholder="1회 기준" autocomplete="off">
@@ -1562,10 +1573,10 @@
   </div>
 </div>
 
-<script src="config.js?v=2.15.0"></script>
-<script src="dashboard.js?v=2.15.0"></script>
-<script src="menu-catalog.js?v=2.15.0"></script>
-<script src="store-control.js?v=2.15.0"></script>
-<script src="app.js?v=2.15.0"></script>
+<script src="config.js?v=2.15.1"></script>
+<script src="dashboard.js?v=2.15.1"></script>
+<script src="menu-catalog.js?v=2.15.1"></script>
+<script src="store-control.js?v=2.15.1"></script>
+<script src="app.js?v=2.15.1"></script>
 </body>
 </html>

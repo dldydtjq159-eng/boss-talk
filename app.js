@@ -7900,7 +7900,15 @@
 
     $('recipeComposeTitle').textContent = editingPost ? '레시피 수정' : '레시피 쓰기';
     $('recipeSubmit').textContent = editingPost ? '수정 저장' : '레시피 등록';
-    $('recipeTitle').value = editingPost ? String(editingPost.title || '').slice(0, 80) : '';
+    // v2.15.1: 레시피 모달에도 최고 관리자 전용 공지 상단 고정 체크박스 (일반 글쓰기 모달과 동일)
+    const editNotice = editingPost ? noticeInfoOf(editingPost) : { pinned: false, title: '' };
+    const recipePinRow = $('recipePinRow');
+    const recipePinBox = $('recipePinNotice');
+    const canRecipePin = currentRole() === 'admin' && isOwnerId(state.session.userId)
+      && (!editingPost || normalizeUserId(editingPost.author_id) === ADMIN_ID);
+    if (recipePinRow) recipePinRow.hidden = !canRecipePin;
+    if (recipePinBox) recipePinBox.checked = Boolean(canRecipePin && editNotice.pinned);
+    $('recipeTitle').value = editingPost ? String(editNotice.title || '').slice(0, 80) : '';
     $('recipeBase').value = parsed ? parsed.recipe.base : '';
     $('recipeMemo').value = parsed ? parsed.recipe.memo : '';
 
@@ -7961,6 +7969,14 @@
     else if (title.length > 80) fail($('recipeTitle'), 'recipeTitleError', '제목은 80자까지 입력할 수 있어요.');
     if (memo.length > RECIPE_MEMO_MAX) fail($('recipeMemo'), 'recipeMemoError', `조리 내용은 ${RECIPE_MEMO_MAX}자까지 입력할 수 있어요.`);
 
+    // v2.15.1: 레시피 공지 상단 고정 — 체크하면 저장 제목 앞에 `[공지] `, 해제하면 접두어 제거
+    const recipePinBox = $('recipePinNotice');
+    const canRecipePin = currentRole() === 'admin' && isOwnerId(state.session.userId)
+      && (!editingPost || normalizeUserId(editingPost.author_id) === ADMIN_ID);
+    const recipePinNotice = Boolean(recipePinBox && recipePinBox.checked && canRecipePin);
+    if (recipePinNotice && title.length > 75) fail($('recipeTitle'), 'recipeTitleError', '공지로 고정할 때는 제목을 75자까지 입력할 수 있어요.');
+    const recipeFinalTitle = recipePinNotice ? `[공지] ${title}` : title;
+
     const collected = collectRecipeItems();
     if (collected.error) {
       $('recipeItemsError').textContent = collected.error;
@@ -7989,7 +8005,7 @@
 
     try {
       if (editingPost) {
-        const res = await api.updatePost(editingPost.id, { title, body }, state.session);
+        const res = await api.updatePost(editingPost.id, { title: recipeFinalTitle, body }, state.session);
         if (!res || res.ok !== true) {
           const reason = res && res.reason;
           if (reason === 'forbidden') toast('작성자만 수정할 수 있어요.', 'error');
@@ -8000,7 +8016,7 @@
           else toast('레시피를 수정하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
           return;
         }
-        const savedTitle = res.title != null ? String(res.title) : title;
+        const savedTitle = res.title != null ? String(res.title) : recipeFinalTitle;
         const savedBody = res.body != null ? String(res.body) : body;
         const listPost = state.posts.find((p) => p.id === editingPost.id);
         if (listPost) { listPost.title = savedTitle; listPost.body = savedBody; }
@@ -8021,7 +8037,7 @@
 
       const created = await api.createPost({
         category: RECIPE_CATEGORY,
-        title,
+        title: recipeFinalTitle,
         body,
         nickname: state.session.nickname,
         author_id: state.session.userId,
@@ -12077,6 +12093,7 @@
     const calcOpenBtn = $('composeCalcOpenBtn');
     if (calcOpenBtn) calcOpenBtn.hidden = !isCalc;
     syncComposePermissionUI();
+    syncComposeLinkSummary();
     if (state.composeEditing) {
       if (heading) heading.textContent = '글 수정';
       if (submit && !state.composing) submit.textContent = '수정 저장';
@@ -12102,6 +12119,7 @@
     renderCategoryPicker('composeCategories', state.composeCategory, (cat) => {
       state.composeCategory = cat;
       $('postCategoryError').textContent = '';
+      syncComposeLinkOpenForCategory();
       renderComposeCategories();
     });
     syncComposeCategoryUI();
@@ -12216,7 +12234,40 @@
       st.textContent = `읽기 ${r} · 댓글 ${c}`;
     }
   }
+  /* v2.15.1: 링크 입력칸은 기본 접힘 — link 게시판·기존 링크가 있는 수정 글만 자동으로 펼침 */
+  function setComposeLinkOpen(open) {
+    const box = $('composeLinkExtra');
+    if (box && 'open' in box) box.open = !!open;
+  }
+  function composeLinkHasValue() {
+    const url = sanitizeLinkUrl(String(($('composeLinkUrl') || {}).value || '').trim());
+    const label = String(($('composeLinkLabel') || {}).value || '').trim();
+    return !!(url || label);
+  }
+  function syncComposeLinkOpenForCategory() {
+    setComposeLinkOpen(boardTypeOf(state.composeCategory) === 'link' || composeLinkHasValue());
+  }
+  function syncComposeLinkSummary() {
+    const isLinkBoard = boardTypeOf(state.composeCategory) === 'link';
+    const reqEl = $('composeLinkReq');
+    if (reqEl) reqEl.textContent = isLinkBoard ? '(필수)' : '(선택)';
+    const badge = $('composeLinkBadge');
+    if (!badge) return;
+    const url = sanitizeLinkUrl(String(($('composeLinkUrl') || {}).value || '').trim());
+    const label = String(($('composeLinkLabel') || {}).value || '').trim();
+    if (url) {
+      badge.textContent = `입력됨 · ${linkHostOf(url) || '링크'}`;
+      badge.hidden = false;
+    } else if (label) {
+      badge.textContent = '입력됨';
+      badge.hidden = false;
+    } else {
+      badge.textContent = '';
+      badge.hidden = true;
+    }
+  }
   function updateComposeLinkPreview() {
+    syncComposeLinkSummary();
     const box = $('composeLinkPreview');
     if (!box) return;
     const raw = String(($('composeLinkUrl') || {}).value || '').trim();
@@ -12307,6 +12358,7 @@
     renderComposeCategories();
     updateCounters();
     updateComposeLinkPreview();
+    setComposeLinkOpen(boardTypeOf(state.composeCategory) === 'link' || composeLinkHasValue());
     const pinRow = $('composePinRow');
     const pinBox = $('postPinNotice');
     if (pinRow && pinBox) {
@@ -14123,7 +14175,7 @@
     updateLayout: () => updateLayoutMode({ force: true }),
     mobileGroups: () => mobileNavGroups(currentRole()).map((g) => ({ key: g.key, label: g.label, items: countNavNodes(g.items) })),
     sidebarGroups: () => sidebarNavGroups(currentRole()).map((g) => ({ key: g.key, label: g.label, items: countNavNodes(g.items) })),
-    version: '2.15.0'
+    version: '2.15.1'
   };
 
   init().catch((err) => {
