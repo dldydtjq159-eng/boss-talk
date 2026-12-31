@@ -27,6 +27,111 @@
 
   let DATA = null;
 
+  /* ===================== v2.23.0 🏦 입금 완료 체크 · 메모 =====================
+     · 대시보드의 다음 입금 D-day 배지와 입금 예정 목록(배민·쿠팡 예정일별 금액) 각 건 옆에
+       '입금 확인' 체크박스 + 한 줄 메모를 붙입니다.
+     · 기기별 저장: localStorage 'bossTalk.depositChecks.v1' — 키는 플랫폼+날짜+금액(platform|date|amount).
+     · 체크된 건 흐리게 + '확인 완료' 배지. 스냅샷이 갱신돼도 유지됩니다(관리자만 대시보드 렌더). */
+  const DEPOSIT_LS_KEY = 'bossTalk.depositChecks.v1';
+  let DEPOSIT_CHECKS = loadDepositChecks();
+
+  function loadDepositChecks() {
+    try {
+      const raw = localStorage.getItem(DEPOSIT_LS_KEY);
+      const obj = raw ? JSON.parse(raw) : null;
+      return (obj && typeof obj === 'object' && !Array.isArray(obj)) ? obj : {};
+    } catch (e) { return {}; }
+  }
+  function saveDepositChecks() {
+    try { localStorage.setItem(DEPOSIT_LS_KEY, JSON.stringify(DEPOSIT_CHECKS)); } catch (e) { /* 무시 */ }
+  }
+  function depositKey(platform, date, amount) {
+    return `${platform}|${String(date || '')}|${Number(amount) || 0}`;
+  }
+  function depositState(key) {
+    const e = DEPOSIT_CHECKS[key];
+    return (e && typeof e === 'object')
+      ? { checked: Boolean(e.checked), memo: typeof e.memo === 'string' ? e.memo : '' }
+      : { checked: false, memo: '' };
+  }
+  function writeDepositState(key, next) {
+    if (!next || (!next.checked && !next.memo)) delete DEPOSIT_CHECKS[key];
+    else DEPOSIT_CHECKS[key] = { checked: Boolean(next.checked), memo: String(next.memo || '').slice(0, 80) };
+    saveDepositChecks();
+  }
+  function applyDepositState(key) {
+    const st = depositState(key);
+    document.querySelectorAll('[data-deposit-key]').forEach((node) => {
+      if (node.getAttribute('data-deposit-key') !== key) return;
+      const box = node.querySelector('.deposit-check-box');
+      const memo = node.querySelector('.deposit-memo');
+      const badge = node.querySelector('.deposit-done-badge');
+      if (box) box.checked = st.checked;
+      if (memo && document.activeElement !== memo) memo.value = st.memo;
+      if (badge) badge.hidden = !st.checked;
+      node.classList.toggle('is-checked', st.checked);
+      const host = node.closest('.dash-row, .payout-badge');
+      if (host) host.classList.toggle('is-deposit-checked', st.checked);
+    });
+  }
+  function depositLabel(platform, date, amount) {
+    const p = platform === 'coupang' ? '쿠팡이츠' : '배민';
+    return `${p} ${mdw(date)} ${fmtWon(amount)}`;
+  }
+  function buildDepositCheck(platform, date, amount) {
+    if (!ymdParts(date) || !(Number(amount) > 0)) return null;
+    const key = depositKey(platform, date, amount);
+    const st = depositState(key);
+    const box = el('div', 'deposit-check' + (st.checked ? ' is-checked' : ''));
+    box.dataset.depositKey = key;
+    box.dataset.depositPlatform = platform;
+    box.dataset.depositDate = String(date);
+    box.dataset.depositAmount = String(Number(amount) || 0);
+    const label = depositLabel(platform, date, amount);
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.className = 'deposit-check-box';
+    cb.checked = st.checked;
+    cb.setAttribute('aria-label', `${label} 입금 확인`);
+    const lab = el('label', 'deposit-check-label');
+    lab.append(cb, document.createTextNode(' 입금 확인'));
+    const done = el('span', 'deposit-done-badge', '확인 완료');
+    done.hidden = !st.checked;
+    const memo = document.createElement('input');
+    memo.type = 'text';
+    memo.className = 'deposit-memo';
+    memo.maxLength = 80;
+    memo.placeholder = '메모 (예: 통장 확인)';
+    memo.value = st.memo;
+    memo.setAttribute('aria-label', `${label} 입금 메모`);
+    cb.addEventListener('change', () => {
+      const cur = depositState(key);
+      cur.checked = cb.checked;
+      writeDepositState(key, cur);
+      applyDepositState(key);
+    });
+    const onMemo = () => {
+      const cur = depositState(key);
+      cur.memo = memo.value.slice(0, 80);
+      writeDepositState(key, cur);
+      applyDepositState(key);
+    };
+    memo.addEventListener('input', onMemo);
+    memo.addEventListener('change', onMemo);
+    box.append(lab, done, memo);
+    return box;
+  }
+  function appendDepositCheck(parent, platform, date, amount) {
+    const node = buildDepositCheck(platform, date, amount);
+    if (!node) return null;
+    parent.append(node);
+    if (node.classList.contains('is-checked')) {
+      const host = node.closest('.dash-row, .payout-badge');
+      if (host) host.classList.add('is-deposit-checked');
+    }
+    return node;
+  }
+
   const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
 
   function el(tag, className, text) {
@@ -187,6 +292,12 @@
       }
 
       li.append(main, el('strong', 'dash-row-amt', fmtWon(item.amount)));
+      /* v2.23.0 🏦 입금 확인 체크 + 메모 */
+      const depDate = item.date || (platform === 'coupang' ? item.nextPayoutDate : '');
+      if (depDate) {
+        li.classList.add('has-deposit');
+        appendDepositCheck(li, platform, depDate, item.amount);
+      }
       list.append(li);
     });
     block.append(list);
@@ -218,6 +329,8 @@
         });
         if (parts.length) main.append(el('span', 'dash-row-sub', parts.join(' · ')));
         li.append(main, el('strong', 'dash-row-amt', fmtWon(row.amount)));
+        li.classList.add('has-deposit');
+        appendDepositCheck(li, platform, row.date, row.amount);
         sList.append(li);
       });
       block.append(sList);
@@ -1071,6 +1184,8 @@
       }
       main.append(title, el('span', 'dash-row-sub', entry.sub));
       li.append(main, el('strong', 'dash-row-amt', fmtWon(entry.amount)));
+      li.classList.add('has-deposit');
+      appendDepositCheck(li, entry.platform, entry.date, entry.amount);
       list.append(li);
     });
     block.append(list);
@@ -1646,6 +1761,7 @@
       return false;
     }
     DATA = data;
+    DEPOSIT_CHECKS = loadDepositChecks(); // v2.23.0 스냅샷이 갱신돼도 기기별 입금 확인 유지
     PLATFORMS.forEach(({ key }) => render(key));
     renderCombined();
     renderMainSales();
@@ -1761,6 +1877,10 @@
       const detail = el('span', 'payout-badge-detail');
       detail.textContent = parts.map((p) => `${p.label} ${payoutShortMd(p.date)} ${fmtWon(p.amount)} (${payoutDdayText(p.dday)})`).join(' · ');
       box.append(detail);
+      /* v2.23.0 🏦 다음 입금 D-day 입금 확인 체크 + 메모 */
+      const checks = el('div', 'payout-badge-checks');
+      parts.forEach((p) => appendDepositCheck(checks, p.platform, p.date, p.amount));
+      if (checks.childNodes.length) box.append(checks);
     }
     return box;
   }
@@ -1773,7 +1893,7 @@
   }
 
   window.BOSS_DASHBOARD = {
-    version: '2.22.0',
+    version: '2.23.0',
     setupNotice: SETUP_NOTICE,
     loadingNotice: LOADING_NOTICE,
     expiredNotice: EXPIRED_NOTICE,
@@ -1803,9 +1923,14 @@
     estRates: () => ({
       baemin: { rate: estRateOf('baemin'), pct: fmtEstPct(estRateOf('baemin')), default: EST_RATE_DEFAULT.baemin },
       coupang: { rate: estRateOf('coupang'), pct: fmtEstPct(estRateOf('coupang')), default: EST_RATE_DEFAULT.coupang }
-    })
+    }),
+    // v2.23.0 🏦 입금 완료 체크 · 메모
+    depositKey,
+    depositState,
+    depositChecks: () => Object.assign({}, DEPOSIT_CHECKS),
+    reloadDepositChecks: () => { DEPOSIT_CHECKS = loadDepositChecks(); return Object.assign({}, DEPOSIT_CHECKS); }
   };
-  window.__BOSS_TALK_DASH__ = { version: '2.22.0', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE), mainSummary: () => (document.getElementById('mainSalesSummary') || {}).textContent || '', calendar: () => ({ hasData: Boolean(CAL), days: CAL ? CAL.days.length : 0, today: CAL ? CAL.today : null, ym: CAL_STATE.ym, selected: CAL_STATE.selected }), est: () => ({ baemin: { rate: estRateOf('baemin'), pct: fmtEstPct(estRateOf('baemin')) }, coupang: { rate: estRateOf('coupang'), pct: fmtEstPct(estRateOf('coupang')) } }) };
+  window.__BOSS_TALK_DASH__ = { version: '2.23.0', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE), mainSummary: () => (document.getElementById('mainSalesSummary') || {}).textContent || '', calendar: () => ({ hasData: Boolean(CAL), days: CAL ? CAL.days.length : 0, today: CAL ? CAL.today : null, ym: CAL_STATE.ym, selected: CAL_STATE.selected }), est: () => ({ baemin: { rate: estRateOf('baemin'), pct: fmtEstPct(estRateOf('baemin')) }, coupang: { rate: estRateOf('coupang'), pct: fmtEstPct(estRateOf('coupang')) } }) };
 
   /* 시작 상태: 데이터 로드 전 — 로딩 안내 문구 */
   clearData();

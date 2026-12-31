@@ -5971,3 +5971,27 @@ body.bt-mobile .post-card--slim .card-body.card-body--preview.is-expanded {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* =========================================================
+   v2.23.0 — 🏦 입금 완료 체크 · 메모 (대시보드 입금 예정 목록 · D-day)
+   ========================================================= */
+.deposit-check {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  flex: 1 0 100%; min-width: 0; margin-top: 4px;
+}
+.deposit-check-box { width: 16px; height: 16px; margin: 0; accent-color: var(--brand); cursor: pointer; flex: 0 0 auto; }
+.deposit-check-label { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 800; color: var(--ink-2); cursor: pointer; white-space: nowrap; }
+.deposit-done-badge { display: inline-flex; align-items: center; height: 19px; padding: 0 7px; border-radius: 999px; background: var(--ok-soft); border: 1px solid color-mix(in srgb, var(--ok) 34%, transparent); color: var(--ok); font-size: 10px; font-weight: 800; white-space: nowrap; }
+.deposit-done-badge[hidden] { display: none; }
+.deposit-memo { flex: 1 1 120px; min-width: 0; max-width: 260px; height: 30px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font-family: inherit; font-size: 11px; font-weight: 600; }
+.deposit-memo::placeholder { color: var(--faint); font-weight: 500; }
+.deposit-memo:focus { outline: none; border-color: var(--gold); box-shadow: 0 0 0 2px rgba(245, 199, 106, 0.2); }
+.dash-row.has-deposit { flex-wrap: wrap; }
+.dash-row.has-deposit .deposit-check { flex: 1 0 100%; }
+.dash-row.is-deposit-checked .dash-row-main,
+.dash-row.is-deposit-checked .dash-row-amt,
+.payout-badge.is-deposit-checked > .payout-badge-ic,
+.payout-badge.is-deposit-checked > .payout-badge-main,
+.payout-badge.is-deposit-checked > .payout-badge-detail { opacity: 0.5; }
+.payout-badge-checks { flex: 1 0 100%; display: flex; flex-direction: column; gap: 4px; }
+.payout-badge-checks .deposit-check { margin-top: 0; }

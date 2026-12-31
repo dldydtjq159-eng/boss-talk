@@ -49,7 +49,7 @@
 
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
   // v2.16.0 새 버전 자동 알림 배너 — 이 스크립트가 실행 중인 버전과 배포된 index.html 의 버전을 비교합니다
-  const APP_VERSION = '2.22.0';
+  const APP_VERSION = '2.23.0';
 
   /* ===================== 게시판(카테고리) =====================
      · 고정 시스템 탭: 전체 / 원가율 계산 / 매장 ON·OFF / 배민 / 쿠팡 / 자료실 (삭제 불가)
@@ -12892,6 +12892,65 @@
     try { renderHomeStoreCard(); } catch (e) { /* 무시 */ }
   }
 
+  /* ===================== v2.23.0 ⚡ 홈 지금 매장 상태 카드 — 자주 쓰는 휴무 프리셋 =====================
+     · store-control.js applyHolidayPreset(kind, target) — 선택한 매장 또는 전체 8곳에 한 번에 적용(force 저장).
+     · 실패 시 롤백 없이 에러 안내(초안 유지). */
+  function syncHomePresetTargets(sum) {
+    const sel = $('homePresetTarget');
+    if (!sel || !sum) return;
+    const prev = sel.value || 'all';
+    const stores = sum.stores || [];
+    const want = JSON.stringify(stores.map((s) => s.key));
+    if (sel.dataset.storeKeys === want) { sel.value = prev; return; }
+    sel.textContent = '';
+    const all = document.createElement('option');
+    all.value = 'all';
+    all.textContent = `전체 ${stores.length}곳`;
+    sel.appendChild(all);
+    stores.forEach((st) => {
+      const op = document.createElement('option');
+      op.value = st.key;
+      op.textContent = `${st.platformLabel} · ${st.name}`;
+      sel.appendChild(op);
+    });
+    sel.dataset.storeKeys = want;
+    sel.value = Array.from(sel.options).some((o) => o.value === prev) ? prev : 'all';
+  }
+
+  async function onHomeHolidayPreset(kind, btn) {
+    const sc = window.BOSS_STORE_CONTROL;
+    if (!sc || typeof sc.applyHolidayPreset !== 'function' || currentRole() !== 'admin') return;
+    const sel = $('homePresetTarget');
+    const target = sel ? (sel.value || 'all') : 'all';
+    const sum = typeof sc.getHomeSummary === 'function' ? sc.getHomeSummary() : null;
+    let targetName = `전체 ${(sum && sum.stores && sum.stores.length) || 8}곳`;
+    let tPlatform = '';
+    if (target !== 'all' && sum && sum.stores) {
+      const st = sum.stores.find((s) => s.key === target);
+      if (st) { targetName = st.name; tPlatform = st.platform; }
+    }
+    const label = (btn && btn.textContent) || '';
+    if (btn) btn.disabled = true;
+    setHomeStoreFlash(`${targetName} — ${label} 적용 중…`, 'saving');
+    let res = null;
+    try { res = await sc.applyHolidayPreset(kind, target); }
+    catch (e) { res = { ok: false, error: '저장하지 못했어요. 잠시 후 다시 시도해 주세요.' }; }
+    if (btn) btn.disabled = false;
+    if (res && res.ok) {
+      const when = res.startAt ? ` (${fmtStoreShort(res.startAt)} ~ ${fmtStoreShort(res.endAt)})` : '';
+      const dg = tPlatform === 'ddangyo' ? ' · 땡겨요는 보안문자 로그인 때문에 자동 반영되지 않아요' : '';
+      const msg = `${targetName} — ${label}${when} 저장됨 · 5분 내 자동 반영${dg}`;
+      setHomeStoreFlash(msg, 'saved');
+      toast(msg);
+    } else {
+      const err = (res && res.error) || '저장하지 못했어요. 잠시 후 다시 시도해 주세요.';
+      const msg = `${targetName} — ${label} 저장 실패 — ${err}`;
+      setHomeStoreFlash(msg, 'error');
+      toast(msg, 'error');
+    }
+    try { renderHomeStoreCard(); } catch (e) { /* 무시 */ }
+  }
+
   function renderHomeStoreCard() {
     const card = $('homeStoreCard');
     if (!card) return;
@@ -12922,6 +12981,7 @@
       else if (sum.dbMissing) { note.hidden = false; note.textContent = '지금은 이 브라우저(localStorage)에 저장된 매장 상태예요.'; }
       else { note.hidden = true; note.textContent = ''; }
     }
+    syncHomePresetTargets(sum);
     if (!grid) return;
     grid.textContent = '';
     (sum.stores || []).forEach((st) => {
@@ -17655,6 +17715,13 @@
     });
     const homeStoreGoBtn = $('homeStoreGoBtn');
     if (homeStoreGoBtn) homeStoreGoBtn.addEventListener('click', () => selectCategory('매장 ON·OFF'));
+    /* v2.23.0 ⚡ 홈 지금 매장 상태 카드 — 자주 쓰는 휴무 프리셋 버튼 */
+    const homeStorePresetsEl = $('homeStorePresets');
+    if (homeStorePresetsEl) homeStorePresetsEl.addEventListener('click', (event) => {
+      const btn = event.target && event.target.closest ? event.target.closest('[data-home-preset]') : null;
+      if (!btn) return;
+      onHomeHolidayPreset(btn.dataset.homePreset, btn);
+    });
     const composeDraftResume = $('composeDraftResume');
     if (composeDraftResume) composeDraftResume.addEventListener('click', () => applyComposeDraft(state.composeDraftPrompt));
     const composeDraftDiscard = $('composeDraftDiscard');
@@ -18626,6 +18693,8 @@
     saveComposeDraftNow,
     homePayout: () => (window.BOSS_DASHBOARD && state.dashboardData ? window.BOSS_DASHBOARD.nextPayoutInfo(state.dashboardData) : null),
     renderHomeStoreCard, onHomeStoreToggle, shareCurrentPost,
+    // v2.23.0 테스트·디버그용 핸들 (민감 정보 없음)
+    homeHolidayPreset: onHomeHolidayPreset,
     // v2.22.0 테스트·디버그용 핸들 (민감 정보 없음)
     homeLayout: () => readHomeLayout(),
     applyHomeLayout: () => applyHomeLayout(),

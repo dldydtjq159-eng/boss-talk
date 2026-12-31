@@ -36,6 +36,15 @@
        - 이제 `전체 마감`은 마감 기간(지금 ~ 다음 10:00 오픈 시각)을 새로 채우고 updatedAt 을
          갱신한 뒤 `scheduleAutosave({ force: true })` 로 isDirty() 와 무관하게 저장합니다.
        - 저장을 예약하지 못했을 때는 '자동으로 저장돼요' 토스트를 띄우지 않습니다.
+   · v2.23.0 추가 (2탄 2차 — 매장 운영)
+       - ⚡ 자주 쓰는 휴무 프리셋(applyHolidayPreset): 1시간 쉬기 · 3시간 쉬기 ·
+         오늘 마감(내일 10:00까지) · 지금 바로 오픈 — 선택한 매장(또는 전체 8곳)에 한 번에
+         적용하고 기존 자동 저장 경로(force → updated_at 갱신)로 바로 저장. 실패 시 롤백 없이 에러 안내.
+       - ⏰ 브레이크타임 원터치 토글(배민 4곳): payload.breakTimes[shopKey] = { enabled, start:'HH:MM', end:'HH:MM' },
+         적용 기준 appliedBreakTimes[shopKey] (하위 호환: 없으면 아무것도 안 함 · 기본 18:00~21:00).
+       - 📢 품절 메뉴 한눈 모음(#scSoldOutDigest): soldOutMenus/soldOutOptions 의 현재 품절 항목 모음.
+       - ⏳ 품절 자동 해제 시각(payload.soldOutUntil[shopId][메뉴명] = 'YYYY-MM-DDTHH:mm' 선택 필드):
+         HH:MM 자동 해제·남은 시간 표시, 기한이 지나면 '기한 지남' 강조(자동으로 지우지 않음).
    ========================================================= */
 (function () {
   'use strict';
@@ -46,6 +55,15 @@
   var LS_KEY = 'bossTalk.storeControl.v1';
   var MEMO_MAX = 80;
   var AUTO_DELAY = 800; // v2.14.4 자동 저장 디바운스(ms)
+  /* v2.23.0 — 브레이크타임 대상(배민 4곳) · 기본 시간 · 휴무 프리셋 */
+  var BREAK_KEYS = ['baemin:14965894', 'baemin:14965895', 'baemin:14843749', 'baemin:14998861'];
+  var BREAK_DEFAULT = { start: '18:00', end: '21:00' };
+  var HOLIDAY_PRESETS = {
+    '1h': { label: '1시간 쉬기', openState: false, mins: 60 },
+    '3h': { label: '3시간 쉬기', openState: false, mins: 180 },
+    'today': { label: '오늘 마감(내일 10:00까지)', openState: false, until10: true },
+    'open': { label: '지금 바로 오픈', openState: true }
+  };
 
   var PLATFORMS = [
     { id: 'baemin', label: '배민', countLabel: '배민' },
@@ -102,6 +120,7 @@
     soUi: { store: 'all', mode: 'menus', query: '', expanded: {} },
     soRowRefs: null,
     soStoreRefs: null,
+    digestSig: '',
     refs: null
   };
 
@@ -154,6 +173,14 @@
     var d = new Date(v);
     if (isNaN(d.getTime())) return '';
     return toLocalInput(d);
+  }
+
+  /* v2.23.0 — 'HH:MM' 검사/정규화 */
+  function isHHMM(v) {
+    return typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+  }
+  function normHHMM(v, dflt) {
+    return isHHMM(v) ? v : dflt;
   }
 
   /* 'YYYY-MM-DDTHH:mm' → 'M/D HH:mm' */
@@ -302,6 +329,29 @@
     return out;
   }
 
+  /* v2.23.0 ⏳ 품절 자동 해제 시각(선택 확장 필드): soldOutUntil[shopId][메뉴명] = 'YYYY-MM-DDTHH:mm' */
+  function sanitizeSoldOutUntil(raw) {
+    var out = {};
+    if (!raw || typeof raw !== 'object') return out;
+    var cat = getCatalog();
+    Object.keys(raw).forEach(function (shopId) {
+      var st = catalogStore(shopId);
+      if (cat && !st) return;
+      var names = raw[shopId];
+      if (!names || typeof names !== 'object') return;
+      var menuSet = {};
+      if (st) (st.menus || []).forEach(function (m) { menuSet[m.name] = true; });
+      var map = {};
+      Object.keys(names).forEach(function (n) {
+        if (st && !menuSet[n]) return;
+        var v = normDt(names[n]);
+        if (v) map[n] = v;
+      });
+      if (Object.keys(map).length) out[shopId] = map;
+    });
+    return out;
+  }
+
   /* 품절 상태 비교: desired(초안) vs base(반영된 상태) */
   function toSetMap(arr) {
     var o = {};
@@ -387,6 +437,11 @@
       appliedTimes[s.key] = { startAt: '', endAt: '' };
     });
     var defSo = catalogDefaults();
+    var breakTimes = {}, appliedBreakTimes = {};
+    BREAK_KEYS.forEach(function (k) {
+      breakTimes[k] = { enabled: false, start: BREAK_DEFAULT.start, end: BREAK_DEFAULT.end };
+      appliedBreakTimes[k] = { enabled: false, start: BREAK_DEFAULT.start, end: BREAK_DEFAULT.end };
+    });
     return {
       version: 1,
       pause: { active: false, startedAt: null, untilIso: null },
@@ -398,6 +453,9 @@
       soldOutOptions: defSo.options,
       appliedSoldOutMenus: clone(defSo.menus),
       appliedSoldOutOptions: clone(defSo.options),
+      breakTimes: breakTimes,
+      appliedBreakTimes: appliedBreakTimes,
+      soldOutUntil: {},
       savedAt: null,
       savedBy: null,
       isDefault: true
@@ -422,6 +480,9 @@
       soldOutOptions: {},
       appliedSoldOutMenus: {},
       appliedSoldOutOptions: {},
+      breakTimes: {},
+      appliedBreakTimes: {},
+      soldOutUntil: {},
       savedAt: raw.savedAt || null,
       savedBy: raw.savedBy || null,
       isDefault: false
@@ -458,7 +519,35 @@
     out.appliedSoldOutMenus = hasAppM ? sanitizeSoldOutMenus(raw.appliedSoldOutMenus) : clone(out.soldOutMenus);
     out.appliedSoldOutOptions = hasAppO ? sanitizeSoldOutOptions(raw.appliedSoldOutOptions) : clone(out.soldOutOptions);
 
+    /* v2.23.0 ⏰ 브레이크타임 — 하위 호환: 필드가 없으면 기본값(꺼짐)으로 아무것도 하지 않음 */
+    BREAK_KEYS.forEach(function (k) {
+      var rb = raw.breakTimes && raw.breakTimes[k];
+      out.breakTimes[k] = {
+        enabled: Boolean(rb && rb.enabled),
+        start: normHHMM(rb && rb.start, BREAK_DEFAULT.start),
+        end: normHHMM(rb && rb.end, BREAK_DEFAULT.end)
+      };
+      var ab = raw.appliedBreakTimes && raw.appliedBreakTimes[k];
+      out.appliedBreakTimes[k] = ab
+        ? { enabled: Boolean(ab.enabled), start: normHHMM(ab.start, BREAK_DEFAULT.start), end: normHHMM(ab.end, BREAK_DEFAULT.end) }
+        : { enabled: false, start: out.breakTimes[k].start, end: out.breakTimes[k].end };
+    });
+    out.soldOutUntil = sanitizeSoldOutUntil(raw.soldOutUntil);
+
     return out;
+  }
+
+  /* v2.23.0 ⏰ 브레이크타임 적용 대기 여부(초안 breakTimes vs 반영 기준 appliedBreakTimes) */
+  function breakPending(key) {
+    if (!state.draft || !state.saved) return false;
+    var cur = state.draft.breakTimes && state.draft.breakTimes[key];
+    if (!cur) return false;
+    var app = state.saved.appliedBreakTimes && state.saved.appliedBreakTimes[key];
+    if (!app) return true;
+    if (Boolean(cur.enabled) !== Boolean(app.enabled)) return true;
+    if ((cur.start || '') !== (app.start || '')) return true;
+    if ((cur.end || '') !== (app.end || '')) return true;
+    return false;
   }
 
   function storePending(key) {
@@ -470,6 +559,7 @@
     var at = (state.saved.appliedTimes && state.saved.appliedTimes[key]) || { startAt: '', endAt: '' };
     if ((cur.startAt || '') !== (at.startAt || '')) return true;
     if ((cur.endAt || '') !== (at.endAt || '')) return true;
+    if (breakPending(key)) return true;
     return false;
   }
 
@@ -509,6 +599,17 @@
       state.draft.soldOutMenus, state.draft.soldOutOptions,
       state.saved.soldOutMenus, state.saved.soldOutOptions
     ).total > 0) return true;
+    /* v2.23.0 ⏰ 브레이크타임 · ⏳ 품절 자동 해제 시각 변경 */
+    for (var bi = 0; bi < BREAK_KEYS.length; bi++) {
+      var bk = BREAK_KEYS[bi];
+      var ba = state.draft.breakTimes && state.draft.breakTimes[bk];
+      var bb = state.saved.breakTimes && state.saved.breakTimes[bk];
+      if (!ba || !bb) continue;
+      if (Boolean(ba.enabled) !== Boolean(bb.enabled)) return true;
+      if ((ba.start || '') !== (bb.start || '')) return true;
+      if ((ba.end || '') !== (bb.end || '')) return true;
+    }
+    if (JSON.stringify(state.draft.soldOutUntil || {}) !== JSON.stringify(state.saved.soldOutUntil || {})) return true;
     return false;
   }
 
@@ -555,6 +656,31 @@
     if (flag && idx === -1) arr.push(name);
     if (!flag && idx !== -1) arr.splice(idx, 1);
     if (arr.length) map[shopId] = arr; else delete map[shopId];
+    if (!flag) setSoldOutUntil(shopId, name, ''); // v2.23.0 품절 해제 시 자동 해제 시각도 정리
+  }
+
+  /* v2.23.0 ⏳ 품절 자동 해제 시각 설정/해제 */
+  function setSoldOutUntil(shopId, name, value) {
+    if (!state.draft) return;
+    var map = state.draft.soldOutUntil || (state.draft.soldOutUntil = {});
+    var shop = map[shopId] ? clone(map[shopId]) : {};
+    var v = normDt(value);
+    if (v) shop[name] = v; else delete shop[name];
+    if (Object.keys(shop).length) map[shopId] = shop; else delete map[shopId];
+  }
+
+  /* 품절에서 빠진 메뉴의 자동 해제 시각 정리 */
+  function pruneSoldOutUntil() {
+    if (!state.draft || !state.draft.soldOutUntil) return;
+    var out = {};
+    Object.keys(state.draft.soldOutUntil).forEach(function (sid) {
+      var list = (state.draft.soldOutMenus && state.draft.soldOutMenus[sid]) || [];
+      var m = state.draft.soldOutUntil[sid] || {};
+      var keep = {};
+      Object.keys(m).forEach(function (n) { if (list.indexOf(n) !== -1) keep[n] = m[n]; });
+      if (Object.keys(keep).length) out[sid] = keep;
+    });
+    state.draft.soldOutUntil = out;
   }
 
   function setOptionSoldOut(shopId, gid, name, flag) {
@@ -767,8 +893,16 @@
         if (cur.startAt || cur.endAt) {
           timeTxt = ' (' + (cur.startAt ? fmtLocalInput(cur.startAt) : '?') + ' ~ ' + (cur.endAt ? fmtLocalInput(cur.endAt) : '?') + ')';
         }
+        var bt = d.breakTimes && d.breakTimes[st.key];
+        var breakTxt = '';
+        if (bt) {
+          var bChg = breakPending(st.key);
+          breakTxt = bt.enabled
+            ? ' | 브레이크타임 ON ' + bt.start + '~' + bt.end + (bChg ? '  ※변경' : '')
+            : ' | 브레이크타임 OFF' + (bChg ? '  ※변경' : '');
+        }
         lines.push('· ' + st.name + idPart + ' → ' + statusText(cur.open) + timeTxt +
-          (changed ? '  ※변경' : '') + (memo ? ' | 메모: ' + memo : ''));
+          (changed ? '  ※변경' : '') + breakTxt + (memo ? ' | 메모: ' + memo : ''));
       });
       lines.push('');
     });
@@ -1048,6 +1182,87 @@
     }
   }
 
+  /* ===================== v2.23.0 ⚡ 자주 쓰는 휴무 프리셋 =====================
+     · 1시간 쉬기 · 3시간 쉬기 · 오늘 마감(내일 10:00까지) · 지금 바로 오픈
+     · 선택한 매장(또는 전체 8곳)에 기존 자동 저장 경로(save_store_controls_as_admin + force)로
+       한 번에 적용. updated_at 이 반드시 갱신되도록 force 저장.
+     · 실패 시 롤백하지 않고 에러 안내(초안 유지 → '다시 시도' 가능). */
+  function holidayPresetWindow(kind, now) {
+    var p = HOLIDAY_PRESETS[kind];
+    if (!p || p.openState) return null;
+    var t = new Date(now.getTime());
+    t.setSeconds(0, 0);
+    if (p.until10) {
+      var w = closingWindow(t);
+      return { start: w.start, end: w.end };
+    }
+    var end = new Date(t.getTime() + (p.mins || 0) * 60000);
+    return { start: toLocalInput(t), end: toLocalInput(end) };
+  }
+
+  function targetLabel(target) {
+    if (!target || target === 'all') return '전체 ' + storeCount() + '곳';
+    var st = storeByKey(target);
+    return st ? st.name : target;
+  }
+
+  function applyHolidayPreset(kind, target) {
+    var preset = HOLIDAY_PRESETS[kind];
+    if (!preset) return Promise.resolve({ ok: false, reason: 'invalid', error: '알 수 없는 프리셋이에요.' });
+    if (!state.admin) return Promise.resolve({ ok: false, reason: 'forbidden', error: '관리자 로그인이 만료됐어요. 다시 로그인해 주세요.' });
+    if (!state.draft || !state.saved) return Promise.resolve({ ok: false, reason: 'not_ready', error: '매장 상태를 불러오지 못했어요.' });
+    if (state.saving || auto.inflight) return Promise.resolve({ ok: false, reason: 'busy', error: '저장 중이에요. 잠시 후 다시 시도해 주세요.' });
+    var all = !target || target === 'all';
+    var keys = all ? STORES.map(function (s) { return s.key; }) : [String(target)];
+    for (var i = 0; i < keys.length; i++) {
+      if (!state.draft.stores[keys[i]]) return Promise.resolve({ ok: false, reason: 'unknown', error: '매장을 찾을 수 없어요.' });
+    }
+    var now = new Date();
+    var nowIso = now.toISOString();
+    var open = Boolean(preset.openState);
+    var win = holidayPresetWindow(kind, now);
+    keys.forEach(function (key) {
+      var cur = state.draft.stores[key];
+      cur.open = open;
+      if (win) { cur.startAt = win.start; cur.endAt = win.end; }
+      else { cur.startAt = ''; cur.endAt = ''; }
+      cur.updatedAt = nowIso;
+    });
+    if (open && all && state.draft.pause.active) {
+      state.draft.pause.active = false;
+      state.draft.pause.startedAt = null;
+      state.draft.pause.untilIso = null;
+    }
+    if (auto.timer) { clearTimeout(auto.timer); auto.timer = null; }
+    auto.queued = false;
+    auto.force = true; // 같은 값이어도 updated_at 을 갱신해 5분 자동 감지를 깨움
+    renderAll();
+    return runAutosave().then(function () {
+      if (auto.status === 'saved') {
+        return {
+          ok: true, kind: kind, label: preset.label, target: all ? 'all' : keys[0], keys: keys,
+          savedAt: auto.savedAt || nowIso, open: open,
+          startAt: win ? win.start : '', endAt: win ? win.end : ''
+        };
+      }
+      return { ok: false, reason: 'save_failed', error: auto.error || '저장하지 못했어요. 잠시 후 다시 시도해 주세요.' };
+    });
+  }
+
+  function onHolidayPresetClick(kind) {
+    if (!state.refs || !state.draft || state.saving) return;
+    var sel = state.refs.quickTarget;
+    var target = sel ? (sel.value || 'all') : 'all';
+    applyHolidayPreset(kind, target).then(function (res) {
+      if (res && res.ok) {
+        var when = res.startAt ? ' (' + fmtLocalInput(res.startAt) + ' ~ ' + fmtLocalInput(res.endAt) + ')' : '';
+        notify(targetLabel(target) + ' — ' + res.label + when + ' 저장됨 · 5분 내 자동 반영');
+      } else {
+        notify((res && res.error) || '저장하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+      }
+    });
+  }
+
   function revertDraft() {
     if (!state.saved || state.saving) return;
     if (!isDirty()) { notify('되돌릴 변경이 없어요.'); return; }
@@ -1069,6 +1284,16 @@
         if (isNaN(s) || isNaN(e)) return st.name + ' 매장의 날짜·시간 형식을 확인해 주세요.';
         if (e <= s) return st.name + ' 매장의 종료 시간은 시작 시간보다 뒤여야 해요.';
       }
+    }
+    /* v2.23.0 ⏰ 브레이크타임 시간 검사 */
+    for (var b = 0; b < BREAK_KEYS.length; b++) {
+      var bk = BREAK_KEYS[b];
+      var bt = state.draft.breakTimes && state.draft.breakTimes[bk];
+      if (!bt) continue;
+      var bst = storeByKey(bk);
+      var bname = bst ? bst.name : bk;
+      if (!isHHMM(bt.start) || !isHHMM(bt.end)) return bname + ' 브레이크타임 시간을 HH:MM 형식으로 입력해 주세요.';
+      if (bt.enabled && bt.start === bt.end) return bname + ' 브레이크타임 시작·종료 시각이 같아요.';
     }
     return '';
   }
@@ -1154,7 +1379,9 @@
       pause: p.pause,
       stores: p.stores,
       soldOutMenus: p.soldOutMenus,
-      soldOutOptions: p.soldOutOptions
+      soldOutOptions: p.soldOutOptions,
+      breakTimes: p.breakTimes,
+      soldOutUntil: p.soldOutUntil
     });
   }
 
@@ -1165,6 +1392,7 @@
     payload.appliedTimes = clone(state.saved.appliedTimes);
     payload.appliedSoldOutMenus = clone(state.saved.appliedSoldOutMenus);
     payload.appliedSoldOutOptions = clone(state.saved.appliedSoldOutOptions);
+    payload.appliedBreakTimes = clone(state.saved.appliedBreakTimes);
     payload.version = 1;
 
     var nowIso = new Date().toISOString();
@@ -1336,6 +1564,7 @@
     payload.appliedTimes = appliedTimes;
     payload.appliedSoldOutMenus = clone(payload.soldOutMenus);
     payload.appliedSoldOutOptions = clone(payload.soldOutOptions);
+    payload.appliedBreakTimes = clone(payload.breakTimes || {});
 
     return persist(payload).then(function (storedPayload) {
       state.saving = false;
@@ -1362,8 +1591,10 @@
     if (diff.total === 0) { notify('되돌릴 품절 변경이 없어요.'); return; }
     state.draft.soldOutMenus = clone(baseM);
     state.draft.soldOutOptions = clone(baseO);
+    pruneSoldOutUntil();
     renderSoldOutPanel();
     renderStatusBits();
+    renderSoldOutDigest();
     scheduleAutosave();
     notify('품절 변경을 되돌렸어요.');
   }
@@ -1404,8 +1635,10 @@
       }
     });
     if (!changed) { notify('보이는 항목이 이미 모두 판매중이에요.'); return; }
+    pruneSoldOutUntil();
     renderSoldOutPanel();
     renderStatusBits();
+    renderSoldOutDigest();
     var scheduled = scheduleAutosave();
     notify('보이는 항목 ' + changed + '개를 판매중으로 바꿨어요' + (scheduled ? ' — 자동으로 저장돼요.' : '.'));
   }
@@ -1445,6 +1678,26 @@
           '</div>',
 
           '<div class="sc-pane" id="scPaneStore" role="tabpanel" aria-labelledby="scTabStore">',
+            /* v2.23.0 ⚡ 자주 쓰는 휴무 프리셋 */
+            '<section class="sc-presetbar" id="scHolidayPresets" aria-label="자주 쓰는 휴무 프리셋">',
+              '<div class="sc-presetbar-head">',
+                '<h3 class="sc-presetbar-title">⚡ 자주 쓰는 휴무 프리셋</h3>',
+                '<label class="sc-presetbar-target"><span>적용 대상</span><select class="sc-select sc-presetbar-select" id="scQuickTarget" aria-label="휴무 프리셋 적용 대상"></select></label>',
+              '</div>',
+              '<div class="sc-presetbar-btns">',
+                '<button type="button" class="sc-presetbar-btn" id="scQuickPreset1h">1시간 쉬기</button>',
+                '<button type="button" class="sc-presetbar-btn" id="scQuickPreset3h">3시간 쉬기</button>',
+                '<button type="button" class="sc-presetbar-btn" id="scQuickPresetToday">오늘 마감(내일 10:00까지)</button>',
+                '<button type="button" class="sc-presetbar-btn sc-presetbar-btn--open" id="scQuickPresetOpen">지금 바로 오픈</button>',
+              '</div>',
+              '<p class="sc-presetbar-hint">선택한 매장(또는 전체 ' + storeCount() + '곳)에 한 번에 적용하고 바로 저장해요. 실패하면 화면 값은 그대로 두고 에러만 알려요.</p>',
+            '</section>',
+            /* v2.23.0 📢 품절 메뉴 한눈 모음 + ⏳ 자동 해제 시각 */
+            '<section class="sc-so-digest" id="scSoldOutDigest" aria-label="품절 메뉴 한눈 모음">',
+              '<div class="sc-digest-head"><h3 class="sc-digest-title">📢 지금 품절된 메뉴</h3><span class="sc-digest-count" id="scDigestCount">0개</span></div>',
+              '<div class="sc-digest-list" id="scDigestList"></div>',
+              '<p class="sc-digest-empty" id="scDigestEmpty" hidden>지금 품절된 메뉴가 없어요</p>',
+            '</section>',
             '<section class="sc-bulk" id="scBulkBar" aria-label="전체 일괄 적용">',
               '<div class="sc-bulk-head">',
                 '<h3 class="sc-bulk-title">전체 일괄 적용</h3>',
@@ -1543,6 +1796,14 @@
       bulkEnd: q('scBulkEnd'),
       bulkStatus: q('scBulkStatus'),
       bulkApply: q('scBulkApply'),
+      quickTarget: q('scQuickTarget'),
+      quickPreset1h: q('scQuickPreset1h'),
+      quickPreset3h: q('scQuickPreset3h'),
+      quickPresetToday: q('scQuickPresetToday'),
+      quickPresetOpen: q('scQuickPresetOpen'),
+      digestCount: q('scDigestCount'),
+      digestList: q('scDigestList'),
+      digestEmpty: q('scDigestEmpty'),
       presetToday: q('scPresetToday'),
       preset24h: q('scPreset24h'),
       presetNowOpen: q('scPresetNowOpen'),
@@ -1729,9 +1990,75 @@
         memoWrap.appendChild(memoLabel);
         memoWrap.appendChild(memoInput);
 
+        /* v2.23.0 ⏰ 브레이크타임 원터치 토글 — 배민 4곳만 */
+        var breakRef = null;
+        if (BREAK_KEYS.indexOf(st.key) !== -1) {
+          var brkRow = document.createElement('div');
+          brkRow.className = 'sc-break-row';
+          var brkLabel = document.createElement('span');
+          brkLabel.className = 'sc-break-label';
+          brkLabel.textContent = '⏰ 브레이크타임';
+          var brkStart = document.createElement('input');
+          brkStart.type = 'time';
+          brkStart.className = 'sc-break-time sc-break-start';
+          brkStart.setAttribute('aria-label', st.name + ' 브레이크타임 시작');
+          var brkTilde = document.createElement('span');
+          brkTilde.className = 'sc-break-tilde';
+          brkTilde.setAttribute('aria-hidden', 'true');
+          brkTilde.textContent = '~';
+          var brkEnd = document.createElement('input');
+          brkEnd.type = 'time';
+          brkEnd.className = 'sc-break-time sc-break-end';
+          brkEnd.setAttribute('aria-label', st.name + ' 브레이크타임 종료');
+          var brkSw = document.createElement('button');
+          brkSw.type = 'button';
+          brkSw.className = 'sc-switch sc-switch--break';
+          brkSw.setAttribute('role', 'switch');
+          brkSw.setAttribute('aria-checked', 'false');
+          brkSw.setAttribute('aria-label', st.name + ' 브레이크타임 ON/OFF');
+          var brkKnob = document.createElement('span');
+          brkKnob.className = 'sc-knob';
+          brkSw.appendChild(brkKnob);
+          var brkPending = document.createElement('span');
+          brkPending.className = 'sc-badge sc-badge--pending sc-break-pending';
+          brkPending.textContent = '적용 대기';
+          brkPending.hidden = true;
+          (function (key) {
+            function onBreakTimeEdit() {
+              if (!state.draft || state.saving) return;
+              var bt = state.draft.breakTimes[key];
+              if (isHHMM(brkStart.value)) bt.start = brkStart.value;
+              if (isHHMM(brkEnd.value)) bt.end = brkEnd.value;
+              renderCards();
+              renderStatusBits();
+              scheduleAutosave();
+            }
+            brkStart.addEventListener('change', onBreakTimeEdit);
+            brkStart.addEventListener('input', onBreakTimeEdit);
+            brkEnd.addEventListener('change', onBreakTimeEdit);
+            brkEnd.addEventListener('input', onBreakTimeEdit);
+            brkSw.addEventListener('click', function () {
+              if (!state.draft || state.saving) return;
+              var bt = state.draft.breakTimes[key];
+              bt.enabled = !bt.enabled;
+              renderCards();
+              renderStatusBits();
+              scheduleAutosave();
+            });
+          })(st.key);
+          brkRow.appendChild(brkLabel);
+          brkRow.appendChild(brkStart);
+          brkRow.appendChild(brkTilde);
+          brkRow.appendChild(brkEnd);
+          brkRow.appendChild(brkSw);
+          brkRow.appendChild(brkPending);
+          breakRef = { row: brkRow, start: brkStart, end: brkEnd, sw: brkSw, pendingBadge: brkPending };
+        }
+
         card.appendChild(top);
         card.appendChild(timeRow);
         card.appendChild(memoWrap);
+        if (breakRef) card.appendChild(breakRef.row);
         cards.appendChild(card);
 
         refs.cards[st.key] = {
@@ -1742,7 +2069,8 @@
           start: startInput,
           end: endInput,
           memo: memoInput,
-          count: count
+          count: count,
+          brk: breakRef
         };
       });
 
@@ -1753,6 +2081,28 @@
     // 이벤트 연결
     refs.tabStore.addEventListener('click', function () { setSubtab('store'); });
     refs.tabSoldOut.addEventListener('click', function () { setSubtab('soldout'); });
+
+    /* v2.23.0 ⚡ 휴무 프리셋 대상 목록 + 버튼 */
+    (function fillQuickTarget() {
+      var sel = refs.quickTarget;
+      if (!sel) return;
+      var oAll = document.createElement('option');
+      oAll.value = 'all';
+      oAll.textContent = '전체 ' + storeCount() + '곳';
+      sel.appendChild(oAll);
+      STORES.forEach(function (st) {
+        var pl = null;
+        for (var i = 0; i < PLATFORMS.length; i++) if (PLATFORMS[i].id === st.platform) pl = PLATFORMS[i];
+        var op = document.createElement('option');
+        op.value = st.key;
+        op.textContent = (pl ? pl.label : st.platform) + ' · ' + st.name;
+        sel.appendChild(op);
+      });
+    })();
+    refs.quickPreset1h.addEventListener('click', function () { onHolidayPresetClick('1h'); });
+    refs.quickPreset3h.addEventListener('click', function () { onHolidayPresetClick('3h'); });
+    refs.quickPresetToday.addEventListener('click', function () { onHolidayPresetClick('today'); });
+    refs.quickPresetOpen.addEventListener('click', function () { onHolidayPresetClick('open'); });
 
     refs.bulkApply.addEventListener('click', onBulkApply);
     refs.presetToday.addEventListener('click', function () { applyPreset('today-to-10'); });
@@ -1971,8 +2321,12 @@
     pendingBadge.className = 'sc-badge sc-badge--pending sc-so-pending';
     pendingBadge.textContent = '적용 대기';
     pendingBadge.hidden = !opts.pending;
+    var untilBadge = document.createElement('span');
+    untilBadge.className = 'sc-badge sc-so-until';
+    untilBadge.hidden = true;
     metaWrap.appendChild(metaEl);
     metaWrap.appendChild(pendingBadge);
+    metaWrap.appendChild(untilBadge);
     info.appendChild(nameEl);
     info.appendChild(metaWrap);
 
@@ -1999,7 +2353,11 @@
 
     var key = opts.kind + '|' + opts.shopId + (opts.kind === 'option' ? '|' + opts.gid : '') + '|' + opts.name;
     if (!state.soRowRefs) state.soRowRefs = {};
-    state.soRowRefs[key] = { row: row, sw: sw, status: statusEl, pendingBadge: pendingBadge };
+    state.soRowRefs[key] = { row: row, sw: sw, status: statusEl, pendingBadge: pendingBadge, untilBadge: untilBadge };
+    if (opts.kind === 'menu') {
+      var ui = untilInfo(opts.shopId, opts.name);
+      if (ui) { untilBadge.hidden = false; untilBadge.textContent = ui.text; untilBadge.classList.toggle('is-overdue', ui.overdue); }
+    }
     return row;
   }
 
@@ -2016,7 +2374,9 @@
     ref.pendingBadge.hidden = !pending;
     ref.row.classList.toggle('is-soldout', soldOut);
     ref.row.classList.toggle('is-pending', pending);
+    if (kind === 'menu') updateUntilBadgeEl(ref.untilBadge, shopId, name);
     updateStoreHeadCount(shopId);
+    renderSoldOutDigest();
   }
 
   function buildOptionGroup(shopId, g, options) {
@@ -2207,6 +2567,188 @@
     renderSoldOutList();
   }
 
+  /* ===================== v2.23.0 📢 품절 메뉴 한눈 모음 · ⏳ 자동 해제 시각 ===================== */
+  function untilMapValue(shopId, name) {
+    if (!state.draft || !state.draft.soldOutUntil) return '';
+    var m = state.draft.soldOutUntil[shopId];
+    var v = m ? m[name] : '';
+    return normDt(v);
+  }
+
+  /* 반환: null | { value, overdue, hhmm, text } */
+  function untilInfo(shopId, name, nowTs) {
+    var v = untilMapValue(shopId, name);
+    if (!v) return null;
+    var ts = new Date(v).getTime();
+    if (isNaN(ts)) return null;
+    var now = nowTs || Date.now();
+    var d = new Date(ts);
+    var today = new Date(now);
+    var sameDay = d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate();
+    var hhmm = pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+    var dayTxt = sameDay ? '' : ((d.getMonth() + 1) + '/' + d.getDate() + ' ');
+    if (ts <= now) {
+      return { value: v, overdue: true, hhmm: hhmm, text: '⏳ 기한 지남 (' + dayTxt + hhmm + ')' };
+    }
+    var mins = Math.max(1, Math.round((ts - now) / 60000));
+    var remain = mins >= 60
+      ? (Math.floor(mins / 60) + '시간' + (mins % 60 ? ' ' + (mins % 60) + '분' : ''))
+      : (mins + '분');
+    return { value: v, overdue: false, hhmm: hhmm, text: '⏳ ' + dayTxt + hhmm + ' 자동 해제 · 남은 ' + remain };
+  }
+
+  function updateUntilBadgeEl(el, shopId, name) {
+    if (!el) return;
+    var info = untilInfo(shopId, name);
+    if (!info) { el.hidden = true; el.textContent = ''; el.classList.remove('is-overdue'); return; }
+    el.hidden = false;
+    el.textContent = info.text;
+    el.classList.toggle('is-overdue', info.overdue);
+  }
+
+  function refreshUntilBadges() {
+    if (!state.refs || !state.draft) return;
+    var els = state.refs.digestList ? state.refs.digestList.querySelectorAll('.sc-digest-until') : [];
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      var info = untilInfo(el.getAttribute('data-until-shop'), el.getAttribute('data-until-name'));
+      if (!info) { el.hidden = true; continue; }
+      el.hidden = false;
+      el.textContent = info.text;
+      el.classList.toggle('is-overdue', info.overdue);
+    }
+    Object.keys(state.soRowRefs || {}).forEach(function (k) {
+      var parts = k.split('|');
+      if (parts[0] !== 'menu') return;
+      var ref = state.soRowRefs[k];
+      if (ref && ref.untilBadge) updateUntilBadgeEl(ref.untilBadge, parts[1], parts.slice(2).join('|'));
+    });
+  }
+
+  function currentSoldOutItems() {
+    var items = [];
+    if (!state.draft) return items;
+    var soM = state.draft.soldOutMenus || {};
+    var soO = state.draft.soldOutOptions || {};
+    orderedShopIds([soM, soO]).forEach(function (shopId) {
+      var st = catalogStore(shopId);
+      var shopName = st ? st.name : shopId;
+      (soM[shopId] || []).forEach(function (name) {
+        items.push({ kind: 'menu', shopId: shopId, shopName: shopName, platform: '배민', name: name, groupName: '', gid: '', until: untilMapValue(shopId, name) });
+      });
+      var og = soO[shopId] || {};
+      orderedGroupIds(shopId, [og]).forEach(function (gid) {
+        var g = catalogOptionGroup(shopId, gid);
+        var gname = g ? g.name : gid;
+        (og[gid] || []).forEach(function (name) {
+          items.push({ kind: 'option', shopId: shopId, shopName: shopName, platform: '배민', name: name, groupName: gname, gid: gid, until: '' });
+        });
+      });
+    });
+    return items;
+  }
+
+  function digestSignature() {
+    if (!state.draft) return '';
+    return JSON.stringify({
+      m: state.draft.soldOutMenus || {},
+      o: state.draft.soldOutOptions || {},
+      u: state.draft.soldOutUntil || {}
+    });
+  }
+
+  function renderSoldOutDigest() {
+    if (!state.refs || !state.draft || !state.refs.digestList) return;
+    var r = state.refs;
+    /* 입력 중이면 재구성 보류 */
+    if (r.digestList.contains(document.activeElement)) { state.digestSig = ''; return; }
+    var sig = digestSignature();
+    if (state.digestSig === sig) { refreshUntilBadges(); return; }
+    state.digestSig = sig;
+    var items = currentSoldOutItems();
+    r.digestList.textContent = '';
+    if (r.digestCount) r.digestCount.textContent = '총 ' + items.length + '개';
+    if (!items.length) {
+      r.digestList.hidden = true;
+      if (r.digestEmpty) r.digestEmpty.hidden = false;
+      return;
+    }
+    r.digestList.hidden = false;
+    if (r.digestEmpty) r.digestEmpty.hidden = true;
+    items.forEach(function (it) {
+      var row = document.createElement('div');
+      row.className = 'sc-digest-item is-' + it.kind;
+      row.setAttribute('data-digest-kind', it.kind);
+      row.setAttribute('data-digest-shop', it.shopId);
+      row.setAttribute('data-digest-name', it.name);
+      var head = document.createElement('div');
+      head.className = 'sc-digest-item-head';
+      var plat = document.createElement('span');
+      plat.className = 'sc-digest-plat';
+      plat.textContent = it.platform;
+      var shop = document.createElement('span');
+      shop.className = 'sc-digest-shop';
+      shop.textContent = it.shopName;
+      var kindEl = document.createElement('span');
+      kindEl.className = 'sc-digest-kind';
+      kindEl.textContent = it.kind === 'option' ? ('옵션 · ' + it.groupName) : '메뉴';
+      head.appendChild(plat);
+      head.appendChild(shop);
+      head.appendChild(kindEl);
+      var nm = document.createElement('strong');
+      nm.className = 'sc-digest-name';
+      nm.textContent = it.name;
+      row.appendChild(head);
+      row.appendChild(nm);
+      if (it.kind === 'menu') {
+        var untilEl = document.createElement('span');
+        untilEl.className = 'sc-digest-until';
+        untilEl.setAttribute('data-until-shop', it.shopId);
+        untilEl.setAttribute('data-until-name', it.name);
+        untilEl.hidden = true;
+        var info = untilInfo(it.shopId, it.name);
+        if (info) { untilEl.hidden = false; untilEl.textContent = info.text; untilEl.classList.toggle('is-overdue', info.overdue); }
+        var ctl = document.createElement('div');
+        ctl.className = 'sc-digest-until-row';
+        var lab = document.createElement('span');
+        lab.className = 'sc-digest-until-label';
+        lab.textContent = '⏳ 자동 해제 시각';
+        var inp = document.createElement('input');
+        inp.type = 'datetime-local';
+        inp.className = 'sc-dt sc-digest-until-input';
+        inp.setAttribute('aria-label', it.shopName + ' ' + it.name + ' 자동 해제 시각');
+        inp.value = it.until || '';
+        var clr = document.createElement('button');
+        clr.type = 'button';
+        clr.className = 'sc-digest-clear';
+        clr.textContent = '지우기';
+        clr.setAttribute('aria-label', it.shopName + ' ' + it.name + ' 자동 해제 시각 지우기');
+        clr.hidden = !it.until;
+        var onUntilChange = function () {
+          if (!state.draft || state.saving) return;
+          setSoldOutUntil(it.shopId, it.name, inp.value || '');
+          clr.hidden = !normDt(inp.value || '');
+          renderStatusBits();
+          refreshUntilBadges();
+          state.digestSig = digestSignature();
+          scheduleAutosave();
+        };
+        inp.addEventListener('change', onUntilChange);
+        inp.addEventListener('input', onUntilChange);
+        clr.addEventListener('click', function () {
+          inp.value = '';
+          onUntilChange();
+        });
+        ctl.appendChild(lab);
+        ctl.appendChild(inp);
+        ctl.appendChild(clr);
+        row.appendChild(untilEl);
+        row.appendChild(ctl);
+      }
+      r.digestList.appendChild(row);
+    });
+  }
+
   /* ===================== 렌더링 ===================== */
   /* 저장 안 된 변경의 요약 칩 문구 (v2.14.4 자동 저장 상태 반영) */
   function dirtyLabel() {
@@ -2316,6 +2858,21 @@
       ref.start.setAttribute('aria-invalid', invalid ? 'true' : 'false');
       ref.end.setAttribute('aria-invalid', invalid ? 'true' : 'false');
 
+      /* v2.23.0 ⏰ 브레이크타임 UI */
+      if (ref.brk && state.draft.breakTimes && state.draft.breakTimes[st.key]) {
+        var bt = state.draft.breakTimes[st.key];
+        ref.brk.sw.setAttribute('aria-checked', bt.enabled ? 'true' : 'false');
+        if (document.activeElement !== ref.brk.start) ref.brk.start.value = bt.start || BREAK_DEFAULT.start;
+        if (document.activeElement !== ref.brk.end) ref.brk.end.value = bt.end || BREAK_DEFAULT.end;
+        var bpend = breakPending(st.key);
+        ref.brk.pendingBadge.hidden = !bpend;
+        ref.brk.row.classList.toggle('is-on', Boolean(bt.enabled));
+        ref.brk.row.classList.toggle('is-off', !bt.enabled);
+        var binv = Boolean(bt.enabled) && bt.start === bt.end;
+        ref.brk.start.classList.toggle('is-invalid', binv);
+        ref.brk.end.classList.toggle('is-invalid', binv);
+      }
+
       if (!perGroup[st.platform]) perGroup[st.platform] = { on: 0, total: 0 };
       perGroup[st.platform].total++;
       if (cur.open) perGroup[st.platform].on++;
@@ -2419,6 +2976,7 @@
     renderSubtabs();
     renderCards();
     renderStatusBits();
+    renderSoldOutDigest();
     if (state.subtab === 'soldout') renderSoldOutPanel();
   }
 
@@ -2443,6 +3001,12 @@
       }
     }
     state.refs = buildPanelDom(panel);
+    /* v2.23.0 ⏳ 남은 시간 표시 30초마다 갱신 */
+    if (!state.untilTimer) {
+      state.untilTimer = setInterval(function () {
+        if (state.mounted && state.admin && state.draft) refreshUntilBadges();
+      }, 30000);
+    }
     refreshAuth();
   }
 
@@ -2549,6 +3113,7 @@
         startedAt: pause.startedAt || null,
         untilIso: pause.untilIso || null
       },
+      breakTimes: clone(state.saved.breakTimes || {}),
       stores: stores
     };
   }
@@ -2623,6 +3188,7 @@
   }
 
   window.BOSS_STORE_CONTROL = {
+    version: '2.23.0',
     mount: mount,
     refreshAuth: refreshAuth,
     setTabActive: setTabActive,
@@ -2630,6 +3196,7 @@
     getHomeSummary: getHomeSummary,
     ensureHomeLoaded: ensureHomeLoaded,
     setStoreOpenFromHome: setStoreOpenFromHome,
+    applyHolidayPreset: applyHolidayPreset,
     debug: function () {
       var p = pendingInfo();
       return {
@@ -2658,7 +3225,11 @@
       saveNow: function () { return save(); },
       retryAutosave: function () { retryAutosave(); },
       closingWindow: function (iso) { return closingWindow(iso ? new Date(iso) : new Date()); },
-      homeStoreStatus: function (cur, pause, ts) { return homeStoreStatus(cur || {}, pause || {}, ts || Date.now()); }
+      homeStoreStatus: function (cur, pause, ts) { return homeStoreStatus(cur || {}, pause || {}, ts || Date.now()); },
+      breakPending: function (key) { return breakPending(key); },
+      soldOutItems: function () { return currentSoldOutItems(); },
+      untilInfo: function (shopId, name, ts) { return untilInfo(shopId, name, ts); },
+      digestSignature: function () { return digestSignature(); }
     }
   };
 
