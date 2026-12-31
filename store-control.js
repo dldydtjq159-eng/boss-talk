@@ -240,6 +240,39 @@
     if (isNaN(d.getTime())) return '';
     return d.toISOString();
   }
+  /* ===================== v2.29.0 📅 공휴일 · 대체공휴일 배지 (예약 마감·오픈) =====================
+     · 모든 달력 공용 헬퍼 window.getKrHoliday(dateStr) (dashboard.js 가 등록) 를 그대로 씁니다. */
+  function scKrHoliday(dateStr) {
+    try { return (typeof window.getKrHoliday === 'function') ? window.getKrHoliday(dateStr) : null; } catch (e) { return null; }
+  }
+  /* ISO(UTC) → KST 날짜 'YYYY-MM-DD' */
+  function scKstDateOfIso(iso) {
+    var t = new Date(iso);
+    if (isNaN(t.getTime())) return '';
+    var k = kstShift(t.getTime());
+    return k.getUTCFullYear() + '-' + pad2(k.getUTCMonth() + 1) + '-' + pad2(k.getUTCDate());
+  }
+  function updateSchedHolidayBadge() {
+    var el = state.refs && state.refs.schedHoliday;
+    var inp = state.refs && state.refs.schedRunAt;
+    if (!el || !inp) return;
+    var d = String(inp.value || '').slice(0, 10);
+    var hol = /^\d{4}-\d{2}-\d{2}$/.test(d) ? scKrHoliday(d) : null;
+    if (hol) {
+      el.hidden = false;
+      el.textContent = '🔴 ' + hol.label;
+      el.title = d + ' · ' + hol.label;
+      el.dataset.holiday = hol.name;
+      el.dataset.holidayKind = hol.kind;
+      inp.classList.add('has-holiday');
+    } else {
+      el.hidden = true;
+      el.textContent = '';
+      el.removeAttribute('data-holiday');
+      el.removeAttribute('data-holiday-kind');
+      inp.classList.remove('has-holiday');
+    }
+  }
   function platformLabelOf(id) {
     for (var i = 0; i < PLATFORMS.length; i++) if (PLATFORMS[i].id === id) return PLATFORMS[i].label;
     return id;
@@ -1579,6 +1612,17 @@
     main.className = 'sc-sched-main';
     main.textContent = schedMainText(row);
     top.appendChild(main);
+    /* v2.29.0 📅 예약한 날이 공휴일이면 빨간 배지 */
+    var holRow = scKrHoliday(scKstDateOfIso(row.run_at));
+    if (holRow) {
+      var hTag = document.createElement('span');
+      hTag.className = 'sc-sched-holiday' + (holRow.kind === 'substitute' ? ' is-sub' : '');
+      hTag.textContent = '🔴 ' + holRow.label;
+      hTag.title = holRow.date + ' · ' + holRow.label;
+      hTag.dataset.schedHoliday = holRow.name;
+      top.appendChild(document.createTextNode(' · '));
+      top.appendChild(hTag);
+    }
     top.appendChild(document.createTextNode(' · '));
     top.appendChild(badge);
     if (isPending) {
@@ -1643,6 +1687,7 @@
     }
     if (r.schedTargetSelect) r.schedTargetSelect.disabled = Boolean(sc.busy);
     if (r.schedActionSelect) r.schedActionSelect.disabled = Boolean(sc.busy);
+    updateSchedHolidayBadge();
   }
 
   function setSchedMsg(text, variant) {
@@ -1683,6 +1728,7 @@
         notify(msg);
         if (r.schedMemo) r.schedMemo.value = '';
         if (r.schedRunAt) r.schedRunAt.value = defaultSchedInput();
+        updateSchedHolidayBadge();
       } else {
         var err = (res && res.error) || '예약을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.';
         if (res && res.reason === 'invalid_time') r.schedRunAt.classList.add('is-invalid');
@@ -2149,7 +2195,7 @@
                   '<div class="sc-sched-form">',
                     '<label class="sc-field"><span class="sc-field-label">대상</span><select class="sc-select" id="scSchedTarget" aria-label="예약 대상"></select></label>',
                     '<label class="sc-field"><span class="sc-field-label">동작</span><select class="sc-select" id="scSchedAction" aria-label="예약 동작"><option value="close">마감</option><option value="open">오픈</option></select></label>',
-                    '<label class="sc-field"><span class="sc-field-label">시각 (한국 시간)</span><input class="sc-dt" type="datetime-local" id="scSchedRunAt" aria-label="예약 시각"></label>',
+                    '<label class="sc-field"><span class="sc-field-label">시각 (한국 시간)</span><input class="sc-dt" type="datetime-local" id="scSchedRunAt" aria-label="예약 시각"><span class="sc-holiday-badge" id="scSchedHoliday" role="status" hidden></span></label>',
                     '<label class="sc-field"><span class="sc-field-label">메모 (선택)</span><input class="sc-input" type="text" id="scSchedMemo" maxlength="60" placeholder="예: 내일 10시 오픈" autocomplete="off" aria-label="예약 메모"></label>',
                   '</div>',
                   '<button type="button" class="sc-sched-add" id="scSchedAdd">＋ 예약 추가</button>',
@@ -2283,6 +2329,7 @@
       schedTarget: q('scSchedTarget'),
       schedAction: q('scSchedAction'),
       schedRunAt: q('scSchedRunAt'),
+      schedHoliday: q('scSchedHoliday'),
       schedMemo: q('scSchedMemo'),
       schedAdd: q('scSchedAdd'),
       schedMsg: q('scSchedMsg'),
@@ -2609,6 +2656,11 @@
       });
     })();
     if (refs.schedRunAt) refs.schedRunAt.value = defaultSchedInput();
+    if (refs.schedRunAt) {
+      refs.schedRunAt.addEventListener('input', updateSchedHolidayBadge);
+      refs.schedRunAt.addEventListener('change', updateSchedHolidayBadge);
+    }
+    updateSchedHolidayBadge();
     if (refs.schedAdd) refs.schedAdd.addEventListener('click', onSchedAddClick);
 
     refs.bulkApply.addEventListener('click', onBulkApply);
@@ -3710,7 +3762,7 @@
   }
 
   window.BOSS_STORE_CONTROL = {
-    version: '2.28.1',
+    version: '2.29.0',
     mount: mount,
     refreshAuth: refreshAuth,
     setTabActive: setTabActive,

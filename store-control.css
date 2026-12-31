@@ -1417,3 +1417,24 @@
   .sc-sched-form { grid-template-columns: 1fr; }
   .sc-sched-add { height: 44px; }
 }
+
+/* =========================================================
+   v2.29.0 📅 예약 마감·오픈 — 공휴일·대체공휴일 빨간 배지
+   ========================================================= */
+.sc-holiday-badge {
+  display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px;
+  background: rgba(248, 113, 113, 0.16); border: 1px solid rgba(248, 113, 113, 0.45); color: #FCA5A5;
+  font-size: 10.5px; font-weight: 800; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+}
+.sc-holiday-badge[hidden] { display: none !important; }
+.sc-dt.has-holiday { border-color: rgba(248, 113, 113, 0.55); }
+.sc-sched-holiday {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 999px;
+  background: rgba(248, 113, 113, 0.16); border: 1px solid rgba(248, 113, 113, 0.45); color: #FCA5A5;
+  font-size: 10px; font-weight: 800; white-space: nowrap;
+}
+.sc-sched-holiday.is-sub { color: #FDBA74; border-color: rgba(251, 146, 60, 0.45); background: rgba(251, 146, 60, 0.14); }
+:root[data-theme="light"] .sc-holiday-badge, :root[data-theme="light"] .sc-sched-holiday {
+  background: #FEE2E2; border-color: #FCA5A5; color: #B91C1C;
+}
+

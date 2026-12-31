@@ -7141,3 +7141,503 @@ grant execute on function public.create_attendance_as_admin(text, text, date, ti
 grant execute on function public.delete_attendance_as_admin(text, bigint) to anon, authenticated;
 
 notify pgrst, 'reload schema';
+
+-- =========================================================
+-- v2.29.0 추가분 — 위 v2.29.0 마이그레이션 파일과 동일 (멱등)
+-- =========================================================
+-- =========================================================
+-- boss-talk v2.29.0 마이그레이션 (멱등 · 기존 데이터 보존)
+-- ---------------------------------------------------------
+-- 🏦 #3 급여 계좌번호 보관 (관리자 전용 열람 · RLS 완전 잠금)
+--    1) public.account_bank_info — accounts 와 분리된 별도 테이블
+--       (일반 회원·anon 이 accounts 행을 읽어도 계좌가 절대 노출되지 않음)
+--       · account_id text pk references public.accounts(user_id) on delete cascade
+--       · bank_name · account_number · account_holder · note · updated_at · updated_by
+--       · RLS enable + anon/authenticated 직접 SELECT/INSERT/UPDATE/DELETE 전면 REVOKE
+--    2) 관리자 전용 RPC (SECURITY DEFINER · search_path=public · 관리자 토큰 검증)
+--       · get_account_bank_info_as_admin(p_token, p_account_id default null)
+--       · set_account_bank_info_as_admin(p_token, p_account_id, p_bank_name,
+--                                        p_account_number, p_account_holder, p_note default '')
+--       · delete_account_bank_info_as_admin(p_token, p_account_id)
+--
+-- 💸 #5 일당 선지급 · 가불 기록 (해당 월 실수령액 자동 차감)
+--    1) public.payroll_advances
+--       · id bigserial pk · account_id → accounts(user_id) on delete cascade
+--       · advance_date date (KST 날짜) · amount integer check (0 < amount <= 100,000,000)
+--       · memo text not null default '' · created_at timestamptz not null default now() · created_by text
+--       · RLS enable + 직접 접근 REVOKE
+--    2) RPC (SECURITY DEFINER · search_path=public)
+--       · list_payroll_advances_as_admin(p_token, p_month default null, p_account_id default null)
+--       · add_payroll_advance_as_admin(p_token, p_account_id, p_advance_date, p_amount, p_memo default '')
+--       · delete_payroll_advance_as_admin(p_token, p_id bigint)
+--       · list_my_payroll_advances_as(p_token, p_month) — 본인 계정의 해당 월 내역만
+--
+-- ▶ 사용법: Supabase Dashboard → SQL Editor → 전체 붙여넣고 [Run] (여러 번 실행해도 안전)
+-- ▶ public.store_controls · public.store_schedules 는 건드리지 않습니다.
+-- =========================================================
+
+-- ---------------------------------------------------------
+-- 1) 🏦 급여 계좌정보 테이블 (accounts 와 분리 · RLS 완전 잠금)
+-- ---------------------------------------------------------
+create table if not exists public.account_bank_info (
+  account_id text primary key references public.accounts(user_id) on delete cascade,
+  bank_name text not null default '',
+  account_number text not null default '',
+  account_holder text not null default '',
+  note text not null default '',
+  updated_at timestamptz not null default now(),
+  updated_by text
+);
+
+comment on table public.account_bank_info is 'v2.29.0 급여 계좌번호 보관 (RLS 잠금 · 관리자 전용 RPC 로만 접근 · accounts 행과 분리해 일반 회원에게 노출되지 않음)';
+comment on column public.account_bank_info.bank_name is 'v2.29.0 은행명 (예: 국민)';
+comment on column public.account_bank_info.account_number is 'v2.29.0 계좌번호 (숫자만 저장 · 화면에는 끝 4자리 마스킹)';
+comment on column public.account_bank_info.account_holder is 'v2.29.0 예금주';
+comment on column public.account_bank_info.note is 'v2.29.0 관리자 메모 (선택)';
+comment on column public.account_bank_info.updated_at is 'v2.29.0 마지막 저장 시각';
+comment on column public.account_bank_info.updated_by is 'v2.29.0 마지막 저장자 user_id';
+
+revoke all on public.account_bank_info from public, anon, authenticated;
+alter table public.account_bank_info enable row level security;
+-- anon / authenticated 용 정책을 만들지 않으므로 직접 SELECT/INSERT/UPDATE/DELETE 는 항상 거부됩니다.
+-- (SECURITY DEFINER RPC 만 소유자(postgres) 권한으로 읽고 씁니다.)
+
+-- ---------------------------------------------------------
+-- 2) 💸 일당 선지급 · 가불 기록 테이블 (RLS 잠금)
+-- ---------------------------------------------------------
+create table if not exists public.payroll_advances (
+  id bigserial primary key,
+  account_id text not null references public.accounts(user_id) on delete cascade,
+  advance_date date not null,
+  amount integer not null,
+  memo text not null default '',
+  created_at timestamptz not null default now(),
+  created_by text
+);
+
+alter table public.payroll_advances drop constraint if exists payroll_advances_amount_check;
+alter table public.payroll_advances
+  add constraint payroll_advances_amount_check check (amount > 0 and amount <= 100000000);
+
+create index if not exists payroll_advances_account_date_idx on public.payroll_advances (account_id, advance_date desc);
+create index if not exists payroll_advances_date_idx on public.payroll_advances (advance_date desc);
+create index if not exists payroll_advances_account_idx on public.payroll_advances (account_id);
+
+comment on table public.payroll_advances is 'v2.29.0 일당 선지급 · 가불 기록 (해당 월 실수령액에서 자동 차감 · RLS 잠금)';
+comment on column public.payroll_advances.advance_date is 'v2.29.0 선지급 날짜 (KST)';
+comment on column public.payroll_advances.amount is 'v2.29.0 금액 (원 · 1 ~ 100,000,000)';
+comment on column public.payroll_advances.memo is 'v2.29.0 메모';
+comment on column public.payroll_advances.created_by is 'v2.29.0 기록한 관리자 user_id';
+
+revoke all on public.payroll_advances from public, anon, authenticated;
+alter table public.payroll_advances enable row level security;
+revoke all on sequence public.payroll_advances_id_seq from public, anon, authenticated;
+
+-- ---------------------------------------------------------
+-- 3) 공용 헬퍼: 가불 한 줄 JSON
+-- ---------------------------------------------------------
+create or replace function public.bt_payroll_advance_json(p_rec public.payroll_advances, p_nickname text default null)
+returns jsonb
+language sql
+stable
+set search_path = public
+as $$
+  select jsonb_build_object(
+    'id', p_rec.id,
+    'account_id', p_rec.account_id,
+    'nickname', coalesce(nullif(p_nickname, ''), p_rec.account_id),
+    'advance_date', to_char(p_rec.advance_date, 'YYYY-MM-DD'),
+    'amount', p_rec.amount,
+    'memo', coalesce(p_rec.memo, ''),
+    'created_at', p_rec.created_at,
+    'created_by', coalesce(p_rec.created_by, '')
+  );
+$$;
+
+-- ---------------------------------------------------------
+-- 4) 🏦 관리자: 급여 계좌정보 조회 (get_account_bank_info_as_admin)
+--    · p_account_id null → 전체 목록(items) + 계정별 맵(by_account)
+-- ---------------------------------------------------------
+create or replace function public.get_account_bank_info_as_admin(
+  p_token text,
+  p_account_id text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_target text := nullif(lower(btrim(coalesce(p_account_id, ''))), '');
+  v_items jsonb := '[]'::jsonb;
+  v_map jsonb := '{}'::jsonb;
+  v_row public.account_bank_info%rowtype;
+  v_json jsonb;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null or v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  for v_row in
+    select b.*
+    from public.account_bank_info b
+    where (v_target is null or b.account_id = v_target)
+    order by b.account_id asc
+  loop
+    v_json := jsonb_build_object(
+      'account_id', v_row.account_id,
+      'bank_name', v_row.bank_name,
+      'account_number', v_row.account_number,
+      'account_holder', v_row.account_holder,
+      'note', v_row.note,
+      'updated_at', v_row.updated_at,
+      'updated_by', coalesce(v_row.updated_by, '')
+    );
+    v_items := v_items || jsonb_build_array(v_json);
+    v_map := v_map || jsonb_build_object(v_row.account_id, v_json);
+  end loop;
+
+  return jsonb_build_object(
+    'ok', true,
+    'items', v_items,
+    'by_account', v_map,
+    'count', jsonb_array_length(v_items)
+  );
+end;
+$$;
+
+-- ---------------------------------------------------------
+-- 5) 🏦 관리자: 급여 계좌정보 저장 (set_account_bank_info_as_admin)
+--    · 계좌번호는 숫자만 남겨 정규화(6~20자리) · 은행명 필수(1~40자)
+--    · 오류: forbidden · not_found · invalid_bank_name · invalid_account_number · invalid_holder
+-- ---------------------------------------------------------
+create or replace function public.set_account_bank_info_as_admin(
+  p_token text,
+  p_account_id text,
+  p_bank_name text,
+  p_account_number text,
+  p_account_holder text,
+  p_note text default ''
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_target text := nullif(lower(btrim(coalesce(p_account_id, ''))), '');
+  v_target_acc public.accounts%rowtype;
+  v_bank text := left(btrim(coalesce(p_bank_name, '')), 40);
+  v_num text := regexp_replace(coalesce(p_account_number, ''), '[^0-9]', '', 'g');
+  v_holder text := left(btrim(coalesce(p_account_holder, '')), 40);
+  v_note text := left(btrim(coalesce(p_note, '')), 200);
+  v_row public.account_bank_info%rowtype;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null or v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  if v_target is null then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  select * into v_target_acc from public.accounts where user_id = v_target;
+  if v_target_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  if char_length(v_bank) < 1 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_bank_name');
+  end if;
+  if char_length(v_num) < 6 or char_length(v_num) > 20 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_account_number');
+  end if;
+
+  insert into public.account_bank_info (account_id, bank_name, account_number, account_holder, note, updated_at, updated_by)
+  values (v_target_acc.user_id, v_bank, v_num, v_holder, v_note, now(), v_acc.user_id)
+  on conflict (account_id) do update
+    set bank_name = excluded.bank_name,
+        account_number = excluded.account_number,
+        account_holder = excluded.account_holder,
+        note = excluded.note,
+        updated_at = now(),
+        updated_by = excluded.updated_by
+  returning * into v_row;
+
+  return jsonb_build_object(
+    'ok', true,
+    'item', jsonb_build_object(
+      'account_id', v_row.account_id,
+      'bank_name', v_row.bank_name,
+      'account_number', v_row.account_number,
+      'account_holder', v_row.account_holder,
+      'note', v_row.note,
+      'updated_at', v_row.updated_at,
+      'updated_by', coalesce(v_row.updated_by, '')
+    )
+  );
+end;
+$$;
+
+-- ---------------------------------------------------------
+-- 6) 🏦 관리자: 급여 계좌정보 삭제 (delete_account_bank_info_as_admin)
+-- ---------------------------------------------------------
+create or replace function public.delete_account_bank_info_as_admin(
+  p_token text,
+  p_account_id text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_target text := nullif(lower(btrim(coalesce(p_account_id, ''))), '');
+  v_deleted integer := 0;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null or v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  if v_target is null then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  delete from public.account_bank_info where account_id = v_target;
+  get diagnostics v_deleted = row_count;
+  if v_deleted = 0 then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  return jsonb_build_object('ok', true, 'account_id', v_target, 'deleted', true);
+end;
+$$;
+
+-- ---------------------------------------------------------
+-- 7) 💸 관리자: 가불·선지급 목록 (list_payroll_advances_as_admin)
+--    · p_month 'YYYY-MM' (null = 전체) · p_account_id null = 전체 회원
+--    · {ok, month, items[], by_account{계정: 월 합계}, total}
+-- ---------------------------------------------------------
+create or replace function public.list_payroll_advances_as_admin(
+  p_token text,
+  p_month text default null,
+  p_account_id text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_month text := nullif(btrim(coalesce(p_month, '')), '');
+  v_target text := nullif(lower(btrim(coalesce(p_account_id, ''))), '');
+  v_items jsonb := '[]'::jsonb;
+  v_map jsonb := '{}'::jsonb;
+  v_total bigint := 0;
+  v_rec public.payroll_advances%rowtype;
+  v_nick text;
+  v_json jsonb;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null or v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  if v_month is not null and v_month !~ '^[0-9]{4}-(0[1-9]|1[0-2])$' then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_month');
+  end if;
+
+  for v_rec in
+    select a.*
+    from public.payroll_advances a
+    left join public.accounts acc on acc.user_id = a.account_id
+    where (v_month is null or to_char(a.advance_date, 'YYYY-MM') = v_month)
+      and (v_target is null or a.account_id = v_target)
+    order by a.advance_date desc, a.id desc
+  loop
+    select coalesce(acc.nickname, v_rec.account_id) into v_nick from public.accounts acc where acc.user_id = v_rec.account_id;
+    v_json := public.bt_payroll_advance_json(v_rec, v_nick);
+    v_items := v_items || jsonb_build_array(v_json);
+    v_map := v_map || jsonb_build_object(v_rec.account_id, coalesce((v_map ->> v_rec.account_id)::bigint, 0) + v_rec.amount);
+    v_total := v_total + v_rec.amount;
+  end loop;
+
+  return jsonb_build_object(
+    'ok', true,
+    'month', v_month,
+    'items', v_items,
+    'by_account', v_map,
+    'total', v_total,
+    'count', jsonb_array_length(v_items)
+  );
+end;
+$$;
+
+-- ---------------------------------------------------------
+-- 8) 💸 관리자: 가불·선지급 추가 (add_payroll_advance_as_admin)
+--    · 오류: forbidden · not_found · invalid_date · invalid_amount
+-- ---------------------------------------------------------
+create or replace function public.add_payroll_advance_as_admin(
+  p_token text,
+  p_account_id text,
+  p_advance_date date,
+  p_amount integer,
+  p_memo text default ''
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_target text := nullif(lower(btrim(coalesce(p_account_id, ''))), '');
+  v_target_acc public.accounts%rowtype;
+  v_memo text := left(btrim(coalesce(p_memo, '')), 200);
+  v_rec public.payroll_advances%rowtype;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null or v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  if v_target is null then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  select * into v_target_acc from public.accounts where user_id = v_target;
+  if v_target_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  if p_advance_date is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_date');
+  end if;
+  if p_amount is null or p_amount <= 0 or p_amount > 100000000 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_amount');
+  end if;
+
+  insert into public.payroll_advances (account_id, advance_date, amount, memo, created_by)
+  values (v_target_acc.user_id, p_advance_date, p_amount, v_memo, v_acc.user_id)
+  returning * into v_rec;
+
+  return jsonb_build_object(
+    'ok', true,
+    'id', v_rec.id,
+    'item', public.bt_payroll_advance_json(v_rec, v_target_acc.nickname)
+  );
+end;
+$$;
+
+-- ---------------------------------------------------------
+-- 9) 💸 관리자: 가불·선지급 삭제 (delete_payroll_advance_as_admin)
+-- ---------------------------------------------------------
+create or replace function public.delete_payroll_advance_as_admin(
+  p_token text,
+  p_id bigint
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_rec public.payroll_advances%rowtype;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null or v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  select * into v_rec from public.payroll_advances where id = p_id for update;
+  if v_rec.id is null then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  delete from public.payroll_advances where id = p_id;
+
+  return jsonb_build_object('ok', true, 'id', p_id, 'account_id', v_rec.account_id, 'amount', v_rec.amount);
+end;
+$$;
+
+-- ---------------------------------------------------------
+-- 10) 💸 본인: 내 가불·선지급 내역 (list_my_payroll_advances_as)
+--     · 본인 계정의 해당 월 내역만 반환 (p_month 비우면 이번 달 KST)
+-- ---------------------------------------------------------
+create or replace function public.list_my_payroll_advances_as(
+  p_token text,
+  p_month text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_this_month text := to_char((now() at time zone 'Asia/Seoul'), 'YYYY-MM');
+  v_month text := nullif(btrim(coalesce(p_month, '')), '');
+  v_items jsonb := '[]'::jsonb;
+  v_total bigint := 0;
+  v_rec public.payroll_advances%rowtype;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+
+  v_month := coalesce(v_month, v_this_month);
+  if v_month !~ '^[0-9]{4}-(0[1-9]|1[0-2])$' then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_month');
+  end if;
+
+  for v_rec in
+    select a.*
+    from public.payroll_advances a
+    where a.account_id = v_acc.user_id
+      and to_char(a.advance_date, 'YYYY-MM') = v_month
+    order by a.advance_date asc, a.id asc
+  loop
+    v_items := v_items || jsonb_build_array(public.bt_payroll_advance_json(v_rec, v_acc.nickname));
+    v_total := v_total + v_rec.amount;
+  end loop;
+
+  return jsonb_build_object(
+    'ok', true,
+    'month', v_month,
+    'account_id', v_acc.user_id,
+    'items', v_items,
+    'total', v_total,
+    'count', jsonb_array_length(v_items)
+  );
+end;
+$$;
+
+-- ---------------------------------------------------------
+-- 11) 실행 권한
+-- ---------------------------------------------------------
+revoke all on function public.bt_payroll_advance_json(public.payroll_advances, text) from public, anon, authenticated;
+
+revoke all on function public.get_account_bank_info_as_admin(text, text) from public;
+revoke all on function public.set_account_bank_info_as_admin(text, text, text, text, text, text) from public;
+revoke all on function public.delete_account_bank_info_as_admin(text, text) from public;
+revoke all on function public.list_payroll_advances_as_admin(text, text, text) from public;
+revoke all on function public.add_payroll_advance_as_admin(text, text, date, integer, text) from public;
+revoke all on function public.delete_payroll_advance_as_admin(text, bigint) from public;
+revoke all on function public.list_my_payroll_advances_as(text, text) from public;
+
+grant execute on function public.get_account_bank_info_as_admin(text, text) to anon, authenticated;
+grant execute on function public.set_account_bank_info_as_admin(text, text, text, text, text, text) to anon, authenticated;
+grant execute on function public.delete_account_bank_info_as_admin(text, text) to anon, authenticated;
+grant execute on function public.list_payroll_advances_as_admin(text, text, text) to anon, authenticated;
+grant execute on function public.add_payroll_advance_as_admin(text, text, date, integer, text) to anon, authenticated;
+grant execute on function public.delete_payroll_advance_as_admin(text, bigint) to anon, authenticated;
+grant execute on function public.list_my_payroll_advances_as(text, text) to anon, authenticated;
+
+notify pgrst, 'reload schema';

@@ -6713,3 +6713,169 @@ body.bt-mobile .att-cal-total-pay-v { font-size: 13px; }
   background: color-mix(in srgb, var(--ok) 9%, #ffffff);
   border-color: color-mix(in srgb, var(--ok) 30%, transparent);
 }
+
+/* =========================================================
+   v2.29.0 🏦 급여 계좌 · 💸 가불/선지급 · 📅 공휴일 표시 · 📋 패치노트
+   ========================================================= */
+
+
+/* 관리자 전체 출퇴근 달력 접힌 헤더 — 긴 요약(공제·가불·실수령)이 제목을 밀어내지 않게 줄바꿈 허용 */
+.admin-all-att > summary { flex-wrap: wrap; row-gap: 2px; }
+.admin-all-att-title { flex: 0 0 auto; white-space: nowrap; }
+.admin-all-att-sub { flex: 1 1 auto; min-width: 0; margin-left: auto; text-align: right; white-space: normal; overflow-wrap: anywhere; line-height: 1.35; }
+
+/* ---------- 📅 공휴일: 출퇴근 달력 ---------- */
+.att-cal-cell.is-holiday .att-cal-day,
+.att-cal-cell.no-record.is-holiday:not(.is-today):not(.is-selected) .att-cal-day {
+  color: #F87171; opacity: 1; font-weight: 800;
+}
+.att-cal-cell.is-holiday.is-future .att-cal-day { opacity: 0.5; }
+.att-cal-cell.is-holiday:not(.has-record) { background: color-mix(in srgb, #F87171 9%, transparent); }
+.att-cal-holiday-tag {
+  display: block; max-width: 100%; font-size: 8.5px; font-weight: 800; line-height: 1.1;
+  color: #F87171; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  letter-spacing: -0.04em; text-align: center;
+}
+.att-cal-holiday-tag.is-sub { color: #FB923C; }
+.att-cal-detail-head-main { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.att-cal-holiday-badge {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px;
+  background: rgba(248, 113, 113, 0.16); border: 1px solid rgba(248, 113, 113, 0.42); color: #FCA5A5;
+  font-size: 10px; font-weight: 800; white-space: nowrap;
+}
+.att-cal-holiday-badge.is-sub { color: #FDBA74; border-color: rgba(251, 146, 60, 0.45); background: rgba(251, 146, 60, 0.14); }
+body.bt-mobile .att-cal-holiday-tag { font-size: 8px; }
+body.bt-mobile .att-cal-holiday-badge { height: 19px; padding: 0 7px; font-size: 9.5px; }
+
+/* ---------- 📅 공휴일: 매출 달력 ---------- */
+.sales-cal-cell.is-holiday .sales-cal-day,
+.sales-cal-cell.no-data.is-holiday .sales-cal-day { color: #F87171; opacity: 1; font-weight: 800; }
+.sales-cal-cell.is-holiday:not(.has-data) { background: rgba(248, 113, 113, 0.07); }
+.sales-cal-holiday-tag {
+  display: block; max-width: 100%; font-size: 8px; font-weight: 800; line-height: 1.1;
+  color: #F87171; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; letter-spacing: -0.04em;
+}
+.sales-cal-holiday-tag.is-sub { color: #FB923C; }
+.sales-cal-detail-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.sales-cal-holiday-badge {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px;
+  background: rgba(248, 113, 113, 0.16); border: 1px solid rgba(248, 113, 113, 0.42); color: #FCA5A5;
+  font-size: 10px; font-weight: 800; white-space: nowrap;
+}
+.sales-cal-holiday-badge.is-sub { color: #FDBA74; border-color: rgba(251, 146, 60, 0.45); background: rgba(251, 146, 60, 0.14); }
+
+/* ---------- 🏦 급여 계좌 · 💸 가불/선지급 (관리자 회원 행) ---------- */
+.role-bank, .role-adv {
+  flex: 1 1 100%; min-width: 0; margin-top: 2px; padding-top: 6px;
+  border-top: 1px dashed var(--line); display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px;
+}
+.role-bank-toggle, .role-adv-toggle { height: 26px; padding: 0 8px; font-size: 10.5px; white-space: nowrap; }
+.role-bank-badge {
+  display: inline-flex; align-items: center; height: 16px; padding: 0 6px; border-radius: 999px;
+  background: var(--ok-soft); color: var(--ok); font-size: 9.5px; font-weight: 800; white-space: nowrap;
+}
+.role-adv-badge {
+  display: inline-flex; align-items: center; height: 16px; padding: 0 6px; border-radius: 999px;
+  background: rgba(248, 113, 113, 0.16); color: #FCA5A5; font-size: 9.5px; font-weight: 800;
+  white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.role-bank-panel, .role-adv-panel {
+  flex: 1 1 100%; min-width: 0; margin-top: 2px; padding: 7px 8px; border-radius: 8px;
+  background: var(--surface); border: 1px solid var(--line);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.role-bank-saved { font-size: 11.5px; font-weight: 800; color: var(--ink); overflow-wrap: anywhere; }
+.role-bank-name { color: var(--ink-2); }
+.role-bank-number { font-variant-numeric: tabular-nums; letter-spacing: 0.02em; color: var(--amber-ink); }
+.role-bank-holder, .role-bank-note { font-weight: 700; color: var(--muted); font-size: 10.5px; }
+.role-bank-acts, .role-bank-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+.role-bank-act { height: 26px; padding: 0 8px; font-size: 10.5px; white-space: nowrap; }
+.role-bank-empty, .role-adv-empty { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.role-bank-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; min-width: 0; }
+.role-bank-input { height: 28px; padding: 0 7px; font-size: 11.5px; width: 100%; min-width: 0; }
+.role-bank-btns { grid-column: 1 / -1; }
+.role-bank-save, .role-bank-del { height: 28px; padding: 0 10px; font-size: 11px; white-space: nowrap; }
+.role-adv-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.role-adv-title { font-size: 11px; font-weight: 800; color: var(--ink-2); }
+.role-adv-sum { font-size: 11px; font-weight: 800; color: #FCA5A5; font-variant-numeric: tabular-nums; }
+.role-adv-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.role-adv-item {
+  display: flex; align-items: center; gap: 4px 6px; flex-wrap: wrap; padding: 4px 6px; border-radius: 6px;
+  background: var(--surface-2); font-size: 11px; min-width: 0;
+}
+.role-adv-date { font-weight: 800; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.role-adv-amt { font-weight: 800; color: #FCA5A5; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.role-adv-memo { color: var(--muted); font-size: 10.5px; overflow-wrap: anywhere; min-width: 0; flex: 1 1 60px; }
+.role-adv-del { margin-left: auto; height: 24px; padding: 0 7px; font-size: 10px; white-space: nowrap; }
+.role-adv-form { display: grid; grid-template-columns: 116px 96px minmax(0, 1fr) auto; gap: 5px; align-items: center; min-width: 0; }
+.role-adv-input { height: 28px; padding: 0 6px; font-size: 11px; width: 100%; min-width: 0; }
+.role-adv-add { height: 28px; padding: 0 10px; font-size: 11px; white-space: nowrap; }
+body.bt-mobile .role-bank-form { grid-template-columns: minmax(0, 1fr); }
+body.bt-mobile .role-adv-form { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+body.bt-mobile .role-adv-add { grid-column: 1 / -1; }
+@media (max-width: 480px) {
+  .role-bank-form { grid-template-columns: minmax(0, 1fr); }
+  .role-adv-form { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .role-adv-add { grid-column: 1 / -1; }
+}
+
+/* ---------- 🧾 급여명세서: 가불 차감 · 마이너스 실수령 ---------- */
+.payslip-sheet .ps-amount tr.is-advance th, .payslip-sheet .ps-amount tr.is-advance td { background: #FFF7ED; color: #9A3412; font-weight: 900; }
+.payslip-sheet .ps-amount tr.is-net.is-negative th, .payslip-sheet .ps-amount tr.is-net.is-negative td { background: #7F1D1D; color: #ffffff; }
+.payslip-sheet .ps-negative-note {
+  margin-top: 6px; padding: 6px 8px; border-radius: 6px; background: #FEF2F2; border: 1px solid #FECACA;
+  color: #B91C1C; font-size: 10px; font-weight: 800; line-height: 1.45; overflow-wrap: anywhere;
+}
+.payslip-sheet .ps-advances td:nth-child(2) { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* ---------- 📋 업데이트 변경 내역(패치노트) ---------- */
+.footer-version-btn, .sb-ver-btn { cursor: pointer; font-family: inherit; }
+.footer-version-btn:hover, .footer-version-btn:focus-visible { border-color: var(--brand); color: var(--brand-ink); }
+.footer-version-btn:active { transform: scale(0.96); }
+.patchnotes-dialog {
+  width: min(620px, 100%); max-width: 620px; max-height: 88vh; padding: 0;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.patchnotes-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 10px 12px; border-bottom: 1px solid var(--line); background: var(--surface-2);
+}
+.patchnotes-title { margin: 0; font-size: 15px; font-weight: 800; color: var(--ink); }
+.patchnotes-scroll { overflow: auto; padding: 10px 12px 14px; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.pn-card { padding: 10px 11px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); min-width: 0; }
+.pn-card.is-latest { border-color: color-mix(in srgb, var(--brand) 45%, var(--line)); background: var(--brand-soft); }
+.pn-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.pn-ver { font-size: 13px; font-weight: 900; color: var(--ink); letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+.pn-date { font-size: 10.5px; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pn-latest-badge {
+  display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: 999px;
+  background: var(--brand); color: #ffffff; font-size: 9.5px; font-weight: 800;
+}
+.pn-title { margin-top: 3px; font-size: 12px; font-weight: 800; color: var(--ink-2); overflow-wrap: anywhere; }
+.pn-tags { margin-top: 4px; display: flex; gap: 4px; flex-wrap: wrap; }
+.pn-tag {
+  font-size: 10px; font-weight: 800; color: var(--brand-ink); background: var(--brand-soft);
+  border: 1px solid color-mix(in srgb, var(--brand) 30%, transparent); border-radius: 999px; padding: 1px 6px;
+}
+.pn-items { margin: 6px 0 0; padding-left: 16px; display: flex; flex-direction: column; gap: 4px; }
+.pn-items li { font-size: 11.5px; line-height: 1.5; color: var(--ink-2); overflow-wrap: anywhere; word-break: keep-all; }
+body.bt-mobile .patchnotes-dialog { max-height: 90vh; }
+body.bt-mobile .pn-items li { font-size: 11px; }
+@media (max-width: 360px) {
+  .patchnotes-scroll { padding: 8px; }
+  .pn-items li { font-size: 10.5px; }
+  .role-adv-form { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ---------- 라이트 테마 ---------- */
+:root[data-theme="light"] .att-cal-cell.is-holiday .att-cal-day,
+:root[data-theme="light"] .att-cal-cell.no-record.is-holiday:not(.is-today):not(.is-selected) .att-cal-day,
+:root[data-theme="light"] .att-cal-holiday-tag { color: #DC2626; }
+:root[data-theme="light"] .att-cal-holiday-badge { background: #FEE2E2; border-color: #FCA5A5; color: #B91C1C; }
+:root[data-theme="light"] .sales-cal-cell.is-holiday .sales-cal-day,
+:root[data-theme="light"] .sales-cal-cell.no-data.is-holiday .sales-cal-day,
+:root[data-theme="light"] .sales-cal-holiday-tag { color: #DC2626; }
+:root[data-theme="light"] .sales-cal-holiday-badge { background: #FEE2E2; border-color: #FCA5A5; color: #B91C1C; }
+:root[data-theme="light"] .role-adv-badge { background: #FEE2E2; color: #B91C1C; }
+:root[data-theme="light"] .role-adv-amt, :root[data-theme="light"] .role-adv-sum { color: #B91C1C; }
+

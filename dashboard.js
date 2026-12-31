@@ -25,6 +25,105 @@
   const NO_DATA_NOTICE = '아직 등록된 정산 데이터가 없어요.';
   const ERROR_NOTICE = '대시보드 데이터를 불러오지 못했어요. 잠시 후 새로고침해 주세요.';
 
+  /* ===================== v2.29.0 📅 한국 법정 공휴일 · 대체공휴일 (2026~2028) =====================
+     · 관공서의 공휴일에 관한 규정(2026-05-11 시행 개정 포함: 노동절·제헌절 공휴일)과
+       우주항공청 월력요항 · 한국천문연구원 특일 정보를 대조한 날짜입니다.
+     · [이름, 종류, 대체 원공휴일] — 종류: 'public'(공휴일) · 'substitute'(대체공휴일) · 'election'(선거일)
+     · 매출 달력(dashboard.js) · 출퇴근 달력(app.js) · 예약 마감·오픈(store-control.js) 이 같은
+       window.getKrHoliday(dateStr) 헬퍼 하나를 씁니다. */
+  const KR_HOLIDAYS = {
+    /* ---------- 2026 ---------- */
+    '2026-01-01': ['신정', 'public'],
+    '2026-02-16': ['설날 연휴', 'public'],
+    '2026-02-17': ['설날', 'public'],
+    '2026-02-18': ['설날 연휴', 'public'],
+    '2026-03-01': ['삼일절', 'public'],
+    '2026-03-02': ['대체공휴일', 'substitute', '삼일절'],
+    '2026-05-01': ['노동절', 'public'],
+    '2026-05-05': ['어린이날', 'public'],
+    '2026-05-24': ['부처님오신날', 'public'],
+    '2026-05-25': ['대체공휴일', 'substitute', '부처님오신날'],
+    '2026-06-03': ['전국동시지방선거일', 'election'],
+    '2026-06-06': ['현충일', 'public'],
+    '2026-07-17': ['제헌절', 'public'],
+    '2026-08-15': ['광복절', 'public'],
+    '2026-08-17': ['대체공휴일', 'substitute', '광복절'],
+    '2026-09-24': ['추석 연휴', 'public'],
+    '2026-09-25': ['추석', 'public'],
+    '2026-09-26': ['추석 연휴', 'public'],
+    '2026-10-03': ['개천절', 'public'],
+    '2026-10-05': ['대체공휴일', 'substitute', '개천절'],
+    '2026-10-09': ['한글날', 'public'],
+    '2026-12-25': ['성탄절', 'public'],
+    /* ---------- 2027 ---------- */
+    '2027-01-01': ['신정', 'public'],
+    '2027-02-06': ['설날 연휴', 'public'],
+    '2027-02-07': ['설날', 'public'],
+    '2027-02-08': ['설날 연휴', 'public'],
+    '2027-02-09': ['대체공휴일', 'substitute', '설날'],
+    '2027-03-01': ['삼일절', 'public'],
+    '2027-05-01': ['노동절', 'public'],
+    '2027-05-03': ['대체공휴일', 'substitute', '노동절'],
+    '2027-05-05': ['어린이날', 'public'],
+    '2027-05-13': ['부처님오신날', 'public'],
+    '2027-06-06': ['현충일', 'public'],
+    '2027-07-17': ['제헌절', 'public'],
+    '2027-07-19': ['대체공휴일', 'substitute', '제헌절'],
+    '2027-08-15': ['광복절', 'public'],
+    '2027-08-16': ['대체공휴일', 'substitute', '광복절'],
+    '2027-09-14': ['추석 연휴', 'public'],
+    '2027-09-15': ['추석', 'public'],
+    '2027-09-16': ['추석 연휴', 'public'],
+    '2027-10-03': ['개천절', 'public'],
+    '2027-10-04': ['대체공휴일', 'substitute', '개천절'],
+    '2027-10-09': ['한글날', 'public'],
+    '2027-10-11': ['대체공휴일', 'substitute', '한글날'],
+    '2027-12-25': ['성탄절', 'public'],
+    '2027-12-27': ['대체공휴일', 'substitute', '성탄절'],
+    /* ---------- 2028 ---------- */
+    '2028-01-01': ['신정', 'public'],
+    '2028-01-26': ['설날 연휴', 'public'],
+    '2028-01-27': ['설날', 'public'],
+    '2028-01-28': ['설날 연휴', 'public'],
+    '2028-03-01': ['삼일절', 'public'],
+    '2028-04-12': ['국회의원선거일', 'election'],
+    '2028-05-01': ['노동절', 'public'],
+    '2028-05-02': ['부처님오신날', 'public'],
+    '2028-05-05': ['어린이날', 'public'],
+    '2028-06-06': ['현충일', 'public'],
+    '2028-07-17': ['제헌절', 'public'],
+    '2028-08-15': ['광복절', 'public'],
+    '2028-10-02': ['추석 연휴', 'public'],
+    '2028-10-03': ['추석·개천절', 'public'],
+    '2028-10-04': ['추석 연휴', 'public'],
+    '2028-10-05': ['대체공휴일', 'substitute', '추석'],
+    '2028-10-09': ['한글날', 'public'],
+    '2028-12-25': ['성탄절', 'public'],
+  };
+  const KR_HOLIDAY_SHORT = {
+    '설날 연휴': '설', '추석 연휴': '추석', '부처님오신날': '부처님',
+    '전국동시지방선거일': '선거', '국회의원선거일': '선거', '대체공휴일': '대체', '추석·개천절': '추석'
+  };
+  /* dateStr 'YYYY-MM-DD' → { date, name, kind, base, label, short } 또는 null */
+  function getKrHoliday(dateStr) {
+    const s = String(dateStr == null ? '' : dateStr).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+    const e = Object.prototype.hasOwnProperty.call(KR_HOLIDAYS, s) ? KR_HOLIDAYS[s] : null;
+    if (!e) return null;
+    const name = e[0];
+    const kind = e[1];
+    const base = e[2] || '';
+    return {
+      date: s,
+      name,
+      kind,
+      base,
+      label: (kind === 'substitute' && base) ? `대체공휴일 (${base})` : name,
+      short: kind === 'substitute' ? '대체' : (KR_HOLIDAY_SHORT[name] || name)
+    };
+  }
+  window.getKrHoliday = getKrHoliday;
+
   let DATA = null;
 
   /* ===================== v2.23.0 🏦 입금 완료 체크 · 메모 =====================
@@ -1366,16 +1465,22 @@
       const dateStr = `${ym}-${String(day).padStart(2, '0')}`;
       const rec = map.get(dateStr);
       const wd = new Date(Date.UTC(yy, mm - 1, day)).getUTCDay();
+      const hol = getKrHoliday(dateStr); // v2.29.0 📅 공휴일·대체공휴일
       const cls = ['sales-cal-cell', rec ? 'has-data' : 'no-data'];
+      if (hol) cls.push('is-holiday');
       if (dateStr === today) cls.push('is-today');
       if (dateStr === CAL_STATE.selected) cls.push('is-selected');
       if (dateStr > today) cls.push('is-future');
       const cell = el(rec ? 'button' : 'div', cls.join(' '));
+      if (hol) {
+        cell.dataset.salesHoliday = hol.name;
+        cell.title = `${mm}월 ${day}일 · ${hol.label}`;
+      }
       if (rec) {
         cell.type = 'button';
         cell.dataset.date = dateStr;
         cell.setAttribute('aria-pressed', dateStr === CAL_STATE.selected ? 'true' : 'false');
-        cell.setAttribute('aria-label', `${mm}월 ${day}일 ${CAL_WEEKDAYS[wd]}요일 ${fmtWon(rec.totalAmount)} ${fmtNum(rec.totalOrders)}건`);
+        cell.setAttribute('aria-label', `${mm}월 ${day}일 ${CAL_WEEKDAYS[wd]}요일 ${fmtWon(rec.totalAmount)} ${fmtNum(rec.totalOrders)}건${hol ? ` · ${hol.label}` : ''}`);
         cell.addEventListener('click', () => {
           CAL_STATE.selected = dateStr;
           refreshSalesCalendarBlock();
@@ -1384,6 +1489,7 @@
         cell.setAttribute('aria-disabled', 'true');
       }
       cell.append(el('span', 'sales-cal-day', String(day)));
+      if (hol) cell.append(el('span', 'sales-cal-holiday-tag' + (hol.kind === 'substitute' ? ' is-sub' : ''), hol.short));
       if (rec) {
         cell.append(el('span', 'sales-cal-amt' + (rec.totalAmount <= 0 ? ' is-zero' : ''), fmtCalShort(rec.totalAmount)));
         const bar = el('span', 'sales-cal-bar');
@@ -1418,6 +1524,13 @@
       const wd = new Date(Date.UTC(sp.y, sp.m - 1, sp.d)).getUTCDay();
       const head = el('div', 'sales-cal-detail-head');
       head.append(el('strong', null, `${sp.m}월 ${sp.d}일 (${CAL_WEEKDAYS[wd]})`));
+      const selHol = getKrHoliday(sel); // v2.29.0 📅 공휴일 배지
+      if (selHol) {
+        const hb = el('span', 'sales-cal-holiday-badge' + (selHol.kind === 'substitute' ? ' is-sub' : ''), `🔴 ${selHol.label}`);
+        hb.dataset.salesHoliday = selHol.name;
+        hb.title = selHol.label;
+        head.append(hb);
+      }
       detail.append(head);
       const rec = map.get(sel);
       if (rec) {
@@ -1893,7 +2006,7 @@
   }
 
   window.BOSS_DASHBOARD = {
-    version: '2.28.1',
+    version: '2.29.0',
     setupNotice: SETUP_NOTICE,
     loadingNotice: LOADING_NOTICE,
     expiredNotice: EXPIRED_NOTICE,
@@ -1930,7 +2043,7 @@
     depositChecks: () => Object.assign({}, DEPOSIT_CHECKS),
     reloadDepositChecks: () => { DEPOSIT_CHECKS = loadDepositChecks(); return Object.assign({}, DEPOSIT_CHECKS); }
   };
-  window.__BOSS_TALK_DASH__ = { version: '2.28.1', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE), mainSummary: () => (document.getElementById('mainSalesSummary') || {}).textContent || '', calendar: () => ({ hasData: Boolean(CAL), days: CAL ? CAL.days.length : 0, today: CAL ? CAL.today : null, ym: CAL_STATE.ym, selected: CAL_STATE.selected }), est: () => ({ baemin: { rate: estRateOf('baemin'), pct: fmtEstPct(estRateOf('baemin')) }, coupang: { rate: estRateOf('coupang'), pct: fmtEstPct(estRateOf('coupang')) } }) };
+  window.__BOSS_TALK_DASH__ = { version: '2.29.0', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE), mainSummary: () => (document.getElementById('mainSalesSummary') || {}).textContent || '', calendar: () => ({ hasData: Boolean(CAL), days: CAL ? CAL.days.length : 0, today: CAL ? CAL.today : null, ym: CAL_STATE.ym, selected: CAL_STATE.selected }), holiday: (d) => getKrHoliday(d), est: () => ({ baemin: { rate: estRateOf('baemin'), pct: fmtEstPct(estRateOf('baemin')) }, coupang: { rate: estRateOf('coupang'), pct: fmtEstPct(estRateOf('coupang')) } }) };
 
   /* 시작 상태: 데이터 로드 전 — 로딩 안내 문구 */
   clearData();

@@ -2313,3 +2313,13 @@ body.bt-mobile .home-preset-btn { flex: 1 1 calc(50% - 6px); }
 .home-sched-banner[hidden] { display: none !important; }
 .home-sched-banner:hover { filter: brightness(1.06); }
 .home-sched-banner:active { transform: scale(0.99); }
+
+/* v2.29.0 📋 사이드바 버전 배지 = 패치노트 버튼 (버튼 기본 스타일 리셋) */
+.sb-ver-btn {
+  appearance: none; -webkit-appearance: none; border: 0; background: transparent;
+  font-family: inherit; font-size: 10px; color: var(--faint); text-align: left; cursor: pointer;
+  border-radius: 6px; padding: 2px 8px; min-width: 0; margin: 0;
+}
+.sb-ver-btn:hover, .sb-ver-btn:focus-visible { color: var(--ink-2); background: var(--surface-2); }
+.sb-ver-btn:active { transform: scale(0.98); }
+

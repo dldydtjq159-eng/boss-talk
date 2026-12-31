@@ -49,7 +49,7 @@
 
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
   // v2.16.0 새 버전 자동 알림 배너 — 이 스크립트가 실행 중인 버전과 배포된 index.html 의 버전을 비교합니다
-  const APP_VERSION = '2.28.1';
+  const APP_VERSION = '2.29.0';
 
   /* ===================== 게시판(카테고리) =====================
      · 고정 시스템 탭: 전체 / 원가율 계산 / 매장 ON·OFF / 배민 / 쿠팡 / 자료실 (삭제 불가)
@@ -540,6 +540,9 @@
     // v2.28.0: 급여 설정(미리보기 저장소) · 출퇴근 달력 접기/펼치기 상태
     payroll: 'bossTalk.payroll.v1',
     attCalOpen: 'bossTalk.attCalOpen.v1',
+    // v2.29.0: 급여 계좌정보 · 가불/선지급 (미리보기 저장소)
+    bankInfo: 'bossTalk.bankInfo.v1',
+    advances: 'bossTalk.advances.v1',
     signupCodes: 'bossTalk.signupCodes.v1',
     notices: 'bossTalk.notices.v1',
     // v2.25.0: 🔄 자동 새로고침 · 📌 안 읽은 새 글 배지 · 🌙 방해금지 시간 · 🔍 최근 검색어
@@ -1818,6 +1821,51 @@
     if (id === ADMIN_ID) return attPayrollNormalize({});
     const acc = previewAccounts.read().find((a) => a.userId === id);
     return attPayrollNormalize(acc || {});
+  }
+  /* v2.29.0 🏦 미리보기 급여 계좌정보 — { account_id: { bank_name, account_number, account_holder, note, updated_at, updated_by } }
+     (서버에서는 accounts 와 분리된 RLS 잠금 테이블 public.account_bank_info) */
+  const previewBankInfo = {
+    read() {
+      try {
+        const raw = localStorage.getItem(LS.bankInfo);
+        const o = raw ? JSON.parse(raw) : {};
+        return (o && typeof o === 'object' && !Array.isArray(o)) ? o : {};
+      } catch (e) { return {}; }
+    },
+    write(map) {
+      try { localStorage.setItem(LS.bankInfo, JSON.stringify(map || {})); } catch (e) { /* 무시 */ }
+    }
+  };
+  /* v2.29.0 💸 미리보기 가불·선지급 — [{ id, account_id, advance_date, amount, memo, created_at, created_by }] */
+  const previewAdvances = {
+    read() {
+      try {
+        const raw = localStorage.getItem(LS.advances);
+        const arr = raw ? JSON.parse(raw) : [];
+        return Array.isArray(arr) ? arr : [];
+      } catch (e) { return []; }
+    },
+    write(list) {
+      try { localStorage.setItem(LS.advances, JSON.stringify(Array.isArray(list) ? list : [])); } catch (e) { /* 무시 */ }
+    }
+  };
+  function previewNickOf(uid) {
+    const id = normalizeUserId(uid);
+    if (id === ADMIN_ID) return ADMIN_NICKNAME;
+    const acc = previewAccounts.read().find((a) => a.userId === id);
+    return (acc && acc.nickname) || id;
+  }
+  function previewAdvanceRow(a) {
+    return {
+      id: Number(a && a.id) || 0,
+      account_id: a && a.account_id,
+      nickname: previewNickOf(a && a.account_id),
+      advance_date: String((a && a.advance_date) || '').slice(0, 10),
+      amount: Math.max(0, Math.round(Number(a && a.amount) || 0)),
+      memo: (a && a.memo) || '',
+      created_at: (a && a.created_at) || null,
+      created_by: (a && a.created_by) || ''
+    };
   }
   const previewSignupCodes = {
     read() {
@@ -3272,6 +3320,113 @@
       return { ok: true, id: Number(id) };
     },
 
+    /* ----- v2.29.0 🏦 급여 계좌정보 · 💸 가불/선지급 (미리보기 = localStorage) ----- */
+    async getAccountBankInfoAsAdmin(session, accountId) {
+      const sess = session || state.session;
+      if (!sess || (sess.role !== 'admin' && !isOwnerId(sess.userId))) return { ok: false, reason: 'forbidden' };
+      const target = accountId ? normalizeUserId(accountId) : '';
+      const map = previewBankInfo.read();
+      const items = Object.keys(map)
+        .filter((id) => !target || id === target)
+        .sort()
+        .map((id) => Object.assign({ account_id: id }, map[id]));
+      const by = {};
+      items.forEach((it) => { by[it.account_id] = it; });
+      return { ok: true, items, by_account: by, count: items.length };
+    },
+    async setAccountBankInfoAsAdmin(session, accountId, bankName, accountNumber, accountHolder, note) {
+      const sess = session || state.session;
+      if (!sess || (sess.role !== 'admin' && !isOwnerId(sess.userId))) return { ok: false, reason: 'forbidden' };
+      const target = normalizeUserId(accountId);
+      if (!target) return { ok: false, reason: 'not_found' };
+      const exists = target === ADMIN_ID || previewAccounts.read().some((a) => a.userId === target);
+      if (!exists) return { ok: false, reason: 'not_found' };
+      const bank = String(bankName == null ? '' : bankName).trim().slice(0, 40);
+      const num = String(accountNumber == null ? '' : accountNumber).replace(/[^0-9]/g, '');
+      const holder = String(accountHolder == null ? '' : accountHolder).trim().slice(0, 40);
+      const memo = String(note == null ? '' : note).trim().slice(0, 200);
+      if (!bank) return { ok: false, reason: 'invalid_bank_name' };
+      if (num.length < 6 || num.length > 20) return { ok: false, reason: 'invalid_account_number' };
+      const map = previewBankInfo.read();
+      map[target] = {
+        bank_name: bank, account_number: num, account_holder: holder, note: memo,
+        updated_at: new Date().toISOString(), updated_by: normalizeUserId(sess.userId)
+      };
+      previewBankInfo.write(map);
+      return { ok: true, item: Object.assign({ account_id: target }, map[target]) };
+    },
+    async deleteAccountBankInfoAsAdmin(session, accountId) {
+      const sess = session || state.session;
+      if (!sess || (sess.role !== 'admin' && !isOwnerId(sess.userId))) return { ok: false, reason: 'forbidden' };
+      const target = normalizeUserId(accountId);
+      const map = previewBankInfo.read();
+      if (!target || !map[target]) return { ok: false, reason: 'not_found' };
+      delete map[target];
+      previewBankInfo.write(map);
+      return { ok: true, account_id: target, deleted: true };
+    },
+    async listPayrollAdvancesAsAdmin(session, month, accountId) {
+      const sess = session || state.session;
+      if (!sess || (sess.role !== 'admin' && !isOwnerId(sess.userId))) return { ok: false, reason: 'forbidden' };
+      const m = month ? String(month).trim() : null;
+      if (m && !/^\d{4}-(0[1-9]|1[0-2])$/.test(m)) return { ok: false, reason: 'invalid_month' };
+      const target = accountId ? normalizeUserId(accountId) : '';
+      const list = previewAdvances.read()
+        .filter((a) => (!m || String(a.advance_date || '').slice(0, 7) === m) && (!target || a.account_id === target))
+        .sort((a, b) => String(b.advance_date || '').localeCompare(String(a.advance_date || '')) || (Number(b.id) || 0) - (Number(a.id) || 0));
+      const items = list.map(previewAdvanceRow);
+      const by = {};
+      let total = 0;
+      items.forEach((it) => { by[it.account_id] = (by[it.account_id] || 0) + it.amount; total += it.amount; });
+      return { ok: true, month: m, items, by_account: by, total, count: items.length };
+    },
+    async addPayrollAdvanceAsAdmin(session, accountId, advanceDate, amount, memo) {
+      const sess = session || state.session;
+      if (!sess || (sess.role !== 'admin' && !isOwnerId(sess.userId))) return { ok: false, reason: 'forbidden' };
+      const target = normalizeUserId(accountId);
+      if (!target) return { ok: false, reason: 'not_found' };
+      const exists = target === ADMIN_ID || previewAccounts.read().some((a) => a.userId === target);
+      if (!exists) return { ok: false, reason: 'not_found' };
+      const date = String(advanceDate == null ? '' : advanceDate).slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { ok: false, reason: 'invalid_date' };
+      const amt = Number(amount);
+      if (!Number.isFinite(amt) || Math.round(amt) !== amt || amt <= 0 || amt > 100000000) return { ok: false, reason: 'invalid_amount' };
+      const list = previewAdvances.read();
+      const nextId = list.reduce((mx, a) => Math.max(mx, Number(a.id) || 0), 0) + 1;
+      const rec = {
+        id: nextId, account_id: target, advance_date: date, amount: amt,
+        memo: String(memo == null ? '' : memo).trim().slice(0, 200),
+        created_at: new Date().toISOString(), created_by: normalizeUserId(sess.userId)
+      };
+      list.push(rec);
+      previewAdvances.write(list);
+      return { ok: true, id: nextId, item: previewAdvanceRow(rec) };
+    },
+    async deletePayrollAdvanceAsAdmin(session, id) {
+      const sess = session || state.session;
+      if (!sess || (sess.role !== 'admin' && !isOwnerId(sess.userId))) return { ok: false, reason: 'forbidden' };
+      const list = previewAdvances.read();
+      const idx = list.findIndex((a) => String(a.id) === String(id));
+      if (idx < 0) return { ok: false, reason: 'not_found' };
+      const rec = list[idx];
+      list.splice(idx, 1);
+      previewAdvances.write(list);
+      return { ok: true, id: Number(id), account_id: rec.account_id, amount: Number(rec.amount) || 0 };
+    },
+    async listMyPayrollAdvancesAs(session, month) {
+      const sess = session || state.session;
+      const uid = normalizeUserId(sess && sess.userId);
+      if (!uid) return { ok: false, reason: 'invalid_token' };
+      const m = (month ? String(month).trim() : '') || kstTodayStr().slice(0, 7);
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(m)) return { ok: false, reason: 'invalid_month' };
+      const items = previewAdvances.read()
+        .filter((a) => a.account_id === uid && String(a.advance_date || '').slice(0, 7) === m)
+        .sort((a, b) => String(a.advance_date || '').localeCompare(String(b.advance_date || '')) || (Number(a.id) || 0) - (Number(b.id) || 0))
+        .map(previewAdvanceRow);
+      const total = items.reduce((s, a) => s + a.amount, 0);
+      return { ok: true, month: m, account_id: uid, items, total, count: items.length };
+    },
+
     /* ----- v2.24.0 🛡️ 로그인 기기 목록 (미리보기: 이 브라우저 1대) ----- */
     async listMySessions(session) {
       const sess = session || state.session;
@@ -4546,6 +4701,107 @@
       }
     },
 
+    /* ----- v2.29.0 🏦 급여 계좌정보 · 💸 가불/선지급 (관리자/본인 RPC) ----- */
+    async getAccountBankInfoAsAdmin(token, accountId) {
+      if (!token) return { ok: false, reason: 'forbidden' };
+      try {
+        const body = { p_token: String(token) };
+        if (accountId) body.p_account_id = String(accountId);
+        const data = await sbRequest('/rest/v1/rpc/get_account_bank_info_as_admin', { method: 'POST', prefer: 'return=representation', body });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+    async setAccountBankInfoAsAdmin(token, accountId, bankName, accountNumber, accountHolder, note) {
+      if (!token) return { ok: false, reason: 'forbidden' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/set_account_bank_info_as_admin', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: {
+            p_token: String(token),
+            p_account_id: String(accountId || ''),
+            p_bank_name: String(bankName == null ? '' : bankName),
+            p_account_number: String(accountNumber == null ? '' : accountNumber),
+            p_account_holder: String(accountHolder == null ? '' : accountHolder),
+            p_note: String(note == null ? '' : note)
+          }
+        });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+    async deleteAccountBankInfoAsAdmin(token, accountId) {
+      if (!token) return { ok: false, reason: 'forbidden' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/delete_account_bank_info_as_admin', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: { p_token: String(token), p_account_id: String(accountId || '') }
+        });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+    async listPayrollAdvancesAsAdmin(token, month, accountId) {
+      if (!token) return { ok: false, reason: 'forbidden' };
+      try {
+        const body = { p_token: String(token) };
+        if (month) body.p_month = String(month);
+        if (accountId) body.p_account_id = String(accountId);
+        const data = await sbRequest('/rest/v1/rpc/list_payroll_advances_as_admin', { method: 'POST', prefer: 'return=representation', body });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+    async addPayrollAdvanceAsAdmin(token, accountId, advanceDate, amount, memo) {
+      if (!token) return { ok: false, reason: 'forbidden' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/add_payroll_advance_as_admin', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: {
+            p_token: String(token),
+            p_account_id: String(accountId || ''),
+            p_advance_date: String(advanceDate || ''),
+            p_amount: Math.round(Number(amount) || 0),
+            p_memo: String(memo == null ? '' : memo)
+          }
+        });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+    async deletePayrollAdvanceAsAdmin(token, id) {
+      if (!token) return { ok: false, reason: 'forbidden' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/delete_payroll_advance_as_admin', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: { p_token: String(token), p_id: Number(id) }
+        });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+    async listMyPayrollAdvancesAs(token, month) {
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const body = { p_token: String(token) };
+        if (month) body.p_month = String(month);
+        const data = await sbRequest('/rest/v1/rpc/list_my_payroll_advances_as', { method: 'POST', prefer: 'return=representation', body });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+
     async listMySessions(token) {
       if (!token) return { ok: false, reason: 'invalid_token' };
       try {
@@ -5202,6 +5458,14 @@
     // v2.28.0 💰 급여 · 출퇴근 수정 · 급여명세서
     attPayEdit: null,
     payslip: null,
+    // v2.29.0 🏦 급여 계좌 · 💸 가불/선지급 · 📋 패치노트
+    adminBankInfo: {},
+    bankOpen: null,
+    bankReveal: null,
+    adminAdvances: null,
+    advOpen: null,
+    myAdvances: null,
+    patchNotesOpen: false,
     mySessions: null,
     mySessionsLoading: false,
     mySessionsError: '',
@@ -5373,6 +5637,13 @@
       state.adminAllAtt = { open: attCalOpenOf('adminAll', false), ym: null, selected: null, items: [], loading: false, error: '', loaded: false, payrollByAccount: {}, byAccount: [] };
       state.attPayEdit = null;
       state.payslip = null;
+      // v2.29.0 계정 전환 시 급여 계좌·가불 상태 비움
+      state.adminBankInfo = {};
+      state.bankOpen = null;
+      state.bankReveal = null;
+      state.adminAdvances = null;
+      state.advOpen = null;
+      state.myAdvances = null;
       selfAttCalSeq += 1;
       adminAllAttSeq += 1;
       Object.keys(adminMemberAttSeq).forEach((k) => { adminMemberAttSeq[k] += 1; });
@@ -7202,6 +7473,58 @@
   function fmtWon(n) {
     return `${Math.round(Number(n) || 0).toLocaleString('ko-KR')}원`;
   }
+  /* v2.29.0 📅 공휴일 공용 헬퍼 — dashboard.js 가 window.getKrHoliday 로 등록한 한국 법정 공휴일·대체공휴일 조회 */
+  function krHolidayOf(dateStr) {
+    try {
+      return (typeof window.getKrHoliday === 'function') ? window.getKrHoliday(dateStr) : null;
+    } catch (e) { return null; }
+  }
+  /* v2.29.0 🏦 급여 계좌번호 — 평상시에는 끝 4자리만 보이게 마스킹합니다. 예: 국민 ****-**-**1234 */
+  function maskBankAccountNumber(num) {
+    const digits = String(num == null ? '' : num).replace(/[^0-9]/g, '');
+    if (!digits) return '';
+    if (digits.length <= 4) return '****';
+    return `****-**-**${digits.slice(-4)}`;
+  }
+  function formatBankAccountNumber(num) {
+    const digits = String(num == null ? '' : num).replace(/[^0-9]/g, '');
+    if (!digits) return '';
+    const parts = [];
+    for (let i = 0; i < digits.length; i += 4) parts.push(digits.slice(i, i + 4));
+    return parts.join('-');
+  }
+  function fallbackCopyText(text) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = String(text == null ? '' : text);
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-1000px';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand && document.execCommand('copy');
+      ta.remove();
+      return Boolean(ok);
+    } catch (e) { return false; }
+  }
+  function copyTextToClipboard(text) {
+    const s = String(text == null ? '' : text);
+    if (!s) return Promise.resolve(false);
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      return navigator.clipboard.writeText(s).then(() => true).catch(() => fallbackCopyText(s));
+    }
+    return Promise.resolve(fallbackCopyText(s));
+  }
+  /* v2.29.0 💸 관리자: 회원별 · 월별 가불/선지급 목록과 합계 */
+  function adminAdvancesFor(userId, ym) {
+    const uid = normalizeUserId(userId);
+    const list = Array.isArray(state.adminAdvances) ? state.adminAdvances : [];
+    return list.filter((a) => a && (!uid || a.account_id === uid) && (!ym || String(a.advance_date || '').slice(0, 7) === ym));
+  }
+  function advanceTotalOf(list) {
+    return (Array.isArray(list) ? list : []).reduce((s, a) => s + Math.max(0, Math.round(Number(a && a.amount) || 0)), 0);
+  }
   /* v2.28.1 💰 달력 날짜 칸 일당 축약 — 좁은 칸(모바일 390/320px)에서 넘치지 않게 만/천 단위로 줄여 표시합니다 */
   function fmtAttPayShort(n) {
     const v = Math.max(0, Math.round(Number(n) || 0));
@@ -7262,8 +7585,11 @@
     (Array.isArray(by) ? by : []).forEach((b) => { if (b && b.account_id) map[b.account_id] = attPayrollNormalize(b); });
     return map;
   }
-  function calcAttPayrollOne(items, payroll) {
+  function calcAttPayrollOne(items, payroll, advances) {
     const pr = attPayrollNormalize(payroll);
+    /* v2.29.0 💸 해당 월 선지급·가불 내역 (합계를 실수령액에서 차감) */
+    const advRows = Array.isArray(advances) ? advances.filter((a) => a && typeof a === 'object').slice() : [];
+    const advanceTotal = advRows.reduce((s, a) => s + Math.max(0, Math.round(Number(a.amount) || 0)), 0);
     const rows = (Array.isArray(items) ? items : []).filter((it) => it && it.work_date);
     const daily = {};
     const byId = {};
@@ -7314,7 +7640,9 @@
     const holidayHours = weeks.reduce((s, w) => s + w.holidayHours, 0);
     const total = basePay + holidayPay;
     const withholding = pr.tax_withhold ? Math.round(total * 0.033) : 0;
-    const net = total - withholding;
+    const netBeforeAdvance = total - withholding;
+    /* v2.29.0 💸 실수령 예상액 = 지급 합계 − 공제(3.3%) − 선지급·가불 합계 (음수도 그대로 표시) */
+    const net = netBeforeAdvance - advanceTotal;
     return {
       payroll: pr,
       days: daySet.size,
@@ -7325,16 +7653,29 @@
       holidayHours,
       total,
       withholding,
+      advanceTotal,
+      advances: advRows,
+      netBeforeAdvance,
       net,
+      negative: net < 0,
+      shortfall: net < 0 ? -net : 0,
       weeks,
       daily,
       byId
     };
   }
-  function calcAttPayrollByAccount(items, payrollMap, ym) {
+  function calcAttPayrollByAccount(items, payrollMap, ym, advances) {
     const monthItems = (Array.isArray(items) ? items : []).filter((it) => it && it.work_date && (!ym || String(it.work_date).startsWith(ym + '-')));
     const groups = new Map();
     const daySet = new Set();
+    /* v2.29.0 💸 계정별 이 달 가불·선지급 묶음 */
+    const advByAccount = {};
+    (Array.isArray(advances) ? advances : []).forEach((a) => {
+      if (!a || typeof a !== 'object') return;
+      const key = a.account_id || 'self';
+      if (!advByAccount[key]) advByAccount[key] = [];
+      advByAccount[key].push(a);
+    });
     monthItems.forEach((it) => {
       const id = it.account_id || 'self';
       daySet.add(String(it.work_date).slice(0, 10));
@@ -7352,11 +7693,13 @@
       holidayPay: 0,
       total: 0,
       withholding: 0,
+      advanceTotal: 0,
+      netBeforeAdvance: 0,
       net: 0,
       weekLines: []
     };
     groups.forEach((g, id) => {
-      const p = calcAttPayrollOne(g.items, (payrollMap && (payrollMap[id] || payrollMap[g.accountId])) || {});
+      const p = calcAttPayrollOne(g.items, (payrollMap && (payrollMap[id] || payrollMap[g.accountId])) || {}, advByAccount[id] || []);
       p.accountId = id;
       p.nickname = g.nickname;
       res.accounts[id] = p;
@@ -7366,6 +7709,8 @@
       res.holidayPay += p.holidayPay;
       res.total += p.total;
       res.withholding += p.withholding;
+      res.advanceTotal += p.advanceTotal;
+      res.netBeforeAdvance += p.netBeforeAdvance;
       res.net += p.net;
       p.weeks.forEach((week) => res.weekLines.push({ accountId: id, nickname: g.nickname, week }));
     });
@@ -7392,7 +7737,10 @@
 
     // v2.28.0 급여 설정(계정별) · 이 달 급여 계산
     const payrollMap = attCalPayrollMap(o.payroll, items);
-    const payAll = calcAttPayrollByAccount(items, payrollMap, ym);
+    // v2.29.0 💸 이 달 가불·선지급 차감 반영 (전체 달력은 회원별로, 프로필·회원별 달력은 본인 것)
+    const advAll = Array.isArray(o.advances) ? o.advances : [];
+    const monthAdv = advAll.filter((a) => a && String(a.advance_date || '').slice(0, 7) === ym);
+    const payAll = calcAttPayrollByAccount(items, payrollMap, ym, monthAdv);
 
     // v2.28.0 📥 CSV 다운로드 (전체 출퇴근 달력 · 우측 상단)
     if (scope === 'adminAll') {
@@ -7450,14 +7798,24 @@
     const sum = div('att-cal-sum');
     sum.dataset.attCalSum = '1';
     if (scope === 'adminAll') {
-      sum.textContent = `총 ${peopleSet.size}명 · ${monthRows.length}건 · ${fmtAttMinutes(totalMins)}`
+      let sumText = `총 ${peopleSet.size}명 · ${monthRows.length}건 · ${fmtAttMinutes(totalMins)}`
         + (payAll.total > 0 ? ` · 총 예상 급여 ${fmtWon(payAll.total)} (기본 ${fmtWon(payAll.basePay)} + 주휴 ${fmtWon(payAll.holidayPay)})` : '');
+      // v2.29.0 💸 공제(3.3%) · 가불 차감 · 실수령 예상액 (있을 때만 덧붙임)
+      if (payAll.withholding > 0) sumText += ` · 공제 ${fmtWon(payAll.withholding)}`;
+      if (payAll.advanceTotal > 0) sumText += ` · 가불 -${fmtWon(payAll.advanceTotal)}`;
+      if (payAll.withholding > 0 || payAll.advanceTotal > 0) sumText += ` · 실수령 ${fmtWon(payAll.net)}${payAll.net < 0 ? ' ⚠️ 0원 이하' : ''}`;
+      sum.textContent = sumText;
     } else {
-      const selfPay = payAll.people.length ? payAll.people[0] : null;
-      sum.textContent = `${daySet.size}일 출근 · 총 ${fmtAttMinutes(totalMins)}`
-        + (selfPay && selfPay.total > 0
-          ? ` · 예상 급여 ${fmtWon(selfPay.total)}${selfPay.holidayPay > 0 ? ` (기본 ${fmtWon(selfPay.basePay)} + 주휴 ${fmtWon(selfPay.holidayPay)})` : ''}${selfPay.withholding > 0 ? ` · 실수령 ${fmtWon(selfPay.net)}` : ''}`
-          : '');
+      let selfPay = payAll.people.length ? payAll.people[0] : null;
+      if (!selfPay && monthAdv.length) selfPay = calcAttPayrollOne([], attPayrollNormalize(o.payroll || {}), monthAdv);
+      let selfText = `${daySet.size}일 출근 · 총 ${fmtAttMinutes(totalMins)}`;
+      if (selfPay && selfPay.total > 0) {
+        selfText += ` · 예상 급여 ${fmtWon(selfPay.total)}${selfPay.holidayPay > 0 ? ` (기본 ${fmtWon(selfPay.basePay)} + 주휴 ${fmtWon(selfPay.holidayPay)})` : ''}`;
+        if (selfPay.withholding > 0) selfText += ` · 공제 ${fmtWon(selfPay.withholding)}`;
+      }
+      if (selfPay && selfPay.advanceTotal > 0) selfText += ` · 가불 -${fmtWon(selfPay.advanceTotal)}`;
+      if (selfPay && (selfPay.withholding > 0 || selfPay.advanceTotal > 0)) selfText += ` · 실수령 ${fmtWon(selfPay.net)}${selfPay.net < 0 ? ' ⚠️ 0원 이하' : ''}`;
+      sum.textContent = selfText;
     }
     root.append(sum);
 
@@ -7513,8 +7871,10 @@
       const wd = new Date(Date.UTC(yy, mm - 1, day)).getUTCDay();
       const working = rows.some((r) => r.working || !r.clock_out);
       const dayPay = rows.length ? attCalDayPay(rows, payAll) : { base: 0, anyWeekly: false, people: 0 };
+      const hol = krHolidayOf(dateStr); // v2.29.0 📅 공휴일·대체공휴일
       const cls = ['att-cal-cell', rows.length ? 'has-record' : 'no-record'];
       if (dayPay.base > 0) cls.push('has-pay');
+      if (hol) cls.push('is-holiday');
       if (wd === 0) cls.push('is-sun');
       if (wd === 6) cls.push('is-sat');
       if (dateStr === today) cls.push('is-today');
@@ -7536,8 +7896,13 @@
         if (scope === 'adminAll') summaryLabel = `${ppl}명 · ${summaryLabel}`;
         if (dayPay.base > 0) summaryLabel += ` · ${scope === 'adminAll' ? '당일 일당 합계' : '당일 일당'} ${fmtWon(dayPay.base)}${dayPay.anyWeekly ? ' (주휴 별도)' : ''}`;
       }
-      cell.setAttribute('aria-label', `${mm}월 ${day}일 ${ATT_CAL_WEEKDAYS[wd]}요일 ${summaryLabel}`);
+      cell.setAttribute('aria-label', `${mm}월 ${day}일 ${ATT_CAL_WEEKDAYS[wd]}요일 ${summaryLabel}${hol ? ` · ${hol.label}` : ''}`);
+      if (hol) {
+        cell.dataset.attHoliday = hol.name;
+        cell.title = `${mm}월 ${day}일 · ${hol.label}`;
+      }
       cell.append(span('att-cal-day', String(day)));
+      if (hol) cell.append(span('att-cal-holiday-tag' + (hol.kind === 'substitute' ? ' is-sub' : ''), hol.short || hol.name));
       if (rows.length) {
         if (scope === 'adminAll') {
           const ppl = new Set(rows.map((r) => r.account_id || r.nickname)).size;
@@ -7575,7 +7940,18 @@
       detail.append(div('att-cal-hint', '날짜를 누르면 그날 출퇴근 기록이 여기에 보여요.'));
     } else {
       const head = div('att-cal-detail-head');
-      head.append(span('att-cal-detail-date', attCalMonthDayText(selected)));
+      const headMain = div('att-cal-detail-head-main');
+      headMain.append(span('att-cal-detail-date', attCalMonthDayText(selected)));
+      // v2.29.0 📅 선택한 날이 공휴일이면 상세 카드에 이름 배지
+      const selHol = krHolidayOf(selected);
+      if (selHol) {
+        const hb = span('att-cal-holiday-badge' + (selHol.kind === 'substitute' ? ' is-sub' : ''),
+          `${selHol.name}${(selHol.kind === 'substitute' && selHol.base) ? ` (${selHol.base})` : ''}`);
+        hb.dataset.attHoliday = selHol.name;
+        hb.title = selHol.label;
+        headMain.append(hb);
+      }
+      head.append(headMain);
       const rows = byDate.get(selected) || [];
       if (rows.length) {
         const workingAny = rows.some((r) => r.working || !r.clock_out);
@@ -7675,11 +8051,14 @@
     const cal = state.attCal || {};
     const ym = cal.ym || attCalNowYm();
     const payroll = cal.payroll || (state.attendance && state.attendance.payroll) || null;
+    const advances = Array.isArray(cal.advances) ? cal.advances
+      : ((state.myAdvances && state.myAdvances.ym === ym) ? (state.myAdvances.items || []) : []);
     el.append(buildAttCalendar({
       scope: 'self', ym, today,
       selected: cal.selected || null,
       items: cal.items || [],
       payroll,
+      advances,
       loading: Boolean(cal.loading),
       error: cal.error || ''
     }));
@@ -7719,16 +8098,22 @@
     const prevSelected = (state.attCal && state.attCal.ym === targetYm) ? state.attCal.selected : null;
     const prevPayroll = (state.attCal && state.attCal.payroll) || (state.attendance && state.attendance.payroll) || null;
     const seq = ++selfAttCalSeq;
-    state.attCal = { ym: targetYm, selected: prevSelected, items: [], loading: true, error: '', loaded: false, payroll: prevPayroll };
+    state.attCal = { ym: targetYm, selected: prevSelected, items: [], loading: true, error: '', loaded: false, payroll: prevPayroll, advances: [] };
     renderAttendanceWidgets();
     const range = attCalYmRange(targetYm);
     let res = null;
     try { res = await api.listMyAttendance(PREVIEW_MODE ? sess : sess.token, range.from, range.to); }
     catch (e) { res = null; }
+    // v2.29.0 💸 보는 달의 본인 가불·선지급
+    let advRes = null;
+    try { advRes = await api.listMyPayrollAdvancesAs(PREVIEW_MODE ? sess : sess.token, targetYm); }
+    catch (e) { advRes = null; }
     if (seq !== selfAttCalSeq) return null;
     if (!state.session || state.session.userId !== sess.userId) return null;
     if (res && res.ok) {
-      state.attCal = { ym: targetYm, selected: state.attCal.selected, items: Array.isArray(res.items) ? res.items : [], loading: false, error: '', loaded: true, payroll: attPayrollNormalize(res.payroll || res) };
+      const advItems = (advRes && advRes.ok && Array.isArray(advRes.items)) ? advRes.items : [];
+      state.attCal = { ym: targetYm, selected: state.attCal.selected, items: Array.isArray(res.items) ? res.items : [], loading: false, error: '', loaded: true, payroll: attPayrollNormalize(res.payroll || res), advances: advItems };
+      if (advRes && advRes.ok && targetYm === attCalNowYm()) state.myAdvances = { ym: targetYm, items: advItems, total: Number(advRes.total) || 0 };
     } else if (res && res.reason === 'invalid_token') {
       handleExpiredSession();
       return null;
@@ -7749,6 +8134,7 @@
       selected: cal.selected || null,
       items: cal.items || [],
       payroll: cal.payrollByAccount || {},
+      advances: Array.isArray(state.adminAdvances) ? state.adminAdvances : [],
       loading: Boolean(cal.loading),
       error: cal.error || ''
     }));
@@ -7877,7 +8263,343 @@
     slipBtn.dataset.userId = row.userId;
 
     box.append(field, weeklyLab, taxLab, saveBtn, slipBtn);
+    /* v2.29.0 🏦 급여 계좌 · 💸 가불/선지급 (접기/펼치기) */
+    box.append(buildRoleBankSection(row));
+    box.append(buildRoleAdvanceSection(row));
     return box;
+  }
+
+  /* ===================== v2.29.0 🏦 급여 계좌정보 (관리자 전용 · 마스킹) ===================== */
+  function buildRoleBankSection(row) {
+    const userId = row.userId;
+    const info = (state.adminBankInfo && state.adminBankInfo[userId]) || null;
+    const open = state.bankOpen === userId;
+    const reveal = state.bankReveal === userId;
+    const wrap = div('role-bank' + (info ? ' is-registered' : '') + (open ? ' is-open' : ''));
+    wrap.dataset.bankBox = userId;
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'btn btn-sm btn-quiet role-bank-toggle';
+    toggle.dataset.roleAction = 'bank-toggle';
+    toggle.dataset.userId = userId;
+    toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    toggle.textContent = `🏦 급여 계좌 ${open ? '▾' : '▸'}`;
+    if (info) toggle.append(' ', span('role-bank-badge', '등록됨'));
+    wrap.append(toggle);
+    if (!open) return wrap;
+
+    const panel = div('role-bank-panel');
+    panel.dataset.bankPanel = userId;
+    if (info) {
+      const line = div('role-bank-saved');
+      line.append(span('role-bank-name', info.bank_name || ''));
+      line.append(document.createTextNode(' '));
+      const num = span('role-bank-number', reveal ? formatBankAccountNumber(info.account_number) : maskBankAccountNumber(info.account_number));
+      num.dataset.bankMasked = reveal ? '0' : '1';
+      num.dataset.bankLast4 = String(info.account_number || '').replace(/[^0-9]/g, '').slice(-4);
+      line.append(num);
+      if (info.account_holder) line.append(span('role-bank-holder', ` · 예금주 ${info.account_holder}`));
+      if (info.note) line.append(span('role-bank-note', ` · ${info.note}`));
+      panel.append(line);
+      const acts = div('role-bank-acts');
+      const viewBtn = document.createElement('button');
+      viewBtn.type = 'button';
+      viewBtn.className = 'btn btn-sm btn-quiet role-bank-act';
+      viewBtn.dataset.roleAction = 'bank-reveal';
+      viewBtn.dataset.userId = userId;
+      viewBtn.textContent = reveal ? '🙈 숨기기' : '👁️ 보기';
+      viewBtn.setAttribute('aria-pressed', reveal ? 'true' : 'false');
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'btn btn-sm btn-quiet role-bank-act';
+      copyBtn.dataset.roleAction = 'bank-copy';
+      copyBtn.dataset.userId = userId;
+      copyBtn.textContent = '📋 복사';
+      acts.append(viewBtn, copyBtn);
+      panel.append(acts);
+    } else {
+      panel.append(div('role-bank-empty', '등록된 급여 계좌가 없어요. 아래에 계좌를 넣고 저장해 주세요.'));
+    }
+    const form = div('role-bank-form');
+    const mkInput = (key, placeholder, value, type, maxLen, label) => {
+      const inp = document.createElement('input');
+      inp.className = 'input role-bank-input';
+      inp.type = type || 'text';
+      inp.maxLength = maxLen;
+      inp.placeholder = placeholder;
+      inp.value = value || '';
+      inp.autocomplete = 'off';
+      inp.dataset.bankInput = key;
+      inp.dataset.bankUser = userId;
+      inp.setAttribute('aria-label', `${row.nickname || userId} ${label}`);
+      if (key === 'number') inp.inputMode = 'numeric';
+      return inp;
+    };
+    // 계좌번호 입력칸은 '보기' 전까지 가려 둡니다(비밀번호 ••••) — 개인정보 보호
+    form.append(
+      mkInput('bank', '은행 (예: 국민)', info ? info.bank_name : '', 'text', 40, '급여 은행'),
+      mkInput('number', '계좌번호 (숫자)', info ? info.account_number : '', info && !reveal ? 'password' : 'text', 24, '급여 계좌번호'),
+      mkInput('holder', '예금주', info ? info.account_holder : '', 'text', 40, '급여 계좌 예금주'),
+      mkInput('note', '메모 (선택)', info ? info.note : '', 'text', 200, '급여 계좌 메모')
+    );
+    const btns = div('role-bank-btns');
+    const save = document.createElement('button');
+    save.type = 'button';
+    save.className = 'btn btn-sm btn-primary role-bank-save';
+    save.textContent = '저장';
+    save.dataset.roleAction = 'bank-save';
+    save.dataset.userId = userId;
+    btns.append(save);
+    if (info) {
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'btn btn-sm btn-danger-outline role-bank-del';
+      del.textContent = '삭제';
+      del.dataset.roleAction = 'bank-delete';
+      del.dataset.userId = userId;
+      del.dataset.nickname = row.nickname || '';
+      btns.append(del);
+    }
+    form.append(btns);
+    panel.append(form);
+    wrap.append(panel);
+    return wrap;
+  }
+  async function saveAdminBankInfo(userId, btn) {
+    if (!ensureActiveSession() || !isAdminUser() || !state.session) return;
+    const val = (key) => {
+      const el = document.querySelector(`[data-bank-input="${key}"][data-bank-user="${userId}"]`);
+      return el ? String(el.value || '') : '';
+    };
+    const bank = val('bank').trim();
+    const numRaw = val('number');
+    const num = numRaw.replace(/[^0-9]/g, '');
+    const holder = val('holder').trim();
+    const note = val('note').trim();
+    if (!bank) { toast('은행명을 넣어 주세요.', 'error'); return; }
+    if (num.length < 6 || num.length > 20) { toast('계좌번호는 숫자 6~20자리로 넣어 주세요.', 'error'); return; }
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api.setAccountBankInfoAsAdmin(btalkApiArg(), userId, bank, num, holder, note);
+      if (res && res.ok && res.item) {
+        state.adminBankInfo = Object.assign({}, state.adminBankInfo || {}, { [userId]: res.item });
+        toast(`@${userId} 급여 계좌를 저장했어요 · ${res.item.bank_name} ${maskBankAccountNumber(res.item.account_number)}`);
+        renderRoleList();
+      } else if (res && res.reason === 'invalid_token') {
+        handleExpiredSession();
+      } else if (res && res.reason === 'invalid_bank_name') {
+        toast('은행명을 넣어 주세요.', 'error');
+      } else if (res && res.reason === 'invalid_account_number') {
+        toast('계좌번호는 숫자 6~20자리로 넣어 주세요.', 'error');
+      } else if (res && res.reason === 'not_found') {
+        toast('회원을 찾을 수 없어요.', 'error');
+      } else if (res && res.reason === 'db_setup') {
+        toast('서버 DB 마이그레이션이 필요해요.', 'error');
+      } else {
+        toast('급여 계좌를 저장하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+      }
+    } catch (e) {
+      toast('급여 계좌를 저장하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+  function requestDeleteAdminBankInfo(userId, nickname) {
+    if (!isAdminUser()) return;
+    const info = (state.adminBankInfo && state.adminBankInfo[userId]) || null;
+    const who = nickname || userId;
+    openConfirm({
+      title: `${who} 급여 계좌${info && info.bank_name ? ` (${info.bank_name} ${maskBankAccountNumber(info.account_number)})` : ''}를 삭제할까요?`,
+      desc: '삭제하면 되돌릴 수 없어요.',
+      okText: '삭제하기',
+      onOk: async () => {
+        try {
+          const res = await api.deleteAccountBankInfoAsAdmin(btalkApiArg(), userId);
+          if (res && res.ok) {
+            const next = Object.assign({}, state.adminBankInfo || {});
+            delete next[userId];
+            state.adminBankInfo = next;
+            if (state.bankReveal === userId) state.bankReveal = null;
+            toast(`@${userId} 급여 계좌를 삭제했어요`);
+            renderRoleList();
+          } else if (res && res.reason === 'invalid_token') {
+            handleExpiredSession();
+          } else if (res && res.reason === 'not_found') {
+            toast('이미 삭제된 계좌예요', 'error');
+            renderRoleList();
+          } else if (res && res.reason === 'db_setup') {
+            toast('서버 DB 마이그레이션이 필요해요.', 'error');
+          } else {
+            toast('급여 계좌를 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+          }
+        } catch (e) {
+          toast('급여 계좌를 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+        }
+      }
+    });
+  }
+  async function copyAdminBankNumber(userId) {
+    const info = state.adminBankInfo && state.adminBankInfo[userId];
+    if (!info || !info.account_number) { toast('복사할 계좌번호가 없어요.', 'error'); return; }
+    const ok = await copyTextToClipboard(String(info.account_number).replace(/[^0-9]/g, ''));
+    toast(ok ? '📋 계좌번호를 복사했어요' : '복사하지 못했어요. 계좌번호를 길게 눌러 복사해 주세요.', ok ? '' : 'error');
+  }
+
+  /* ===================== v2.29.0 💸 가불/선지급 (해당 월 실수령액 자동 차감) ===================== */
+  function buildRoleAdvanceSection(row) {
+    const userId = row.userId;
+    const ym = attCalNowYm();
+    const monthAdv = adminAdvancesFor(userId, ym).slice()
+      .sort((a, b) => String(a.advance_date || '').localeCompare(String(b.advance_date || '')) || (Number(a.id) || 0) - (Number(b.id) || 0));
+    const total = advanceTotalOf(monthAdv);
+    const open = state.advOpen === userId;
+    const wrap = div('role-adv' + (open ? ' is-open' : '') + (total > 0 ? ' has-adv' : ''));
+    wrap.dataset.advBox = userId;
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'btn btn-sm btn-quiet role-adv-toggle';
+    toggle.dataset.roleAction = 'adv-toggle';
+    toggle.dataset.userId = userId;
+    toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    toggle.textContent = `💸 가불/선지급 ${open ? '▾' : '▸'}`;
+    if (total > 0) toggle.append(' ', span('role-adv-badge', `가불 -${fmtWon(total)}`));
+    wrap.append(toggle);
+    if (!open) return wrap;
+
+    const panel = div('role-adv-panel');
+    panel.dataset.advPanel = userId;
+    const head = div('role-adv-head');
+    head.append(span('role-adv-title', `${attCalYmLabel(ym)} 가불 내역`));
+    head.append(span('role-adv-sum', total > 0 ? `합계 -${fmtWon(total)}` : '내역 없음'));
+    panel.append(head);
+    if (!monthAdv.length) {
+      panel.append(div('role-adv-empty', '이번 달 가불·선지급 내역이 없어요.'));
+    } else {
+      const ul = document.createElement('ul');
+      ul.className = 'role-adv-list';
+      monthAdv.forEach((a) => {
+        const li = document.createElement('li');
+        li.className = 'role-adv-item';
+        li.dataset.advId = String(a.id);
+        li.append(span('role-adv-date', attCalDateShort(a.advance_date) || String(a.advance_date || '')));
+        li.append(span('role-adv-amt', `-${fmtWon(a.amount)}`));
+        if (a.memo) li.append(span('role-adv-memo', a.memo));
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'btn btn-sm btn-danger-outline role-adv-del';
+        del.textContent = '삭제';
+        del.dataset.roleAction = 'adv-del';
+        del.dataset.userId = userId;
+        del.dataset.advId = String(a.id);
+        del.dataset.nickname = row.nickname || '';
+        li.append(del);
+        ul.append(li);
+      });
+      panel.append(ul);
+    }
+    const form = div('role-adv-form');
+    const mkInp = (key, type, placeholder, value, extra) => {
+      const inp = document.createElement('input');
+      inp.className = 'input role-adv-input';
+      inp.type = type;
+      inp.placeholder = placeholder;
+      inp.value = value || '';
+      inp.dataset.advInput = key;
+      inp.dataset.advUser = userId;
+      inp.autocomplete = 'off';
+      inp.setAttribute('aria-label', `${row.nickname || userId} 가불 ${placeholder}`);
+      if (extra) Object.assign(inp, extra);
+      return inp;
+    };
+    const dateInp = mkInp('date', 'date', '날짜', kstTodayStr());
+    const amtInp = mkInp('amount', 'number', '금액(원)', '', { min: '1', max: '100000000', step: '1000', inputMode: 'numeric' });
+    const memoInp = mkInp('memo', 'text', '메모 (선택)', '', { maxLength: 200 });
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'btn btn-sm btn-primary role-adv-add';
+    add.textContent = '추가';
+    add.dataset.roleAction = 'adv-add';
+    add.dataset.userId = userId;
+    form.append(dateInp, amtInp, memoInp, add);
+    panel.append(form);
+    wrap.append(panel);
+    return wrap;
+  }
+  async function addAdminAdvance(userId, btn) {
+    if (!ensureActiveSession() || !isAdminUser() || !state.session) return;
+    const val = (key) => {
+      const el = document.querySelector(`[data-adv-input="${key}"][data-adv-user="${userId}"]`);
+      return el ? String(el.value || '') : '';
+    };
+    const date = val('date');
+    const amtRaw = val('amount').replace(/[^0-9]/g, '');
+    const amount = amtRaw === '' ? 0 : Number(amtRaw);
+    const memo = val('memo').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { toast('날짜를 골라 주세요.', 'error'); return; }
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 100000000) { toast('금액은 1원 ~ 100,000,000원 사이로 넣어 주세요.', 'error'); return; }
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api.addPayrollAdvanceAsAdmin(btalkApiArg(), userId, date, amount, memo);
+      if (res && res.ok && res.item) {
+        const cur = Array.isArray(state.adminAdvances) ? state.adminAdvances.slice() : [];
+        cur.unshift(res.item);
+        state.adminAdvances = cur;
+        toast(`@${userId} 가불 -${fmtWon(amount)} 추가 · 이번 달 합계 -${fmtWon(advanceTotalOf(adminAdvancesFor(userId, attCalNowYm())))}`);
+        renderRoleList();
+        if (state.adminAllAtt && state.adminAllAtt.loaded) renderAdminAllCalendar();
+      } else if (res && res.reason === 'invalid_token') {
+        handleExpiredSession();
+      } else if (res && res.reason === 'invalid_date') {
+        toast('날짜를 골라 주세요.', 'error');
+      } else if (res && res.reason === 'invalid_amount') {
+        toast('금액은 1원 ~ 100,000,000원 사이로 넣어 주세요.', 'error');
+      } else if (res && res.reason === 'not_found') {
+        toast('회원을 찾을 수 없어요.', 'error');
+      } else if (res && res.reason === 'db_setup') {
+        toast('서버 DB 마이그레이션이 필요해요.', 'error');
+      } else {
+        toast('가불 내역을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+      }
+    } catch (e) {
+      toast('가불 내역을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+  function requestDeleteAdminAdvance(userId, nickname, advId) {
+    if (!isAdminUser() || !advId) return;
+    const list = Array.isArray(state.adminAdvances) ? state.adminAdvances : [];
+    const rec = list.find((a) => String(a.id) === String(advId));
+    const who = nickname || userId;
+    const label = rec ? `${attCalDateShort(rec.advance_date)} -${fmtWon(rec.amount)}` : '가불';
+    openConfirm({
+      title: `${who} 가불 기록(${label})을 삭제할까요?`,
+      desc: '삭제하면 되돌릴 수 없어요.',
+      okText: '삭제하기',
+      onOk: async () => {
+        try {
+          const res = await api.deletePayrollAdvanceAsAdmin(btalkApiArg(), advId);
+          if (res && res.ok) {
+            state.adminAdvances = (Array.isArray(state.adminAdvances) ? state.adminAdvances : []).filter((a) => String(a.id) !== String(advId));
+            toast('가불 기록을 삭제했어요');
+            renderRoleList();
+            if (state.adminAllAtt && state.adminAllAtt.loaded) renderAdminAllCalendar();
+          } else if (res && res.reason === 'invalid_token') {
+            handleExpiredSession();
+          } else if (res && res.reason === 'not_found') {
+            toast('이미 삭제된 기록이에요', 'error');
+            state.adminAdvances = (Array.isArray(state.adminAdvances) ? state.adminAdvances : []).filter((a) => String(a.id) !== String(advId));
+            renderRoleList();
+          } else if (res && res.reason === 'db_setup') {
+            toast('서버 DB 마이그레이션이 필요해요.', 'error');
+          } else {
+            toast('가불 기록을 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+          }
+        } catch (e) {
+          toast('가불 기록을 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+        }
+      }
+    });
   }
   function applyPayrollLocally(userId, p) {
     const pay = attPayrollNormalize(p);
@@ -7965,7 +8687,13 @@
     const totalMinutes = monthItems.reduce((s, it) => s + Math.max(0, Number(it.minutes) || 0), 0);
     const payMap = payrollMapFromByAccount(by);
     const payAll = calcAttPayrollByAccount(monthItems, payMap, curYm);
-    el.textContent = `총 ${people.size}명 · 이번 달 ${fmtAttMinutes(totalMinutes)}${payAll.total > 0 ? ` · 예상 급여 ${fmtWon(payAll.total)}` : ''}`;
+    const monthAdv = adminAdvancesFor('', curYm);
+    const advTotal = advanceTotalOf(monthAdv);
+    let summary = `총 ${people.size}명 · 이번 달 ${fmtAttMinutes(totalMinutes)}${payAll.total > 0 ? ` · 예상 급여 ${fmtWon(payAll.total)}` : ''}`;
+    if (payAll.withholding > 0) summary += ` · 공제 ${fmtWon(payAll.withholding)}`;
+    if (advTotal > 0) summary += ` · 가불 -${fmtWon(advTotal)}`;
+    if (payAll.withholding > 0 || advTotal > 0) summary += ` · 실수령 ${fmtWon(payAll.net - advTotal)}`;
+    el.textContent = summary;
   }
   function ensureAdminAllCalendarLoaded() {
     if (!state.session || !isAdminUser()) return;
@@ -8162,9 +8890,13 @@
     const s = String(v == null ? '' : v);
     return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   }
-  function buildAttCsvText(ym, items, payrollMap) {
+  function buildAttCsvText(ym, items, payrollMap, advances) {
     const monthItems = (Array.isArray(items) ? items : []).filter((it) => it && String(it.work_date || '').startsWith(ym + '-'));
-    const payAll = calcAttPayrollByAccount(monthItems, payrollMap || {}, ym);
+    const advRows = (Array.isArray(advances) ? advances : [])
+      .filter((a) => a && String(a.advance_date || '').slice(0, 7) === ym)
+      .slice()
+      .sort((a, b) => String(a.advance_date || '').localeCompare(String(b.advance_date || '')) || (Number(a.id) || 0) - (Number(b.id) || 0));
+    const payAll = calcAttPayrollByAccount(monthItems, payrollMap || {}, ym, advRows);
     const sorted = monthItems.slice().sort((a, b) => String(a.work_date).localeCompare(String(b.work_date))
       || String(a.clock_in || '').localeCompare(String(b.clock_in || ''))
       || String(a.nickname || '').localeCompare(String(b.nickname || '')));
@@ -8191,13 +8923,29 @@
       ].map(csvEscapeCell);
       lines.push(row.join(','));
     });
+    // v2.29.0 💸 월 합계 요약 — 공제(3.3%)·가불 차감·실수령 예상액 반영
+    lines.push('');
+    lines.push(csvEscapeCell(`[${ym} 월 합계 요약 · 공제·가불 반영]`));
+    lines.push(['이름', '지급 합계', '공제(3.3%)', '가불 차감', '실수령 예상액'].join(','));
+    payAll.people.forEach((p) => {
+      lines.push([p.nickname, p.total, p.withholding, p.advanceTotal, p.net].map(csvEscapeCell).join(','));
+    });
+    if (advRows.length) {
+      lines.push('');
+      lines.push(csvEscapeCell('[선지급·가불 내역]'));
+      lines.push(['날짜', '이름', '금액', '메모'].join(','));
+      advRows.forEach((a) => {
+        const nick = a.nickname || a.account_id || '';
+        lines.push([String(a.advance_date || '').slice(0, 10), nick, Math.max(0, Math.round(Number(a.amount) || 0)), a.memo || ''].map(csvEscapeCell).join(','));
+      });
+    }
     return { text: '\uFEFF' + lines.join('\r\n') + '\r\n', count: sorted.length };
   }
   function downloadAttCsv() {
     const cal = state.adminAllAtt || {};
     const ym = cal.ym || attCalNowYm();
     const items = Array.isArray(cal.items) ? cal.items : [];
-    const out = buildAttCsvText(ym, items, cal.payrollByAccount || {});
+    const out = buildAttCsvText(ym, items, cal.payrollByAccount || {}, Array.isArray(state.adminAdvances) ? state.adminAdvances : []);
     const blob = new Blob([out.text], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -8284,9 +9032,14 @@
     addAmt('지급 합계', fmtWon(pay.total), 'is-total');
     if (pr.tax_withhold) addAmt('공제 (3.3% 사업소득)', `-${fmtWon(pay.withholding)}`);
     else addAmt('공제', '없음 (3.3% 원천징수 미적용)');
-    addAmt('실수령 예상액', fmtWon(pay.net), 'is-net');
+    // v2.29.0 💸 선지급·가불 차감 (있을 때만 행 표시) · 실수령 예상액 = 지급 합계 − 공제 − 가불 합계
+    if (pay.advanceTotal > 0) addAmt('선지급·가불 차감', `-${fmtWon(pay.advanceTotal)}`, 'is-advance');
+    addAmt('실수령 예상액', fmtWon(pay.net), 'is-net' + (pay.net < 0 ? ' is-negative' : ''));
     amt.append(ab);
     host.append(amt);
+    if (pay.net < 0) {
+      host.append(div('ps-negative-note', `⚠️ 실수령 예상액이 0원 이하예요 · 초과 차감 ${fmtWon(pay.shortfall)}은 다음 급여에서 정산돼요.`));
+    }
 
     host.append(div('ps-sec-title', '주별 내역 (월~일)'));
     const weekRows = pay.weeks.length
@@ -8313,16 +9066,32 @@
     }) : [['—', '—', '—', '—', '—', '—', '—', '—', '이 달 근무 기록 없음']];
     host.append(psTable(['날짜', '출근', '퇴근', '근무', '시급', '기본급', '주휴수당', '합계', '메모'], dailyRows, 'ps-daily'));
 
-    host.append(div('ps-note', '* 기본급 = 근무 분 ÷ 60 × 시급 (원 단위 반올림). 주휴수당은 월~일 주 단위로 주 15시간 이상 근무 시 min(주간시간, 40) ÷ 40 × 8시간 × 시급이며, 월 경계에 걸친 주는 이 달에 포함된 기록만 합산합니다. * 3.3% 공제는 사업소득 원천징수 미리보기 예상액입니다.'));
+    // v2.29.0 💸 선지급·가불 내역 (일자·메모) — 명세서 하단
+    const advList = Array.isArray(info.advances) ? info.advances : (Array.isArray(pay.advances) ? pay.advances : []);
+    if (advList.length) {
+      host.append(div('ps-sec-title', '선지급·가불 내역'));
+      const advRows = advList.slice()
+        .sort((a, b) => String(a.advance_date || '').localeCompare(String(b.advance_date || '')) || (Number(a.id) || 0) - (Number(b.id) || 0))
+        .map((a) => [String(a.advance_date || '').slice(0, 10), `-${fmtWon(a.amount)}`, a.memo || '']);
+      advRows.push(['합계', `-${fmtWon(pay.advanceTotal)}`, '']);
+      host.append(psTable(['일자', '금액', '메모'], advRows, 'ps-advances'));
+    }
+
+    host.append(div('ps-note', '* 기본급 = 근무 분 ÷ 60 × 시급 (원 단위 반올림). 주휴수당은 월~일 주 단위로 주 15시간 이상 근무 시 min(주간시간, 40) ÷ 40 × 8시간 × 시급이며, 월 경계에 걸친 주는 이 달에 포함된 기록만 합산합니다. * 3.3% 공제는 사업소득 원천징수 미리보기 예상액입니다. * 선지급·가불 차감은 위 내역 합계를 지급 합계에서 뺀 금액이며, 실수령 예상액이 0원보다 작으면 마이너스 금액 그대로 표시합니다.'));
   }
   function openPayslipFor(info) {
     if (!info) return;
     const ym = info.ym || attCalNowYm();
     const items = (Array.isArray(info.items) ? info.items : []).filter((it) => it && String(it.work_date || '').startsWith(ym + '-'));
     const payroll = attPayrollNormalize(info.payroll);
-    const pay = calcAttPayrollOne(items, payroll);
-    state.payslip = { accountId: info.accountId, nickname: info.nickname, ym, payroll, pay };
-    renderPayslip({ accountId: info.accountId, nickname: info.nickname, ym, payroll, pay, items });
+    // v2.29.0 💸 이 달 가불·선지급 차감 내역
+    const advances = (Array.isArray(info.advances) ? info.advances : [])
+      .filter((a) => a && String(a.advance_date || '').startsWith(ym + '-'))
+      .slice()
+      .sort((a, b) => String(a.advance_date || '').localeCompare(String(b.advance_date || '')) || (Number(a.id) || 0) - (Number(b.id) || 0));
+    const pay = calcAttPayrollOne(items, payroll, advances);
+    state.payslip = { accountId: info.accountId, nickname: info.nickname, ym, payroll, pay, advances };
+    renderPayslip({ accountId: info.accountId, nickname: info.nickname, ym, payroll, pay, items, advances });
     openOverlay($('payslipOverlay'));
   }
   function openAdminPayslip(userId) {
@@ -8337,7 +9106,7 @@
     });
     const ym = attCalNowYm();
     const items = adminAttItemsFor(userId).filter((it) => String(it.work_date || '').startsWith(ym + '-'));
-    openPayslipFor({ accountId: userId, nickname: row.nickname || userId, ym, items, payroll });
+    openPayslipFor({ accountId: userId, nickname: row.nickname || userId, ym, items, payroll, advances: adminAdvancesFor(userId, ym) });
   }
   function openSelfPayslip() {
     const s = state.session;
@@ -8350,7 +9119,10 @@
     }
     const ym = attCalNowYm();
     const items = (att.items || []).filter((it) => String(it.work_date || '').startsWith(ym + '-'));
-    openPayslipFor({ accountId: normalizeUserId(s.userId), nickname: s.nickname || s.userId, ym, items, payroll });
+    const advances = (state.myAdvances && state.myAdvances.ym === ym)
+      ? (state.myAdvances.items || [])
+      : ((state.attCal && state.attCal.ym === ym && Array.isArray(state.attCal.advances)) ? state.attCal.advances : []);
+    openPayslipFor({ accountId: normalizeUserId(s.userId), nickname: s.nickname || s.userId, ym, items, payroll, advances });
   }
   function renderProfileAttPay() {
     const el = $('profileAttPay');
@@ -8362,8 +9134,13 @@
     if (has) {
       const ym = attCalNowYm();
       const items = (att.items || []).filter((it) => String(it.work_date || '').startsWith(ym + '-'));
-      const pay = calcAttPayrollOne(items, payroll);
-      text = `💰 이번 달 예상 급여 ${fmtWon(pay.total)}${pay.holidayPay > 0 ? ` (기본 ${fmtWon(pay.basePay)} + 주휴 ${fmtWon(pay.holidayPay)})` : ''}${pay.withholding > 0 ? ` · 3.3% 공제 후 ${fmtWon(pay.net)}` : ''}`;
+      // v2.29.0 💸 이번 달 가불·선지급 차감
+      const myAdv = (state.myAdvances && state.myAdvances.ym === ym) ? (state.myAdvances.items || []) : [];
+      const pay = calcAttPayrollOne(items, payroll, myAdv);
+      text = `💰 이번 달 예상 급여 ${fmtWon(pay.total)}${pay.holidayPay > 0 ? ` (기본 ${fmtWon(pay.basePay)} + 주휴 ${fmtWon(pay.holidayPay)})` : ''}`
+        + `${pay.withholding > 0 ? ` · 공제 ${fmtWon(pay.withholding)}` : ''}`
+        + `${pay.advanceTotal > 0 ? ` · 가불 -${fmtWon(pay.advanceTotal)}` : ''}`
+        + `${(pay.withholding > 0 || pay.advanceTotal > 0) ? ` · 실수령 ${fmtWon(pay.net)}${pay.net < 0 ? ' ⚠️ 0원 이하' : ''}` : ''}`;
     }
     if (el) {
       el.hidden = !has;
@@ -8427,12 +9204,20 @@
       const items = Array.isArray(res.items) ? res.items : [];
       const payNow = attPayrollNormalize(res.payroll || res);
       state.attendance = { today: res.today || null, month: res.month || null, items, from: res.from, to: res.to, payroll: payNow, hourly_wage: payNow.hourly_wage, weekly_holiday_pay: payNow.weekly_holiday_pay, tax_withhold: payNow.tax_withhold };
-      // v2.27.0 📅 달력도 이번 달 목록으로 맞춰 둡니다 (다른 달을 보고 있으면 유지)
+      // v2.29.0 💸 이번 달 본인 가불·선지급 (프로필 예상 급여·급여명세서 자동 차감)
+      let advRes = null;
+      try { advRes = await api.listMyPayrollAdvancesAs(PREVIEW_MODE ? sess : sess.token, attCalNowYm()); }
+      catch (e) { advRes = null; }
+      if (seq !== attendanceRequestSeq) return null;
+      if (!state.session || state.session.userId !== sess.userId) return null;
       const curYm = attCalNowYm();
+      const myAdvItems = (advRes && advRes.ok && Array.isArray(advRes.items)) ? advRes.items : [];
+      state.myAdvances = { ym: curYm, items: myAdvItems, total: (advRes && advRes.ok) ? (Number(advRes.total) || 0) : 0 };
+      // v2.27.0 📅 달력도 이번 달 목록으로 맞춰 둡니다 (다른 달을 보고 있으면 유지)
       const curCal = state.attCal || {};
       if ((!curCal.ym || curCal.ym === curYm) && !curCal.loading) {
         const sel = (curCal.ym === curYm && curCal.selected) ? curCal.selected : kstTodayStr();
-        state.attCal = { ym: curYm, selected: sel, items, loading: false, error: '', loaded: true };
+        state.attCal = { ym: curYm, selected: sel, items, loading: false, error: '', loaded: true, advances: myAdvItems };
       }
     } else {
       state.attendance = null;
@@ -8661,6 +9446,21 @@
     const items = (state.adminAttendance && Array.isArray(state.adminAttendance.items)) ? state.adminAttendance.items : [];
     return items.filter((x) => x.account_id === userId);
   }
+  /* v2.29.0 🏦 급여 계좌 · 💸 가불/선지급 — 관리자 회원 관리용 부가 정보 (실패해도 출퇴근 화면은 그대로) */
+  async function loadAdminPayrollExtras() {
+    if (!isAdminUser() || !state.session) return;
+    const sess = state.session;
+    const token = PREVIEW_MODE ? sess : sess.token;
+    try {
+      const [bankRes, advRes] = await Promise.all([
+        api.getAccountBankInfoAsAdmin(token),
+        api.listPayrollAdvancesAsAdmin(token, null, null)
+      ]);
+      if (!state.session || state.session.userId !== sess.userId) return;
+      if (bankRes && bankRes.ok) state.adminBankInfo = bankRes.by_account || {};
+      if (advRes && advRes.ok) state.adminAdvances = Array.isArray(advRes.items) ? advRes.items : [];
+    } catch (e) { /* 부가 정보 실패는 조용히 무시 */ }
+  }
   function loadAdminAttendance() {
     if (!isAdminUser() || !state.session) return Promise.resolve(state.adminAttendance);
     if (state.adminAttendancePromise) return state.adminAttendancePromise;
@@ -8673,6 +9473,7 @@
           if (res && res.ok) {
             state.adminAttendance = { from: res.from, to: res.to, items: res.items || [], by_account: res.by_account || [] };
             state.adminAttendanceError = '';
+            await loadAdminPayrollExtras();
           } else if (!(res && res.reason === 'invalid_token')) {
             state.adminAttendanceError = '출퇴근 기록을 불러오지 못했어요.';
           }
@@ -8789,9 +9590,17 @@
     const payInfo = attPayrollNormalize({ hourly_wage: row.hourlyWage, weekly_holiday_pay: row.weeklyHolidayPay, tax_withhold: row.taxWithhold });
     let payText = '';
     if (payInfo.hourly_wage > 0) {
-      const payItems = adminAttItemsFor(userId).filter((it) => String(it.work_date || '').startsWith(attCalNowYm() + '-'));
-      const pay = calcAttPayrollOne(payItems, payInfo);
-      payText = ` · 예상 급여 ${fmtWon(pay.total)}${pay.holidayPay > 0 ? ` (기본 ${fmtWon(pay.basePay)} + 주휴 ${fmtWon(pay.holidayPay)})` : ''}${pay.withholding > 0 ? ` · 실수령 ${fmtWon(pay.net)}` : ''}`;
+      const curYm = attCalNowYm();
+      const payItems = adminAttItemsFor(userId).filter((it) => String(it.work_date || '').startsWith(curYm + '-'));
+      // v2.29.0 💸 이번 달 가불·선지급 차감 반영
+      const pay = calcAttPayrollOne(payItems, payInfo, adminAdvancesFor(userId, curYm));
+      payText = ` · 예상 급여 ${fmtWon(pay.total)}${pay.holidayPay > 0 ? ` (기본 ${fmtWon(pay.basePay)} + 주휴 ${fmtWon(pay.holidayPay)})` : ''}`
+        + `${pay.withholding > 0 ? ` · 공제 ${fmtWon(pay.withholding)}` : ''}`
+        + `${pay.advanceTotal > 0 ? ` · 가불 -${fmtWon(pay.advanceTotal)}` : ''}`
+        + `${(pay.withholding > 0 || pay.advanceTotal > 0) ? ` · 실수령 ${fmtWon(pay.net)}${pay.net < 0 ? ' ⚠️ 0원 이하' : ''}` : ''}`;
+    } else {
+      const advOnly = advanceTotalOf(adminAdvancesFor(userId, attCalNowYm()));
+      if (advOnly > 0) payText = ` · 가불 -${fmtWon(advOnly)} · 실수령 ${fmtWon(-advOnly)} ⚠️ 0원 이하`;
     }
     const attText = (att
       ? `⏱️ 이번 달 ${att.work_days}일 · ${fmtAttMinutes(att.total_minutes)}${att.working ? ' · 근무 중' : ''}`
@@ -8866,6 +9675,7 @@
         selected: calState.selected || null,
         items: calState.items || [],
         payroll: calState.payroll || { hourly_wage: row.hourlyWage, weekly_holiday_pay: row.weeklyHolidayPay, tax_withhold: row.taxWithhold },
+        advances: adminAdvancesFor(userId, null),
         loading: Boolean(calState.loading),
         error: calState.error || ''
       }));
@@ -11746,11 +12556,143 @@
           (!$('secondPwOverlay') || $('secondPwOverlay').hidden) &&
           (!$('payslipOverlay') || $('payslipOverlay').hidden) &&
           (!$('attEditOverlay') || $('attEditOverlay').hidden) &&
+          (!$('patchNotesOverlay') || $('patchNotesOverlay').hidden) &&
           (!$('btGroupOverlay') || $('btGroupOverlay').hidden)) {
         document.body.classList.remove('modal-open');
       }
     }, 260);
     overlayTimers.set(overlay, timer);
+  }
+
+
+  /* ===================== v2.29.0 📋 업데이트 변경 내역(패치노트) =====================
+     · 내장 배열(PATCH_NOTES) 하나만 씁니다 — 추가 DB·네트워크 호출 0
+     · 사이드바(#sbVer) · 푸터(#footerVersion) 버전 배지를 누르면 #patchNotesOverlay 모달이 열립니다. */
+  const PATCH_NOTES = [
+    {
+      version: '2.29.0', date: '2027-01-01', latest: true,
+      title: '💰 급여 계좌 · 가불/선지급 · 📅 공휴일 자동 표시 · 📋 패치노트',
+      tags: ['급여', '달력', '패치노트'],
+      items: [
+        '🏦 급여 계좌번호 보관 — 회원 관리 회원 행에서 은행·계좌번호·예금주를 저장. 평상시에는 끝 4자리만 마스킹(예: 국민 ****-**-**1234)되고 👁️ 보기 · 📋 복사 · 저장 · 삭제는 관리자만 쓸 수 있어요. 계좌는 회원 정보와 분리된 잠금 테이블에 보관합니다.',
+        '💸 일당 선지급 · 가불 기록 — 회원 행 💸 가불/선지급에서 날짜·금액·메모로 추가/삭제하면 이번 달 가불 합계가 배지로 표시돼요.',
+        '🧾 실수령액 자동 차감 — 회원 행 월 요약 · 전체 출퇴근 달력 · 프로필 본인 예상 급여 · 급여명세서 모두에서 실수령 예상액 = 지급 합계 − 공제(3.3%) − 가불 합계. 0원 이하이면 마이너스 금액과 초과 차감 경고를 그대로 보여 줘요. 급여명세서 하단에는 가불 일자·메모 내역, CSV 에는 월 합계 요약과 가불 내역이 들어갑니다.',
+        '📅 공휴일 · 대체공휴일 자동 표시 — 2026년·2027년·2028년 한국 법정 공휴일과 대체공휴일을 매출 달력 · 출퇴근 달력(전체/프로필/홈/회원별) · 예약 마감·오픈 시각 옆에 빨간 날짜와 이름 배지로 보여 줘요.',
+        '📋 업데이트 변경 내역 — 지금 보고 있는 이 창이에요. 사이드바·푸터의 버전 배지를 누르면 최근 버전별 변경 내용을 언제든 다시 볼 수 있어요.',
+      ],
+    },
+    {
+      version: '2.28.1', date: '2027-01-01',
+      title: '💰 달력 날짜별 일당 표시',
+      tags: ['급여', '달력'],
+      items: [
+        '출퇴근 달력 날짜 칸에 그날 일당을 표시 — 전체 달력은 시급 설정 인원의 당일 기본급 합계, 프로필·회원별 달력은 본인 당일 급여.',
+        '좁은 화면(390/320px)에서는 6.5만 · 5천 처럼 축약하고 title 에는 정확한 금액을 넣었어요.',
+        '날짜를 누르면 상세 카드 맨 위에 당일 총 일당을 강조 표시(주휴수당은 별도).',
+      ],
+    },
+    {
+      version: '2.28.0', date: '2027-01-01',
+      title: '💰 출퇴근 수정 · 시급 · 주휴수당 · 급여명세서 · CSV · 📅 달력 접기/펼치기',
+      tags: ['급여', '출퇴근'],
+      items: [
+        '시급 · 주휴수당(주 15시간 이상, 최대 8시간) · 3.3% 원천징수 설정과 월 예상 급여 자동 계산.',
+        '관리자 출퇴근 기록 수정/보정/추가/삭제 — 출근·퇴근 시각, 메모, 수정 사유를 남겨요.',
+        '📄 급여명세서 A4 한 장 미리보기와 PDF 저장/인쇄, 📥 출퇴근 CSV 다운로드(엑셀 한글).',
+        '출퇴근 달력 접기/펼치기 상태를 기억하고, 프로필·홈에 달력 보기 버튼을 두었어요.',
+      ],
+    },
+    {
+      version: '2.27.0', date: '2027-01-01',
+      title: '📅 출퇴근 달력 보기',
+      tags: ['출퇴근'],
+      items: [
+        '프로필 기본 달력 · 홈 📅 달력 토글 · 관리자 회원별/전체 출퇴근 달력.',
+        '날짜를 누르면 출근·퇴근 시각, 근무 시간, 메모 상세를 보여 줘요.',
+      ],
+    },
+    {
+      version: '2.26.0', date: '2027-01-01',
+      title: '⏰ 예약 마감·오픈',
+      tags: ['매장'],
+      items: [
+        '매장 ON·OFF 탭에서 시각을 예약하면 5분 주기 자동 반영이 선택한 매장을 마감하거나 오픈해요.',
+        '홈 지금 매장 상태 카드에 다음 예약 배너를 표시하고, 예정/완료/실패/취소 상태를 기록해요.',
+      ],
+    },
+    {
+      version: '2.25.0', date: '2027-01-01',
+      title: '🔄 최신 글 자동 새로고침 · 📌 안 읽은 새 글 배지 · 🌙 방해금지 시간 · 🔍 최근 검색어',
+      tags: ['편의'],
+      items: [
+        '목록에서 새 글이 생기면 새로고침 배너로 알려 주고 스크롤 위치를 유지해요.',
+        '게시판별 안 읽은 글 개수 배지, 방해금지 시간(휴대폰 알림), 최근 검색어를 추가했어요.',
+      ],
+    },
+    {
+      version: '2.24.0', date: '2026-12-31',
+      title: '⏱️ 알바 출퇴근 체크 · 🛡️ 로그인 기기 목록 · 🎟️ 가입코드 · 👤 회원 메모 · 📣 전체 공지',
+      tags: ['출퇴근', '보안'],
+      items: [
+        '홈·프로필에서 출근/퇴근을 한 번에 찍고, 회원 관리에서 회원별 이번 달 근무를 봐요.',
+        '로그인한 기기 목록과 기기별 강제 로그아웃, 가입코드 일회용·만료 설정.',
+        '회원별 관리자 메모·별명, 전체 공지 팝업, 아이폰 HEIC 사진 첨부 수정.',
+      ],
+    },
+    {
+      version: '2.23.0', date: '2026-12-31',
+      title: '⚡ 휴무 프리셋 · ⏰ 브레이크타임 · 📢 품절 메뉴 모음 · ⏳ 품절 자동 해제 · 🏦 입금 확인',
+      tags: ['매장'],
+      items: [
+        '1시간/3시간/오늘 마감/지금 바로 오픈 휴무 프리셋과 배민 4곳 브레이크타임 토글.',
+        '품절된 메뉴·옵션을 한눈에 모아 보고 자동 해제 시각을 정해요.',
+        '대시보드 입금 예정 건에 입금 확인 체크와 메모를 남겨요.',
+      ],
+    },
+    {
+      version: '2.22.0', date: '2026-12-31',
+      title: '😊 이모지 리액션 · 📎 댓글 사진 · 🔒 비밀 댓글 · ✏️ 댓글 수정 · 📝 긴 글 접기 · 🏠 홈 꾸미기',
+      tags: ['커뮤니티'],
+      items: [
+        '글에 👏🔥😂👍 리액션, 댓글에 사진 1~3장과 비밀 댓글, 댓글 수정.',
+        '긴 글은 접어 두고 더보기로 펼치며, 홈 카드 순서와 숨김을 내 마음대로 정해요.',
+      ],
+    },
+  ];
+  function renderPatchNotes() {
+    const list = $('patchNotesList');
+    if (!list) return;
+    list.textContent = '';
+    PATCH_NOTES.forEach((rel) => {
+      const card = div('pn-card' + (rel.latest ? ' is-latest' : ''));
+      card.dataset.pnVersion = rel.version;
+      const head = div('pn-head');
+      head.append(span('pn-ver', `v${rel.version}`), span('pn-date', rel.date));
+      if (rel.latest) head.append(span('pn-latest-badge', '최신'));
+      card.append(head);
+      card.append(div('pn-title', rel.title));
+      if (Array.isArray(rel.tags) && rel.tags.length) {
+        const tags = div('pn-tags');
+        rel.tags.forEach((t) => tags.append(span('pn-tag', `#${t}`)));
+        card.append(tags);
+      }
+      const ul = document.createElement('ul');
+      ul.className = 'pn-items';
+      (rel.items || []).forEach((it) => { const li = document.createElement('li'); li.textContent = it; ul.append(li); });
+      card.append(ul);
+      list.append(card);
+    });
+  }
+  function openPatchNotes() {
+    renderPatchNotes();
+    state.patchNotesOpen = true;
+    const ov = $('patchNotesOverlay');
+    if (ov) openOverlay(ov);
+  }
+  function closePatchNotes() {
+    state.patchNotesOpen = false;
+    const ov = $('patchNotesOverlay');
+    if (ov && !ov.hidden) closeOverlay(ov);
   }
 
   /* ===================== 테마 (기본 = 다크 블랙) ===================== */
@@ -21642,6 +22584,13 @@
       openRoleModal();
     });
     $('roleClose').addEventListener('click', () => closeOverlay($('roleOverlay')));
+    /* v2.29.0 📋 업데이트 변경 내역(패치노트) — 사이드바·푸터 버전 배지 */
+    ['sbVer', 'footerVersion'].forEach((id) => {
+      const el = $(id);
+      if (el) el.addEventListener('click', () => openPatchNotes());
+    });
+    const patchNotesCloseBtn = $('patchNotesClose');
+    if (patchNotesCloseBtn) patchNotesCloseBtn.addEventListener('click', closePatchNotes);
     const roleRefreshBtn = $('roleRefreshBtn');
     if (roleRefreshBtn) {
       roleRefreshBtn.addEventListener('click', () => {
@@ -21693,6 +22642,26 @@
           await saveAdminPayroll(userId, btn);
         } else if (action === 'payslip') {
           openAdminPayslip(userId);
+        } else if (action === 'bank-toggle') {
+          state.bankOpen = state.bankOpen === userId ? null : userId;
+          if (state.bankOpen !== userId) state.bankReveal = null;
+          renderRoleList();
+        } else if (action === 'bank-reveal') {
+          state.bankReveal = state.bankReveal === userId ? null : userId;
+          renderRoleList();
+        } else if (action === 'bank-copy') {
+          await copyAdminBankNumber(userId);
+        } else if (action === 'bank-save') {
+          await saveAdminBankInfo(userId, btn);
+        } else if (action === 'bank-delete') {
+          requestDeleteAdminBankInfo(userId, btn.dataset.nickname || '');
+        } else if (action === 'adv-toggle') {
+          state.advOpen = state.advOpen === userId ? null : userId;
+          renderRoleList();
+        } else if (action === 'adv-add') {
+          await addAdminAdvance(userId, btn);
+        } else if (action === 'adv-del') {
+          requestDeleteAdminAdvance(userId, btn.dataset.nickname || '', btn.dataset.advId || '');
         } else if (action === 'att-toggle') {
           state.adminAttOpen = state.adminAttOpen === userId ? null : userId;
           setAttCalOpenPref('memberOpen', state.adminAttOpen || '');
@@ -22353,6 +23322,7 @@
       ['subOverlay', () => closeOverlay($('subOverlay'))],
       ['consentOverlay', closeConsentModal],
       ['siteSettingsOverlay', () => closeOverlay($('siteSettingsOverlay'))],
+      ['patchNotesOverlay', closePatchNotes],
       ['confirmOverlay', closeConfirm]
     ].forEach(([id, fn]) => {
       $(id).addEventListener('click', (event) => {
@@ -22558,6 +23528,7 @@
       else if (!$('submenuOverlay').hidden) closeSubmenuSheet();
       else if (!$('installOverlay').hidden) closeOverlay($('installOverlay'));
       else if (!$('confirmOverlay').hidden) closeConfirm();
+      else if ($('patchNotesOverlay') && !$('patchNotesOverlay').hidden) closePatchNotes();
       else if (!$('memoOverlay').hidden) closeOverlay($('memoOverlay'));
       else if (!$('compOverlay').hidden) closeCompetitorPopup();
       else if (!$('boardOverlay').hidden) closeOverlay($('boardOverlay'));
@@ -22815,10 +23786,19 @@
     adminAllAtt: () => JSON.parse(JSON.stringify(state.adminAllAtt || null)),
     loadSelfAttCalendar: (ym) => loadSelfAttCalendar(ym),
     // v2.28.0 💰 급여 계산·접기 상태 테스트·디버그용 핸들 (민감 정보 없음)
-    calcAttPayrollOne: (items, payroll) => calcAttPayrollOne(items, payroll),
-    calcAttPayrollByAccount: (items, payrollMap, ym) => calcAttPayrollByAccount(items, payrollMap, ym),
+    calcAttPayrollOne: (items, payroll, advances) => calcAttPayrollOne(items, payroll, advances),
+    calcAttPayrollByAccount: (items, payrollMap, ym, advances) => calcAttPayrollByAccount(items, payrollMap, ym, advances),
     attCalOpenPrefs: () => readAttCalOpenPrefs(),
-    buildAttCsvText: (ym, items, payrollMap) => buildAttCsvText(ym, items, payrollMap),
+    buildAttCsvText: (ym, items, payrollMap, advances) => buildAttCsvText(ym, items, payrollMap, advances),
+    // v2.29.0 🏦 급여 계좌 · 💸 가불/선지급 · 📅 공휴일 · 📋 패치노트 테스트·디버그용 핸들 (민감 정보 없음)
+    maskBankAccountNumber: (num) => maskBankAccountNumber(num),
+    getKrHoliday: (dateStr) => krHolidayOf(dateStr),
+    adminBankInfo: () => JSON.parse(JSON.stringify(state.adminBankInfo || {})),
+    adminAdvances: () => JSON.parse(JSON.stringify(state.adminAdvances || [])),
+    myAdvances: () => JSON.parse(JSON.stringify(state.myAdvances || null)),
+    patchNotes: () => JSON.parse(JSON.stringify(PATCH_NOTES)),
+    openPatchNotes: () => openPatchNotes(),
+    closePatchNotes: () => closePatchNotes(),
     mySessions: () => (state.mySessions ? JSON.parse(JSON.stringify(state.mySessions)) : null),
     loadMySessions: () => loadMySessions(),
     roleTab: () => state.roleTab,
