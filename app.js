@@ -375,6 +375,7 @@
     memos: 'bossTalk.memos.v1',
     reviewAuto: 'bossTalk.reviewAuto.v1',
     sidebarCollapsed: 'bossTalk.sbCollapsed.v1',
+    sidebarGroupsCollapsed: 'bossTalk.sbGroupsCollapsed.v1',
     adminSecurity: 'bossTalk.adminSecurity.v1'
   };
 
@@ -543,8 +544,8 @@
     const o = opts || {};
     const role = currentRole();
     // 등급이 바뀌거나 화면을 다시 맞출 때는 PC 묶음 필터도 초기화합니다
+    // (그룹 접기·펴기 상태는 v2.14.5부터 localStorage에 저장된 사용자 선택을 그대로 유지)
     state.navGroup = null;
-    navUi.adminToolsOpen = true;
     const feedViewEl = $('feedView');
     if (feedViewEl) feedViewEl.classList.toggle('guest-mode', role === 'guest');
     const chipsWrap = $('chipsWrap');
@@ -7875,7 +7876,6 @@
     state.category = cat;
     if (cat === '전체') {
       state.navGroup = null;
-      navUi.adminToolsOpen = true;
     } else if (groupOutside) {
       state.navGroup = null;
     }
@@ -8032,7 +8032,87 @@
   const NAV_HANDLED_SET = new Set(FIXED_TABS.concat([COMBINED_TAB, REVIEW_AUTO_TAB]));
   const NAV_OPS_KEYS = ['매장 ON·OFF', REVIEW_AUTO_TAB];
   const NAV_MONEY_KEYS = [COMBINED_TAB, '배민', '쿠팡', '원가율 계산'];
-  const navUi = { sheetKey: null, adminToolsOpen: true };
+  const navUi = { sheetKey: null, collapsedGroups: null };
+
+  /* ===================== v2.14.5 PC 사이드바 그룹 접기·펴기 =====================
+     · 그룹 헤더 오른쪽의 화살표 버튼(36×36)을 누르면 필터 이동 없이 그 그룹만 접고 펴며,
+       그룹 이름 줄을 누르면 기존처럼 그 묶음만 필터링합니다(접혀 있었으면 펴서 보여 줌).
+     · 접힘 상태는 localStorage(bossTalk.sbGroupsCollapsed.v1)에 저장해 새로고침해도 유지합니다.
+     · 접힌 그룹 헤더에는 메뉴 개수 배지가 남아 있어 안에 뭐가 몇 개 있는지 한눈에 보입니다. */
+  const SB_GROUP_KEYS = ['ops', 'money', 'boards', 'admin'];
+
+  function readStoredCollapsedGroups() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(LS.sidebarGroupsCollapsed) || '[]');
+      if (Array.isArray(raw)) return new Set(raw.filter((k) => SB_GROUP_KEYS.includes(k)));
+    } catch (e) { /* 무시 */ }
+    return new Set();
+  }
+
+  function ensureCollapsedGroups() {
+    if (!navUi.collapsedGroups) navUi.collapsedGroups = readStoredCollapsedGroups();
+    return navUi.collapsedGroups;
+  }
+
+  function persistCollapsedGroups() {
+    try {
+      const set = ensureCollapsedGroups();
+      localStorage.setItem(LS.sidebarGroupsCollapsed, JSON.stringify(SB_GROUP_KEYS.filter((k) => set.has(k))));
+    } catch (e) { /* 무시 */ }
+  }
+
+  function sbGroupCollapsed(key) {
+    return ensureCollapsedGroups().has(key);
+  }
+
+  function applySbGroupDom(key, collapsed) {
+    const sec = document.querySelector(`#sbNav .sb-group[data-sb-group="${key}"]`);
+    if (!sec) return;
+    sec.classList.toggle('is-collapsed', collapsed);
+    const chev = sec.querySelector('.sb-group-chevron');
+    if (chev) {
+      const label = chev.dataset.groupLabel || '';
+      const verb = collapsed ? '펴기' : '접기';
+      chev.setAttribute('aria-expanded', String(!collapsed));
+      chev.setAttribute('aria-label', `${label} ${verb}`);
+      chev.title = `${label} ${verb}`;
+    }
+  }
+
+  function updateSbGroupsAllBtn() {
+    const btn = $('sbGroupsAllBtn');
+    if (!btn) return;
+    const keys = Array.from(document.querySelectorAll('#sbNav .sb-group')).map((el) => el.dataset.sbGroup);
+    const allCollapsed = keys.length > 0 && keys.every((k) => sbGroupCollapsed(k));
+    btn.dataset.allCollapsed = allCollapsed ? '1' : '0';
+    const text = btn.querySelector('.sb-groups-all-text');
+    if (text) text.textContent = allCollapsed ? '전체 펴기' : '전체 접기';
+    btn.setAttribute('aria-label', allCollapsed ? '접힌 메뉴 그룹 전체 펴기' : '메뉴 그룹 전체 접기');
+    btn.title = allCollapsed ? '접힌 모든 그룹 펴기' : '모든 그룹 접기';
+    btn.classList.toggle('is-all-collapsed', allCollapsed);
+  }
+
+  function setGroupCollapsed(key, collapsed) {
+    if (!SB_GROUP_KEYS.includes(key)) return;
+    const set = ensureCollapsedGroups();
+    const next = Boolean(collapsed);
+    if (next) set.add(key); else set.delete(key);
+    persistCollapsedGroups();
+    applySbGroupDom(key, next);
+    updateSbGroupsAllBtn();
+  }
+
+  function toggleAllSbGroups() {
+    const keys = Array.from(document.querySelectorAll('#sbNav .sb-group')).map((el) => el.dataset.sbGroup);
+    if (!keys.length) return;
+    const set = ensureCollapsedGroups();
+    const allCollapsed = keys.every((k) => set.has(k));
+    const next = !allCollapsed; // 모두 접혀 있으면 전체 펴기, 아니면 전체 접기
+    keys.forEach((k) => { if (next) set.add(k); else set.delete(k); });
+    persistCollapsedGroups();
+    keys.forEach((k) => applySbGroupDom(k, next));
+    updateSbGroupsAllBtn();
+  }
 
   /* ===================== v2.14.1 PC 사이드바 묶음(그룹) 필터 =====================
      · 사이드바 그룹 헤더(운영 관리 · 매출·분석 · 게시판)를 누르면 그 묶음만 펼치고,
@@ -8229,6 +8309,105 @@
     return btn;
   }
 
+  const SB_CHEVRON_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+  const SB_ALL_SVG = '<svg class="sb-groups-all-ic" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 9 5-5 5 5"/><path d="m7 15 5 5 5-5"/></svg>';
+
+  function buildSidebarGroupChevron(key, label) {
+    const collapsed = sbGroupCollapsed(key);
+    const chev = document.createElement('button');
+    chev.type = 'button';
+    chev.className = 'sb-group-chevron';
+    chev.dataset.groupChevron = key;
+    chev.dataset.groupLabel = label;
+    chev.setAttribute('aria-controls', `sbGroupBody-${key}`);
+    chev.setAttribute('aria-expanded', String(!collapsed));
+    const verb = collapsed ? '펴기' : '접기';
+    chev.setAttribute('aria-label', `${label} ${verb}`);
+    chev.title = `${label} ${verb}`;
+    chev.innerHTML = SB_CHEVRON_SVG;
+    chev.addEventListener('click', () => setGroupCollapsed(key, !sbGroupCollapsed(key)));
+    return chev;
+  }
+
+  function buildSidebarGroup(key, label, count, opts, buildItems) {
+    const o = opts || {};
+    const collapsed = sbGroupCollapsed(key);
+    const sec = document.createElement('section');
+    sec.className = 'sb-group' + (collapsed ? ' is-collapsed' : '');
+    sec.dataset.sbGroup = key;
+    const head = div('sb-group-head');
+    const titleBtn = document.createElement('button');
+    titleBtn.type = 'button';
+    titleBtn.className = 'sb-group-title' + (o.active ? ' is-active' : '');
+    titleBtn.dataset.groupKey = key;
+    titleBtn.title = o.isAdmin
+      ? '관리자 도구 접기·펴기'
+      : (o.active ? `${label} 묶음 전체 보기` : `${label} 묶음만 보기 (누르면 이 묶음만 표시)`);
+    titleBtn.append(span('sb-group-name', label));
+    const badge = span('sb-group-count', String(count));
+    badge.title = `메뉴 ${count}개`;
+    titleBtn.append(badge);
+    titleBtn.addEventListener('click', () => {
+      if (o.isAdmin) setGroupCollapsed('admin', !sbGroupCollapsed('admin'));
+      else selectGroup(key);
+    });
+    head.append(titleBtn, buildSidebarGroupChevron(key, label));
+    sec.append(head);
+    const body = div('sb-group-body');
+    body.id = `sbGroupBody-${key}`;
+    const inner = div('sb-group-inner');
+    body.append(inner);
+    buildItems(inner);
+    sec.append(body);
+    return sec;
+  }
+
+  function buildGroupsAllBtn() {
+    const wrap = div('sb-groups-tools');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'sbGroupsAllBtn';
+    btn.className = 'sb-groups-all';
+    btn.innerHTML = SB_ALL_SVG;
+    btn.append(span('sb-groups-all-text', '전체 접기'));
+    btn.addEventListener('click', toggleAllSbGroups);
+    wrap.append(btn);
+    return wrap;
+  }
+
+  function adminToolItems() {
+    return [
+      { act: 'role', label: '회원 관리', iconKey: '회원 관리', title: '회원 관리 — 권한 주기·회수·추방' },
+      { act: 'board', label: '게시판 관리', iconKey: '게시판 관리', title: '게시판 관리 — 추가·삭제·순서·이름' },
+      { act: 'memo', label: '메모장', iconKey: '메모장', title: '메모장' }
+    ].concat(isOwnerUser() ? [
+      { act: 'trash', label: '휴지통', iconKey: '휴지통', title: '휴지통 — 삭제된 글 7일 보관·복원·영구삭제' }
+    ] : []);
+  }
+
+  function buildAdminToolBtn(t) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'sb-item' + (t.act === 'trash' && state.category === TRASH_TAB ? ' is-active' : '');
+    btn.dataset.navAction = t.act;
+    btn.title = t.title;
+    btn.append(navIcon(t.iconKey));
+    btn.append(span('sb-text', t.label));
+    if (t.act === 'trash') {
+      const badge = span('sb-right sb-trash-badge', String(state.trashCount || 0));
+      badge.dataset.trashCount = '1';
+      badge.hidden = !(Number(state.trashCount) > 0);
+      btn.append(badge);
+    }
+    btn.addEventListener('click', () => {
+      if (t.act === 'role') openRoleModal();
+      else if (t.act === 'board') openBoardModal();
+      else if (t.act === 'trash') selectCategory(TRASH_TAB);
+      else openMemoModal();
+    });
+    return btn;
+  }
+
   function renderSidebarNav() {
     const nav = $('sbNav');
     if (!nav) return;
@@ -8240,85 +8419,41 @@
     }
     const filterKey = (state.navGroup && GROUP_META[state.navGroup] && groups.some((g) => g.key === state.navGroup))
       ? state.navGroup : null;
-    const walk = (node, depth) => {
-      nav.append(buildSidebarNode(node, depth));
-      (node.children || []).forEach((c) => walk(c, depth + 1));
+    const walk = (parent, node, depth) => {
+      parent.append(buildSidebarNode(node, depth));
+      (node.children || []).forEach((c) => walk(parent, c, depth + 1));
     };
-    const buildGroupToggle = (g) => {
-      const expanded = !filterKey || filterKey === g.key;
-      const active = filterKey === g.key;
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'sb-label sb-group-toggle' + (active ? ' is-active' : '');
-      btn.dataset.groupKey = g.key;
-      btn.setAttribute('aria-expanded', String(expanded));
-      btn.title = active ? `${g.label} 묶음 전체 보기` : `${g.label} 묶음만 보기`;
-      const holder = document.createElement('span');
-      holder.innerHTML = '<svg class="sb-group-caret" viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
-      btn.append(holder.firstElementChild);
-      btn.append(span('sb-group-name', g.label));
-      btn.addEventListener('click', () => selectGroup(g.key));
-      return btn;
+    let allBtnAdded = false;
+    const addAllBtnOnce = () => {
+      if (allBtnAdded) return;
+      allBtnAdded = true;
+      nav.append(buildGroupsAllBtn());
     };
     groups.forEach((g) => {
-      if (!g.label) { g.items.forEach((it) => walk(it, 0)); return; }
-      const expanded = !filterKey || filterKey === g.key;
-      nav.append(buildGroupToggle(g));
-      if (expanded) g.items.forEach((it) => walk(it, 0));
+      if (!g.label) { g.items.forEach((it) => walk(nav, it, 0)); return; }
+      addAllBtnOnce();
+      nav.append(buildSidebarGroup(g.key, g.label, countNavNodes(g.items), { active: filterKey === g.key }, (inner) => {
+        g.items.forEach((it) => walk(inner, it, 0));
+      }));
     });
     if (role === 'admin') {
-      const adminExpanded = filterKey ? Boolean(navUi.adminToolsOpen) : navUi.adminToolsOpen !== false;
-      const head = document.createElement('button');
-      head.type = 'button';
-      head.className = 'sb-label sb-group-toggle sb-group-toggle--admin';
-      head.dataset.groupKey = 'admin';
-      head.setAttribute('aria-expanded', String(adminExpanded));
-      head.title = adminExpanded ? '관리자 도구 접기' : '관리자 도구 펼치기';
-      const holder = document.createElement('span');
-      holder.innerHTML = '<svg class="sb-group-caret" viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
-      head.append(holder.firstElementChild);
-      head.append(span('sb-group-name', '관리자 도구'));
-      head.addEventListener('click', toggleAdminTools);
-      nav.append(head);
-      if (adminExpanded) {
-        [
-          { act: 'role', label: '회원 관리', iconKey: '회원 관리', title: '회원 관리 — 권한 주기·회수·추방' },
-          { act: 'board', label: '게시판 관리', iconKey: '게시판 관리', title: '게시판 관리 — 추가·삭제·순서·이름' },
-          { act: 'memo', label: '메모장', iconKey: '메모장', title: '메모장' }
-        ].concat(isOwnerUser() ? [
-          { act: 'trash', label: '휴지통', iconKey: '휴지통', title: '휴지통 — 삭제된 글 7일 보관·복원·영구삭제' }
-        ] : []).forEach((t) => {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'sb-item' + (t.act === 'trash' && state.category === TRASH_TAB ? ' is-active' : '');
-          btn.dataset.navAction = t.act;
-          btn.title = t.title;
-          btn.append(navIcon(t.iconKey));
-          btn.append(span('sb-text', t.label));
-          if (t.act === 'trash') {
-            const badge = span('sb-right sb-trash-badge', String(state.trashCount || 0));
-            badge.dataset.trashCount = '1';
-            badge.hidden = !(Number(state.trashCount) > 0);
-            btn.append(badge);
-          }
-          btn.addEventListener('click', () => {
-            if (t.act === 'role') openRoleModal();
-            else if (t.act === 'board') openBoardModal();
-            else if (t.act === 'trash') selectCategory(TRASH_TAB);
-            else openMemoModal();
-          });
-          nav.append(btn);
-        });
-      }
+      addAllBtnOnce();
+      const tools = adminToolItems();
+      nav.append(buildSidebarGroup('admin', '관리자 도구', tools.length, { isAdmin: true }, (inner) => {
+        tools.forEach((t) => inner.append(buildAdminToolBtn(t)));
+      }));
     }
+    updateSbGroupsAllBtn();
   }
 
-  // 사이드바 그룹 헤더 클릭 → 그 묶음만 펼치고 본문 · 필터 칩도 그 묶음으로 전환합니다
+  // 사이드바 그룹 이름 클릭 → 그 묶음만 펼치고 본문 · 필터 칩도 그 묶음으로 전환합니다
   function selectGroup(key) {
     const role = currentRole();
     if (role === 'guest' || !GROUP_META[key]) return;
     const groups = sidebarNavGroups(role);
     if (!groups.some((g) => g.key === key)) return;
+    // 접혀 있던 그룹 이름을 누르면 먼저 펴서 메뉴가 보이게 합니다
+    if (sbGroupCollapsed(key)) setGroupCollapsed(key, false);
     if (state.navGroup === key && state.category === '전체') {
       renderSidebarNav();
       return;
@@ -8327,17 +8462,9 @@
     state.category = '전체';
     state.query = '';
     syncSearchInputs();
-    navUi.adminToolsOpen = false;
     renderChips();
     renderFeed({ animate: false });
     window.scrollTo({ top: 0, behavior: 'smooth' });
-  }
-
-  function toggleAdminTools() {
-    const hasFilter = Boolean(state.navGroup && GROUP_META[state.navGroup]);
-    if (hasFilter) navUi.adminToolsOpen = !navUi.adminToolsOpen;
-    else navUi.adminToolsOpen = navUi.adminToolsOpen === false;
-    renderSidebarNav();
   }
 
   function groupHasActive(g) {
@@ -8969,7 +9096,6 @@
     const role = currentRole();
     state.category = defaultCategoryForRole(role);
     state.navGroup = null;
-    navUi.adminToolsOpen = true;
     renderChips();
     renderFeed({ animate: false });
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -11951,7 +12077,7 @@
     updateLayout: () => updateLayoutMode({ force: true }),
     mobileGroups: () => mobileNavGroups(currentRole()).map((g) => ({ key: g.key, label: g.label, items: countNavNodes(g.items) })),
     sidebarGroups: () => sidebarNavGroups(currentRole()).map((g) => ({ key: g.key, label: g.label, items: countNavNodes(g.items) })),
-    version: '2.14.4'
+    version: '2.14.5'
   };
 
   init().catch((err) => {

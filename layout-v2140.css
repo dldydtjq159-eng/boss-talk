@@ -715,33 +715,118 @@ body.bt-mobile .bt-mnav-item--home.is-active {
 }
 
 /* =========================================================
-   v2.14.1 — ② PC 사이드바 그룹 헤더(클릭 → 묶음 필터) + 묶음 바로가기 카드
+   v2.14.5 — PC 사이드바 그룹 접기·펴기 개선
+   · 그룹 헤더 전체 줄이 큰 클릭 영역(높이 40px) — 이름 줄 클릭 = 묶음 필터,
+     오른쪽 화살표 버튼(36×36) 클릭 = 필터 이동 없이 순수 접기/펴기
+   · 접힘/펼침은 grid-template-rows 0fr↔1fr 로 부드럽게 애니메이션
+   · 접힌 그룹에도 메뉴 개수 배지가 남아 안에 몇 개가 있는지 한눈에 표시
+   · 그룹 위에 '전체 접기' ↔ '전체 펴기' 버튼 (모두 접히면 '전체 펴기'로 전환)
    ========================================================= */
-.sb-label.sb-group-toggle {
-  width: 100%;
-  margin: 8px 0 3px;
-  padding: 4px 6px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--faint);
+.sb-groups-tools { display: flex; justify-content: flex-end; padding: 4px 2px 0; }
+.sb-groups-all {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 28px; padding: 0 10px 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
   font: inherit;
-  font-size: 10.5px;
-  font-weight: 800;
-  letter-spacing: 0.06em;
-  display: flex;
-  align-items: center;
-  gap: 5px;
+  font-size: 11px; font-weight: 800; letter-spacing: -0.01em;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+.sb-groups-all:hover { color: var(--ink); border-color: var(--line-strong); background: var(--surface); }
+.sb-groups-all-ic { flex: 0 0 auto; transition: transform 0.2s ease; }
+.sb-groups-all.is-all-collapsed { color: var(--brand-ink); border-color: color-mix(in srgb, var(--brand) 42%, var(--line)); background: var(--brand-soft); }
+.sb-groups-all.is-all-collapsed .sb-groups-all-ic { transform: rotate(180deg); }
+
+.sb-group { display: block; }
+.sb-group-head {
+  display: flex; align-items: center; gap: 2px;
+  min-height: 40px;
+  margin: 8px 0 2px;
+  border-radius: 11px;
+  transition: background 0.12s ease;
+}
+.sb-group-head:hover { background: var(--surface-2); }
+.sb-group-title {
+  flex: 1 1 auto; min-width: 0;
+  display: flex; align-items: center; gap: 6px;
+  min-height: 40px;
+  padding: 0 4px 0 10px;
+  border: 0; border-radius: 10px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 12.5px; font-weight: 800; letter-spacing: -0.01em;
   text-align: left;
+  cursor: pointer;
+  transition: color 0.12s ease, background 0.12s ease;
+}
+.sb-group-title:hover { color: var(--ink); }
+.sb-group-title:active { background: var(--surface-3); }
+.sb-group-title.is-active { background: var(--brand-soft); color: var(--brand-ink); box-shadow: inset 2px 0 0 var(--brand); }
+:root[data-theme="light"] .sb-group-title.is-active { color: #A11D2A; }
+.sb-group-name { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sb-group-count {
+  flex: 0 0 auto;
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 22px; height: 20px; padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 10.5px; font-weight: 800; letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.sb-group-title.is-active .sb-group-count { background: var(--surface); color: var(--brand-ink); border-color: color-mix(in srgb, var(--brand) 35%, var(--line)); }
+.sb-group.is-collapsed .sb-group-count {
+  background: color-mix(in srgb, var(--brand) 18%, var(--surface-2));
+  border-color: color-mix(in srgb, var(--brand) 38%, var(--line));
+  color: var(--brand-ink);
+}
+.sb-group-chevron {
+  flex: 0 0 auto;
+  width: 36px; height: 36px;
+  display: grid; place-items: center;
+  border: 0; border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
   cursor: pointer;
   transition: background 0.12s ease, color 0.12s ease;
 }
-.sb-label.sb-group-toggle:hover { background: var(--surface-2); color: var(--ink-2); }
-.sb-label.sb-group-toggle.is-active { background: var(--brand-soft); color: var(--brand-ink); }
-.sb-group-caret { width: 10px; height: 10px; flex: 0 0 auto; transition: transform 0.15s ease; }
-.sb-label.sb-group-toggle[aria-expanded="true"] .sb-group-caret { transform: rotate(90deg); }
-.sb-group-name { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-:root[data-theme="light"] .sb-label.sb-group-toggle.is-active { color: #A11D2A; }
+.sb-group-chevron:hover { background: var(--surface-3); color: var(--ink); }
+.sb-group-chevron:active { transform: scale(0.96); }
+.sb-group-chevron svg { display: block; transition: transform 0.2s ease; }
+.sb-group-chevron[aria-expanded="false"] svg { transform: rotate(-90deg); }
+.sb-group-title:focus-visible, .sb-group-chevron:focus-visible, .sb-groups-all:focus-visible {
+  outline: 2px solid var(--brand); outline-offset: 1px;
+}
+.sb-group-body {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+  transition: grid-template-rows 0.22s ease, opacity 0.18s ease, visibility 0s;
+}
+.sb-group-inner { min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 1px; }
+.sb-group.is-collapsed .sb-group-body {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  transition: grid-template-rows 0.22s ease, opacity 0.18s ease, visibility 0s linear 0.22s;
+}
+
+/* 접힌 아이콘 레일(68px): 그룹 헤더·전체 버튼 숨김, 접힌 그룹도 아이콘은 모두 표시 */
+body.sb-collapsed:not(.bt-mobile) .bt-sidebar .sb-group-head,
+body.sb-collapsed:not(.bt-mobile) .bt-sidebar .sb-groups-tools { display: none !important; }
+body.sb-collapsed:not(.bt-mobile) .bt-sidebar .sb-group-body {
+  grid-template-rows: 1fr !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+  transition: none !important;
+}
 
 .bt-group-panel { margin-top: 14px; }
 .bt-group-panel[hidden] { display: none !important; }

@@ -1276,7 +1276,7 @@
   }
 
   window.BOSS_DASHBOARD = {
-    version: '2.14.4',
+    version: '2.14.5',
     setupNotice: SETUP_NOTICE,
     loadingNotice: LOADING_NOTICE,
     expiredNotice: EXPIRED_NOTICE,
@@ -1290,7 +1290,7 @@
     setCombinedLabel,
     hasData: () => Boolean(DATA)
   };
-  window.__BOSS_TALK_DASH__ = { version: '2.14.4', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE) };
+  window.__BOSS_TALK_DASH__ = { version: '2.14.5', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE) };
 
   /* 시작 상태: 데이터 로드 전 — 로딩 안내 문구 */
   clearData();
