@@ -30,6 +30,12 @@
      RPC 가 저장 시 public.store_controls.updated_at 을 갱신하므로 5분 자동 감지
      스케줄(check.sh → get_store_controls_updated_at)이 함께 감지합니다.
    · 공개 저장소에는 공개 메뉴판 정보(메뉴명·옵션명·판매가·기본 품절값)만 들어가고, 내부 운영·계정 데이터는 들어가지 않습니다.
+   · v2.16.1 `전체 마감` 버그 수정:
+       - 이미 마감 OFF이고 지난 마감 기간이 남아 있는 상태에서 `전체 마감`을 누르면 open 만
+         false 로 두어 isDirty() 가 false 가 되고 RPC 를 보내지 않아 5분 자동 감지가 깨어나지 않았습니다.
+       - 이제 `전체 마감`은 마감 기간(지금 ~ 다음 10:00 오픈 시각)을 새로 채우고 updatedAt 을
+         갱신한 뒤 `scheduleAutosave({ force: true })` 로 isDirty() 와 무관하게 저장합니다.
+       - 저장을 예약하지 못했을 때는 '자동으로 저장돼요' 토스트를 띄우지 않습니다.
    ========================================================= */
 (function () {
   'use strict';
@@ -108,6 +114,7 @@
     savedAt: null,
     error: '',
     hold: '',
+    force: false,     // v2.16.1: isDirty() 가 false 여도 한 번 저장 (전체 마감 등)
     gen: 0
   };
 
@@ -871,15 +878,40 @@
 
   function setAllOpen(open) {
     if (!state.draft || state.saving) return;
-    STORES.forEach(function (s) { state.draft.stores[s.key].open = open; });
+    var now = new Date();
+    var nowIso = now.toISOString();
+    var win = open ? null : closingWindow(now);
+    STORES.forEach(function (s) {
+      var cur = state.draft.stores[s.key];
+      cur.open = open;
+      if (win) {
+        // v2.16.1: 전체 마감은 마감 기간을 지금 ~ 다음 10:00 으로 새로 채웁니다
+        cur.startAt = win.start;
+        cur.endAt = win.end;
+      } else {
+        // 전체 오픈은 지난 마감 기간을 비웁니다 (지금 바로 오픈)
+        cur.startAt = '';
+        cur.endAt = '';
+      }
+      cur.updatedAt = nowIso;
+    });
     if (open && state.draft.pause.active) {
       state.draft.pause.active = false;
       state.draft.pause.startedAt = null;
       state.draft.pause.untilIso = null;
     }
     renderAll();
-    notify(open ? '전체 ' + storeCount() + '곳을 영업 ON으로 바꿨어요 — 자동으로 저장돼요.' : '전체 ' + storeCount() + '곳을 마감 OFF로 바꿨어요 — 자동으로 저장돼요.');
-    scheduleAutosave();
+    // v2.16.1: 전체 마감은 같은 분에 다시 눌러 값이 똑같아져도(저장된 마감 기간이 지난 뒤라도)
+    // updated_at 을 갱신해 5분 자동 감지가 깨어나도록 force 로 무조건 저장합니다.
+    // 전체 오픈은 바뀐 내용이 있을 때만 저장합니다.
+    var scheduled = scheduleAutosave(open ? null : { force: true });
+    if (open) {
+      notify(scheduled
+        ? '전체 ' + storeCount() + '곳을 영업 ON으로 바꿨어요 — 자동으로 저장돼요.'
+        : '전체 ' + storeCount() + '곳은 이미 영업 ON이에요 — 저장할 변경이 없어요.');
+    } else if (scheduled) {
+      notify('전체 ' + storeCount() + '곳을 마감 OFF로 바꿨어요 (' + fmtLocalInput(win.start) + ' ~ ' + fmtLocalInput(win.end) + ') — 자동으로 저장돼요.');
+    }
   }
 
   function setBulkInputs(startAt, endAt, status) {
@@ -889,7 +921,21 @@
     state.refs.bulkStatus.value = status || 'closed';
   }
 
-  /* 전체 매장에 일괄 적용 (opts.pause24 는 프리셋 '24시간 중지' 용) */
+  /* v2.16.1 마감 기간: 지금(분 단위) ~ 다음 10:00 오픈 시각.
+     · 00:00~05:59 야간 마감 → 당일 10:00
+     · 10:00 전이면 당일 10:00, 10:00 이 지났으면 다음 날 10:00 */
+  function closingWindow(now) {
+    var t = new Date(now ? now.getTime() : Date.now());
+    t.setSeconds(0, 0);
+    var endDate = new Date(t.getFullYear(), t.getMonth(), t.getDate(), 10, 0, 0, 0);
+    if (endDate.getTime() <= t.getTime()) {
+      endDate = new Date(t.getFullYear(), t.getMonth(), t.getDate() + 1, 10, 0, 0, 0);
+    }
+    return { start: toLocalInput(t), end: toLocalInput(endDate) };
+  }
+
+  /* 전체 매장에 일괄 적용 (opts.pause24 는 프리셋 '24시간 중지' 용).
+     반환: 실패 시 false, 성공 시 { ok: true, scheduled: 자동 저장 예약 여부 } */
   function applyBulk(open, startAt, endAt, opts) {
     if (!state.draft || state.saving) return false;
     startAt = normDt(startAt);
@@ -928,8 +974,9 @@
       state.draft.pause.untilIso = opts.untilIso || null;
     }
     renderAll();
-    scheduleAutosave();
-    return true;
+    // v2.16.1: 실제로 저장이 예약됐을 때만 '자동으로 저장돼요' 안내
+    var scheduled = scheduleAutosave();
+    return { ok: true, scheduled: scheduled };
   }
 
   function onBulkApply() {
@@ -937,7 +984,12 @@
     var open = state.refs.bulkStatus.value === 'open';
     var start = state.refs.bulkStart.value;
     var end = state.refs.bulkEnd.value;
-    if (!applyBulk(open, start, end)) return;
+    var res = applyBulk(open, start, end);
+    if (!res) return;
+    if (!res.scheduled) {
+      notify('전체 ' + storeCount() + '곳은 이미 그 설정으로 저장돼 있어요 — 저장할 변경이 없어요.');
+      return;
+    }
     notify(open
       ? '전체 ' + storeCount() + '곳을 오픈으로 일괄 적용했어요 — 자동으로 저장돼요.'
       : '전체 ' + storeCount() + '곳에 마감·임시중지 일정을 일괄 적용했어요 — 자동으로 저장돼요.');
@@ -949,17 +1001,20 @@
     now.setSeconds(0, 0);
 
     if (kind === 'today-to-10') {
-      var start = toLocalInput(now);
-      var endDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 10, 0);
-      var end = toLocalInput(endDate);
+      var win = closingWindow(now);
+      var start = win.start;
+      var end = win.end;
       setBulkInputs(start, end, 'closed');
       if (state.draft.pause.active) {
         state.draft.pause.active = false;
         state.draft.pause.startedAt = null;
         state.draft.pause.untilIso = null;
       }
-      if (applyBulk(false, start, end)) {
-        notify('오늘 마감 ~ 내일 10:00 일정을 전체 ' + storeCount() + '곳에 넣었어요 — 자동으로 저장돼요.');
+      var resToday = applyBulk(false, start, end);
+      if (resToday) {
+        notify(resToday.scheduled
+          ? '오늘 마감 ~ 내일 10:00 일정을 전체 ' + storeCount() + '곳에 넣었어요 — 자동으로 저장돼요.'
+          : '전체 ' + storeCount() + '곳은 이미 이 마감 일정이에요 — 저장할 변경이 없어요.');
       }
       return;
     }
@@ -969,20 +1024,26 @@
       var s24 = toLocalInput(now);
       var e24 = toLocalInput(until);
       setBulkInputs(s24, e24, 'closed');
-      if (applyBulk(false, s24, e24, {
+      var res24 = applyBulk(false, s24, e24, {
         pause24: true,
         startedAtIso: now.toISOString(),
         untilIso: until.toISOString()
-      })) {
-        notify(storeCount() + '곳 모두 지금부터 24시간 중지로 넣었어요 — 자동으로 저장돼요.');
+      });
+      if (res24) {
+        notify(res24.scheduled
+          ? storeCount() + '곳 모두 지금부터 24시간 중지로 넣었어요 — 자동으로 저장돼요.'
+          : '전체 ' + storeCount() + '곳은 이미 24시간 중지 중이에요 — 저장할 변경이 없어요.');
       }
       return;
     }
 
     if (kind === 'open-now') {
       setBulkInputs('', '', 'open');
-      if (applyBulk(true, '', '')) {
-        notify(storeCount() + '곳 모두 지금 바로 오픈으로 바꿨어요 — 자동으로 저장돼요.');
+      var resOpen = applyBulk(true, '', '');
+      if (resOpen) {
+        notify(resOpen.scheduled
+          ? storeCount() + '곳 모두 지금 바로 오픈으로 바꿨어요 — 자동으로 저장돼요.'
+          : '전체 ' + storeCount() + '곳은 이미 오픈 상태예요 — 저장할 변경이 없어요.');
       }
     }
   }
@@ -1040,6 +1101,7 @@
     auto.savedAt = null;
     auto.error = '';
     auto.hold = '';
+    auto.force = false;
     auto.gen++;
   }
 
@@ -1062,22 +1124,28 @@
     r.autoBar.title = (auto.status === 'error' && auto.error) ? auto.error : '';
   }
 
-  function scheduleAutosave() {
-    if (!state.draft || !state.saved || !state.admin) return;
+  /* opts.force === true 이면 isDirty() 가 false 여도 한 번 저장합니다 (v2.16.1 — 전체 마감).
+     반환값: 실제로 저장을 예약(또는 진행)했으면 true, 저장할 변경이 없어 아무것도 안 했으면 false. */
+  function scheduleAutosave(opts) {
+    if (!state.draft || !state.saved || !state.admin) return false;
+    if (opts && opts.force) auto.force = true;
     if (auto.timer) { clearTimeout(auto.timer); auto.timer = null; }
     auto.error = '';
     auto.hold = '';
-    if (!isDirty()) {
+    if (!isDirty() && !auto.force) {
       if (!auto.inflight) auto.status = auto.savedAt ? 'saved' : 'idle';
       renderAutosaveBar();
-      return;
+      return false;
     }
     auto.status = 'pending';
     renderAutosaveBar();
+    var scheduledGen = auto.gen;
     auto.timer = setTimeout(function () {
       auto.timer = null;
+      if (scheduledGen !== auto.gen) return;
       runAutosave();
     }, AUTO_DELAY);
+    return true;
   }
 
   function draftKey(p) {
@@ -1137,7 +1205,7 @@
   function runAutosave() {
     if (!state.draft || !state.saved || !state.admin) return Promise.resolve();
     if (state.saving || auto.inflight) { auto.queued = true; return Promise.resolve(); }
-    if (!isDirty()) {
+    if (!isDirty() && !auto.force) {
       if (auto.status !== 'error') auto.status = auto.savedAt ? 'saved' : 'idle';
       renderAutosaveBar();
       return Promise.resolve();
@@ -1163,6 +1231,7 @@
     return persistWithFallback(payload).then(function (storedPayload) {
       if (gen !== auto.gen) return;
       auto.inflight = false;
+      auto.force = false;
       state.saved = storedPayload;
       // 요청 중 추가 변경이 없으면 draft 를 저장본으로 정리 (있으면 변경분 보존)
       if (draftKey(state.draft) === before) state.draft = clone(storedPayload);
@@ -1199,7 +1268,7 @@
     if (auto.timer) { clearTimeout(auto.timer); auto.timer = null; }
     var invalid = validateDraft();
     if (invalid) { notify(invalid, 'error'); return Promise.resolve(false); }
-    if (!isDirty()) {
+    if (!isDirty() && !auto.force) {
       notify('저장할 변경이 없어요.');
       if (!auto.inflight && auto.status !== 'saved') {
         auto.status = auto.savedAt ? 'saved' : 'idle';
@@ -1228,6 +1297,7 @@
       state.loaded = true;
       auto.savedAt = storedPayload.savedAt || new Date().toISOString();
       auto.status = 'saved';
+      auto.force = false;
       renderAll();
       notify('저장했어요.');
       if (!same) scheduleAutosave();
@@ -1273,6 +1343,7 @@
       state.draft = clone(storedPayload);
       auto.savedAt = storedPayload.savedAt || auto.savedAt;
       auto.status = 'saved';
+      auto.force = false;
       renderAll();
       notify('적용 대기 표시를 지웠어요.');
     }).catch(function () {
@@ -1335,8 +1406,8 @@
     if (!changed) { notify('보이는 항목이 이미 모두 판매중이에요.'); return; }
     renderSoldOutPanel();
     renderStatusBits();
-    scheduleAutosave();
-    notify('보이는 항목 ' + changed + '개를 판매중으로 바꿨어요 — 자동으로 저장돼요.');
+    var scheduled = scheduleAutosave();
+    notify('보이는 항목 ' + changed + '개를 판매중으로 바꿨어요' + (scheduled ? ' — 자동으로 저장돼요.' : '.'));
   }
 
   /* ===================== DOM 만들기 ===================== */
@@ -2458,7 +2529,8 @@
       autoStatus: function () { return autoStatus(); },
       storeKeys: function () { return STORES.map(function (s) { return s.key; }); },
       saveNow: function () { return save(); },
-      retryAutosave: function () { retryAutosave(); }
+      retryAutosave: function () { retryAutosave(); },
+      closingWindow: function (iso) { return closingWindow(iso ? new Date(iso) : new Date()); }
     }
   };
 
@@ -2470,6 +2542,7 @@
       hold: auto.hold,
       inflight: auto.inflight,
       queued: auto.queued,
+      force: Boolean(auto.force),
       timer: Boolean(auto.timer),
       text: autoText()
     };
