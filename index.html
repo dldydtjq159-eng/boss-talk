@@ -26,9 +26,9 @@
 <meta name="description" content="김경영 요리연구소 사장님 톡 — 배달·자영업 사장님 소통방 &amp; 자료실. 매출·정산, 배민, 쿠팡, 식자재, 리뷰 대응·리뷰 자동 답글, 자료 공유까지">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-<link rel="stylesheet" href="style.css?v=2.26.0">
-<link rel="stylesheet" href="store-control.css?v=2.26.0">
-<link rel="stylesheet" href="layout-v2140.css?v=2.26.0">
+<link rel="stylesheet" href="style.css?v=2.27.0">
+<link rel="stylesheet" href="store-control.css?v=2.27.0">
+<link rel="stylesheet" href="layout-v2140.css?v=2.27.0">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2316181D'/%3E%3Crect x='0' y='0' width='8' height='64' fill='%23E23744'/%3E%3Cpath d='M18 20h34a5 5 0 0 1 5 5v17a5 5 0 0 1-5 5H37l-9 8v-8H18a5 5 0 0 1-5-5V25a5 5 0 0 1 5-5z' fill='%23F5C76A'/%3E%3Cpath d='M24 29h22M24 36h14' stroke='%2316181D' stroke-width='3.5' stroke-linecap='round'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -77,7 +77,7 @@
       </button>
     </div>
     <button class="auth-btn sb-login" id="sbLoginBtn" type="button">로그인</button>
-    <span class="sb-ver" id="sbVer">김경영 요리연구소 · 사장님 톡 v2.26.0</span>
+    <span class="sb-ver" id="sbVer">김경영 요리연구소 · 사장님 톡 v2.27.0</span>
   </div>
 </aside>
 
@@ -223,12 +223,18 @@
           <h2 class="home-att-title">⏱️ 오늘 출퇴근</h2>
           <p class="home-att-status" id="homeAttStatus" aria-live="polite">출근 기록을 불러오는 중…</p>
         </div>
-        <div class="home-att-month" id="homeAttMonth">이번 달 —</div>
+        <div class="home-att-tools">
+          <div class="home-att-month" id="homeAttMonth">이번 달 —</div>
+          <!-- v2.27.0 📅 출퇴근 달력 토글 -->
+          <button type="button" class="home-att-cal-btn" id="homeAttCalToggle" aria-expanded="false" aria-controls="homeAttCalendar">📅 달력</button>
+        </div>
       </div>
       <div class="home-att-row">
         <input id="homeAttMemo" class="input home-att-memo" type="text" maxlength="100" placeholder="메모(선택) 예: 오전 알바" aria-label="출퇴근 메모(선택)" autocomplete="off">
         <button type="button" class="btn btn-primary home-att-btn" id="homeAttToggleBtn" data-att-toggle>⏱️ 출근</button>
       </div>
+      <!-- v2.27.0 📅 출퇴근 달력 (📅 달력 토글 시 펼침) -->
+      <div class="home-att-cal-wrap" id="homeAttCalendar" hidden></div>
     </section>
 
     <!-- ================= v2.17.0 다음 입금 D-day 배지 (관리자 전용) ================= -->
@@ -783,7 +789,7 @@
     </div>
 
     <footer class="app-footer">
-      <p class="footer-brand">김경영 요리연구소 · 사장님 톡 <span class="footer-version" id="footerVersion">v2.26.0</span></p>
+      <p class="footer-brand">김경영 요리연구소 · 사장님 톡 <span class="footer-version" id="footerVersion">v2.27.0</span></p>
       <p class="footer-preview" id="previewNote" hidden>
         지금은 미리보기 모드예요. 작성한 글·댓글·계정·파일은 이 브라우저에만 저장돼요.
         실제 DB 연결 방법은 <code>README.md</code>를 참고하세요.
@@ -1017,6 +1023,8 @@
         <button class="btn btn-primary acct-att-btn" id="profileAttToggleBtn" type="button" data-att-toggle>⏱️ 출근</button>
       </div>
       <p class="acct-att-month" id="profileAttMonth">이번 달 —</p>
+      <!-- v2.27.0 📅 출퇴근 달력 (프로필 기본 표시) -->
+      <div class="acct-att-cal" id="profileAttCalendar"></div>
     </section>
 
     <!-- v2.18.0 📱 휴대폰 알림 (웹 푸시) 설정 -->
@@ -1175,6 +1183,11 @@
       <button type="button" class="role-tab" data-role-tab="notice" role="tab" aria-selected="false" id="roleTabNotice" tabindex="-1">📣 전체 공지</button>
     </div>
     <div class="role-panel" id="rolePanelMembers" data-role-panel="members" role="tabpanel" aria-labelledby="roleTabMembers">
+    <!-- v2.27.0 📅 전체 출퇴근 달력 (접이식 · 전체 알바·회원) -->
+    <details class="admin-all-att" id="adminAllAttSection">
+      <summary class="admin-all-att-summary"><span class="admin-all-att-title">📅 전체 출퇴근 달력</span><span class="admin-all-att-sub">전체 알바·회원</span></summary>
+      <div class="admin-all-att-body"><div id="adminAllAttCalendar" class="att-cal-host"></div></div>
+    </details>
     <div class="role-summary-row">
       <span class="role-summary" id="roleSummary">총 —명 · 관리자 —명 · VIP —명 · 일반 —명</span>
       <input id="roleSearchInput" class="input role-search-input" type="search" placeholder="아이디·닉네임 검색" aria-label="회원 아이디·닉네임 검색" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
@@ -1916,10 +1929,10 @@
   </div>
 </div>
 
-<script src="config.js?v=2.26.0"></script>
-<script src="dashboard.js?v=2.26.0"></script>
-<script src="menu-catalog.js?v=2.26.0"></script>
-<script src="store-control.js?v=2.26.0"></script>
-<script src="app.js?v=2.26.0"></script>
+<script src="config.js?v=2.27.0"></script>
+<script src="dashboard.js?v=2.27.0"></script>
+<script src="menu-catalog.js?v=2.27.0"></script>
+<script src="store-control.js?v=2.27.0"></script>
+<script src="app.js?v=2.27.0"></script>
 </body>
 </html>

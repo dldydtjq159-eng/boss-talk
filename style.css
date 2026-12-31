@@ -6292,3 +6292,183 @@ body.bt-mobile .post-card--slim .card-body.card-body--preview.is-expanded {
   .new-posts-btn { font-size: 12.5px; padding: 0 14px; }
   .recent-chip-go { max-width: 140px; }
 }
+
+/* =========================================================
+   v2.27.0 — 📅 출퇴근 달력 (프로필 기본 표시 · 홈 📅 달력 토글 · 관리자 회원별/전체 달력)
+   ========================================================= */
+
+/* ---------- 홈 카드: 📅 달력 토글 버튼 ---------- */
+.home-att-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.home-att-cal-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 28px; padding: 0 10px; border-radius: 999px;
+  border: 1px solid var(--line-strong); background: var(--surface-2);
+  color: var(--ink-2); font-family: inherit; font-size: 11.5px; font-weight: 800;
+  white-space: nowrap; cursor: pointer;
+}
+.home-att-cal-btn:hover { border-color: var(--brand); color: var(--ink); }
+.home-att-cal-btn.is-open {
+  background: var(--brand-soft); border-color: color-mix(in srgb, var(--brand) 34%, transparent);
+  color: var(--brand-ink);
+}
+.home-att-cal-wrap { margin-top: 10px; }
+.home-att-cal-wrap[hidden] { display: none !important; }
+.home-att-cal-wrap .att-cal { margin-top: 0; }
+.acct-att-cal { margin-top: 10px; }
+.acct-att-cal .att-cal { margin-top: 0; }
+
+/* ---------- 관리자: 📅 전체 출퇴근 달력 접이식 섹션 ---------- */
+.admin-all-att {
+  margin-top: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--surface-2); overflow: hidden;
+}
+.admin-all-att > summary {
+  display: flex; align-items: center; gap: 6px; padding: 11px 12px;
+  list-style: none; cursor: pointer; user-select: none;
+  font-size: 13px; font-weight: 800; color: var(--ink);
+}
+.admin-all-att > summary::-webkit-details-marker { display: none; }
+.admin-all-att > summary::after {
+  content: '▾'; margin-left: 2px; font-size: 12px; color: var(--muted);
+  transition: transform 0.15s ease;
+}
+.admin-all-att[open] > summary::after { transform: rotate(180deg); }
+.admin-all-att-sub { margin-left: auto; font-size: 10.5px; font-weight: 700; color: var(--muted); white-space: nowrap; }
+.admin-all-att-body { padding: 0 10px 10px; }
+.admin-all-att-body .att-cal { margin-top: 0; }
+.admin-att-panel .att-cal { margin-top: 8px; }
+.admin-att-sub-head { margin-top: 9px; font-size: 11px; font-weight: 800; color: var(--ink-2); }
+.admin-att-panel .admin-att-empty { margin-top: 7px; }
+
+/* ---------- 공용 달력 컴포넌트 (.att-cal) ---------- */
+.att-cal {
+  margin-top: 10px; padding: 10px 11px 11px; min-width: 0;
+  border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--line);
+}
+.att-cal-nav { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+.att-cal-nav-btn {
+  flex: 0 0 auto; width: 30px; height: 30px; padding: 0;
+  border-radius: 9px; border: 1px solid var(--line-strong); background: var(--surface-3);
+  color: var(--ink-2); font-family: inherit; font-size: 14px; font-weight: 800; line-height: 1;
+  cursor: pointer;
+}
+.att-cal-nav-btn:hover:not(:disabled) { border-color: var(--brand); color: var(--ink); }
+.att-cal-nav-btn:disabled { opacity: 0.35; cursor: default; }
+.att-cal-month {
+  flex: 1 1 auto; min-width: 0; text-align: center;
+  font-size: 14px; font-weight: 800; color: var(--ink); letter-spacing: -0.01em; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis;
+}
+.att-cal-today-btn {
+  flex: 0 0 auto; height: 30px; padding: 0 10px; border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--brand) 34%, transparent);
+  background: var(--brand-soft); color: var(--brand-ink);
+  font-family: inherit; font-size: 11px; font-weight: 800; white-space: nowrap; cursor: pointer;
+}
+.att-cal-today-btn[hidden] { display: none !important; }
+.att-cal-sum {
+  margin-top: 6px; font-size: 11.5px; font-weight: 800; color: var(--ink-2);
+  font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+.att-cal-loading, .att-cal-error { padding: 14px 8px; text-align: center; font-size: 12px; color: var(--muted); }
+.att-cal-error { color: var(--danger); }
+
+.att-cal-grid { margin-top: 8px; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
+.att-cal-wd { padding: 2px 0 4px; text-align: center; font-size: 10px; font-weight: 800; color: var(--muted); }
+.att-cal-wd.is-sun { color: #F87171; }
+.att-cal-wd.is-sat { color: #60A5FA; }
+.att-cal-cell {
+  position: relative; display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
+  gap: 1px; min-width: 0; min-height: 46px; padding: 3px 1px 2px;
+  border-radius: 9px; border: 1px solid transparent; background: transparent; color: inherit;
+  font-family: inherit; cursor: pointer;
+}
+.att-cal-cell.is-blank { cursor: default; pointer-events: none; }
+.att-cal-cell.no-record { background: color-mix(in srgb, var(--surface-3) 55%, transparent); }
+.att-cal-cell.has-record { background: var(--surface); border-color: var(--line-strong); }
+.att-cal-cell.has-record:hover { border-color: var(--brand); }
+.att-cal-cell.has-record:active { transform: scale(0.97); }
+.att-cal-cell.is-today { box-shadow: inset 0 0 0 1.5px var(--brand); }
+.att-cal-cell.is-selected { border-color: var(--brand); background: var(--brand-soft); }
+.att-cal-cell.is-future .att-cal-day { opacity: 0.45; }
+.att-cal-day {
+  font-size: 11px; font-weight: 800; line-height: 1.15; color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.att-cal-cell.is-sun .att-cal-day { color: #F87171; }
+.att-cal-cell.is-sat .att-cal-day { color: #60A5FA; }
+.att-cal-cell.is-today .att-cal-day { color: var(--brand-ink); opacity: 1; }
+.att-cal-cell.no-record:not(.is-today):not(.is-selected) .att-cal-day { color: var(--muted); opacity: 0.7; }
+
+.att-cal-badge {
+  display: inline-flex; align-items: center; justify-content: center; gap: 2px;
+  max-width: 100%; font-size: 9px; font-weight: 800; line-height: 1.1;
+  white-space: nowrap; font-variant-numeric: tabular-nums; letter-spacing: -0.03em;
+}
+.att-cal-badge.is-working { color: var(--ok); }
+.att-cal-badge.is-done { color: var(--amber-ink); }
+.att-cal-badge.is-count { color: var(--brand-ink); }
+.att-cal-badge.is-count.is-working { color: var(--ok); }
+.att-cal-dot {
+  display: inline-block; flex: 0 0 auto; width: 5px; height: 5px; border-radius: 50%;
+  background: currentColor;
+}
+.att-cal-badge.is-working .att-cal-dot { box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok) 24%, transparent); }
+
+/* ---------- 날짜 클릭 상세 카드 ---------- */
+.att-cal-detail {
+  margin-top: 9px; padding: 9px 10px; border-radius: 10px;
+  background: var(--surface); border: 1px solid var(--line);
+}
+.att-cal-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.att-cal-detail-date { font-size: 12.5px; font-weight: 800; color: var(--ink); }
+.att-cal-detail-badge {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px;
+  background: var(--surface-3); color: var(--ink-2); font-size: 10px; font-weight: 800; white-space: nowrap;
+}
+.att-cal-detail-badge.is-working { background: var(--ok-soft); color: var(--ok); }
+.att-cal-detail-sub { margin-top: 2px; font-size: 10.5px; font-weight: 700; color: var(--muted); }
+.att-cal-empty, .att-cal-hint { margin: 4px 0 0; font-size: 11.5px; color: var(--muted); }
+.att-cal-detail-row { margin-top: 7px; padding-top: 7px; border-top: 1px dashed var(--line); }
+.att-cal-detail-head + .att-cal-detail-row,
+.att-cal-detail-sub + .att-cal-detail-row { margin-top: 6px; padding-top: 0; border-top: 0; }
+.att-cal-detail-top { display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; }
+.att-cal-name { font-size: 12px; font-weight: 800; color: var(--ink); overflow-wrap: anywhere; }
+.att-cal-field { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+.att-cal-k { font-size: 10px; font-weight: 800; color: var(--muted); }
+.att-cal-v { font-size: 11.5px; font-weight: 800; color: var(--ink); font-variant-numeric: tabular-nums; }
+.att-cal-v.is-working { color: var(--ok); }
+.att-cal-v.is-mins { color: var(--amber-ink); }
+.att-cal-detail-meta {
+  margin-top: 4px; display: flex; align-items: center; gap: 3px 8px; flex-wrap: wrap;
+  font-size: 11px; color: var(--ink-2);
+}
+.att-cal-memo { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+
+/* ---------- 모바일·좁은 화면·라이트 테마 ---------- */
+body.bt-mobile .att-cal { padding: 9px 8px 9px; }
+body.bt-mobile .att-cal-grid { gap: 2px; }
+body.bt-mobile .att-cal-cell { min-height: 44px; padding: 3px 0 2px; border-radius: 8px; }
+body.bt-mobile .att-cal-badge { font-size: 8.5px; }
+body.bt-mobile .att-cal-day { font-size: 10.5px; }
+body.bt-mobile .att-cal-wd { font-size: 9.5px; }
+:root[data-theme="light"] .att-cal-cell.no-record { background: rgba(0, 0, 0, 0.02); }
+:root[data-theme="light"] .att-cal-cell.has-record { background: var(--surface); }
+:root[data-theme="light"] .att-cal-wd.is-sun { color: #DC2626; }
+:root[data-theme="light"] .att-cal-wd.is-sat { color: #2563EB; }
+:root[data-theme="light"] .att-cal-cell.is-sun .att-cal-day { color: #DC2626; }
+:root[data-theme="light"] .att-cal-cell.is-sat .att-cal-day { color: #2563EB; }
+@media (max-width: 360px) {
+  .att-cal { padding: 8px 7px; }
+  .att-cal-grid { gap: 2px; }
+  .att-cal-cell { min-height: 40px; padding: 2px 0 1px; border-radius: 7px; }
+  .att-cal-badge { font-size: 8px; gap: 1px; }
+  .att-cal-dot { width: 4px; height: 4px; }
+  .att-cal-day { font-size: 9.5px; }
+  .att-cal-wd { font-size: 9px; }
+  .att-cal-month { font-size: 12.5px; }
+  .att-cal-nav-btn { width: 27px; height: 27px; }
+  .att-cal-today-btn { height: 27px; padding: 0 8px; font-size: 10px; }
+  .att-cal-detail-top { gap: 3px 6px; }
+  .home-att-cal-btn { height: 26px; padding: 0 8px; font-size: 11px; }
+}

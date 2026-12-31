@@ -49,7 +49,7 @@
 
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
   // v2.16.0 새 버전 자동 알림 배너 — 이 스크립트가 실행 중인 버전과 배포된 index.html 의 버전을 비교합니다
-  const APP_VERSION = '2.26.0';
+  const APP_VERSION = '2.27.0';
 
   /* ===================== 게시판(카테고리) =====================
      · 고정 시스템 탭: 전체 / 원가율 계산 / 매장 ON·OFF / 배민 / 쿠팡 / 자료실 (삭제 불가)
@@ -5007,6 +5007,11 @@
     // v2.24.0 ⏱️ 출퇴근 · 🛡️ 로그인 기기 · 🎟️ 가입코드 · 👤 회원 관리자 메모 · 📣 전체 공지
     attendance: null,
     attendanceBusy: false,
+    // v2.27.0 📅 출퇴근 달력 (프로필 기본 표시 · 홈 토글 · 관리자 회원별/전체)
+    attCal: { ym: null, selected: null, items: [], loading: false, error: '', loaded: false },
+    attCalHomeOpen: false,
+    adminAttCal: {},
+    adminAllAtt: { open: false, ym: null, selected: null, items: [], loading: false, error: '', loaded: false },
     mySessions: null,
     mySessionsLoading: false,
     mySessionsError: '',
@@ -5170,6 +5175,14 @@
     if (!session || normalizeUserId(session.userId) !== prevUserId) {
       // v2.24.0 계정이 바뀌거나 로그아웃하면 이전 계정의 출퇴근·기기·회원 목록을 비웁니다
       state.attendance = null;
+      // v2.27.0 📅 출퇴근 달력 상태도 계정이 바뀌면 비웁니다
+      state.attCal = { ym: null, selected: null, items: [], loading: false, error: '', loaded: false };
+      state.attCalHomeOpen = false;
+      state.adminAttCal = {};
+      state.adminAllAtt = { open: false, ym: null, selected: null, items: [], loading: false, error: '', loaded: false };
+      selfAttCalSeq += 1;
+      adminAllAttSeq += 1;
+      Object.keys(adminMemberAttSeq).forEach((k) => { adminMemberAttSeq[k] += 1; });
       state.mySessions = null;
       state.mySessionsError = '';
       state.roleAccounts = null;
@@ -6883,6 +6896,386 @@
     if (!mo) return '이번 달 —';
     return `이번 달 ${mo.work_days}일 · ${fmtAttMinutes(mo.total_minutes)}`;
   }
+  /* ===================== v2.27.0 📅 출퇴근 달력 (공용 컴포넌트) =====================
+     · 회원 프로필(기본 표시) · 홈 카드(📅 달력 토글) · 관리자 회원별/전체 달력에서 재사용
+     · 월 이동 시 list_my_attendance_as / list_attendance_as 에 p_from(월초)·p_to(월말) KST 날짜를 넘깁니다 */
+  const ATT_CAL_WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
+  let selfAttCalSeq = 0;
+  let adminAllAttSeq = 0;
+  const adminMemberAttSeq = {};
+  function attCalNowYm() { return kstTodayStr().slice(0, 7); }
+  function attCalYmAdd(ym, delta) {
+    const parts = String(ym || '').split('-').map(Number);
+    const idx = parts[0] * 12 + (parts[1] - 1) + delta;
+    const y = Math.floor(idx / 12);
+    const m = (idx % 12) + 1;
+    return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}`;
+  }
+  function attCalYmRange(ym) {
+    const p = String(ym || '').split('-').map(Number);
+    const y = p[0];
+    const m = p[1];
+    const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    return { from: `${ym}-01`, to: `${ym}-${String(last).padStart(2, '0')}` };
+  }
+  function attCalYmLabel(ym) {
+    const p = String(ym || '').split('-').map(Number);
+    return `${p[0]}년 ${p[1]}월`;
+  }
+  function attCalDateParts(dateStr) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || ''));
+    if (!m) return null;
+    return { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]) };
+  }
+  function attCalWeekday(dateStr) {
+    const p = attCalDateParts(dateStr);
+    if (!p) return 0;
+    return new Date(Date.UTC(p.y, p.m - 1, p.d)).getUTCDay();
+  }
+  function attCalMonthDayText(dateStr) {
+    const p = attCalDateParts(dateStr);
+    if (!p) return '';
+    return `${p.m}월 ${p.d}일 (${ATT_CAL_WEEKDAYS[attCalWeekday(dateStr)]})`;
+  }
+  function fmtAttHoursShort(mins) {
+    const m = Math.max(0, Math.round(Number(mins) || 0));
+    if (m <= 0) return '0h';
+    const h = Math.round(m / 6) / 10;
+    if (h < 0.1) return '<0.1h';
+    return `${Number.isInteger(h) ? h : h.toFixed(1)}h`;
+  }
+  function attCalGroupByDate(items) {
+    const map = new Map();
+    (Array.isArray(items) ? items : []).forEach((it) => {
+      const d = it && it.work_date ? String(it.work_date).slice(0, 10) : '';
+      if (!d) return;
+      if (!map.has(d)) map.set(d, []);
+      map.get(d).push(it);
+    });
+    map.forEach((rows) => rows.sort((a, b) => String(a.clock_in || '').localeCompare(String(b.clock_in || ''))));
+    return map;
+  }
+  function attCalField(label, value, cls) {
+    const w = span('att-cal-field');
+    w.append(span('att-cal-k', label), span('att-cal-v' + (cls ? ' ' + cls : ''), value));
+    return w;
+  }
+  function buildAttCalendar(opts) {
+    const o = opts || {};
+    const scope = o.scope || 'self';
+    const userId = o.userId || '';
+    const today = o.today || kstTodayStr();
+    const curYm = today.slice(0, 7);
+    const ym = o.ym || curYm;
+    const items = Array.isArray(o.items) ? o.items : [];
+    const byDate = attCalGroupByDate(items);
+    const parts = String(ym).split('-').map(Number);
+    const yy = parts[0];
+    const mm = parts[1];
+    const root = div('att-cal att-cal--' + scope);
+    root.dataset.attCalScope = scope;
+    if (userId) root.dataset.attCalUser = userId;
+    root.dataset.attCalYm = ym;
+
+    // 월 네비게이션: < · YYYY년 M월 · > · 오늘
+    const nav = div('att-cal-nav');
+    const prev = document.createElement('button');
+    prev.type = 'button';
+    prev.className = 'att-cal-nav-btn';
+    prev.dataset.attCalNav = '-1';
+    prev.dataset.attCalScope = scope;
+    prev.dataset.attCalUser = userId;
+    prev.setAttribute('aria-label', '이전 달');
+    prev.textContent = '<';
+    const label = document.createElement('strong');
+    label.className = 'att-cal-month';
+    label.textContent = attCalYmLabel(ym);
+    const next = document.createElement('button');
+    next.type = 'button';
+    next.className = 'att-cal-nav-btn';
+    next.dataset.attCalNav = '1';
+    next.dataset.attCalScope = scope;
+    next.dataset.attCalUser = userId;
+    next.setAttribute('aria-label', '다음 달');
+    next.textContent = '>';
+    next.disabled = ym >= curYm;
+    const todayBtn = document.createElement('button');
+    todayBtn.type = 'button';
+    todayBtn.className = 'att-cal-today-btn';
+    todayBtn.dataset.attCalToday = '1';
+    todayBtn.dataset.attCalScope = scope;
+    todayBtn.dataset.attCalUser = userId;
+    todayBtn.textContent = '오늘';
+    todayBtn.hidden = ym === curYm;
+    nav.append(prev, label, next, todayBtn);
+    root.append(nav);
+
+    // 월간 요약: N일 출근 · 총 N시간 N분 (전체 달력은 앞에 N명)
+    const monthPrefix = `${ym}-`;
+    const monthRows = items.filter((it) => String((it && it.work_date) || '').startsWith(monthPrefix));
+    const daySet = new Set(monthRows.map((it) => String(it.work_date).slice(0, 10)));
+    const totalMins = monthRows.reduce((s, it) => s + Math.max(0, Number(it.minutes) || 0), 0);
+    const peopleSet = new Set(monthRows.map((it) => it.account_id).filter(Boolean));
+    const sum = div('att-cal-sum');
+    sum.dataset.attCalSum = '1';
+    sum.textContent = scope === 'adminAll'
+      ? `${peopleSet.size}명 · ${daySet.size}일 출근 · 총 ${fmtAttMinutes(totalMins)}`
+      : `${daySet.size}일 출근 · 총 ${fmtAttMinutes(totalMins)}`;
+    root.append(sum);
+
+    if (o.loading) {
+      root.append(div('att-cal-loading', '출퇴근 기록을 불러오는 중…'));
+      return root;
+    }
+    if (o.error) {
+      root.append(div('att-cal-error', o.error));
+      return root;
+    }
+
+    // 요일 헤더 + 날짜 칸
+    const grid = div('att-cal-grid');
+    grid.setAttribute('role', 'grid');
+    grid.setAttribute('aria-label', `${yy}년 ${mm}월 출퇴근 달력`);
+    ATT_CAL_WEEKDAYS.forEach((w, i) => {
+      const h = span('att-cal-wd' + (i === 0 ? ' is-sun' : i === 6 ? ' is-sat' : ''), w);
+      h.setAttribute('role', 'columnheader');
+      grid.append(h);
+    });
+    const firstWd = new Date(Date.UTC(yy, mm - 1, 1)).getUTCDay();
+    const lastDay = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+    for (let i = 0; i < firstWd; i += 1) {
+      const blank = span('att-cal-cell is-blank');
+      blank.setAttribute('aria-hidden', 'true');
+      grid.append(blank);
+    }
+    const selected = o.selected || null;
+    for (let day = 1; day <= lastDay; day += 1) {
+      const dateStr = `${ym}-${String(day).padStart(2, '0')}`;
+      const rows = byDate.get(dateStr) || [];
+      const wd = new Date(Date.UTC(yy, mm - 1, day)).getUTCDay();
+      const working = rows.some((r) => r.working || !r.clock_out);
+      const cls = ['att-cal-cell', rows.length ? 'has-record' : 'no-record'];
+      if (wd === 0) cls.push('is-sun');
+      if (wd === 6) cls.push('is-sat');
+      if (dateStr === today) cls.push('is-today');
+      if (dateStr === selected) cls.push('is-selected');
+      if (dateStr > today) cls.push('is-future');
+      if (working) cls.push('is-working');
+      const cell = document.createElement('button');
+      cell.type = 'button';
+      cell.className = cls.join(' ');
+      cell.dataset.attCalDay = dateStr;
+      cell.dataset.attCalScope = scope;
+      cell.dataset.attCalUser = userId;
+      cell.setAttribute('aria-pressed', dateStr === selected ? 'true' : 'false');
+      let summaryLabel = '기록 없음';
+      if (rows.length) {
+        const ppl = new Set(rows.map((r) => r.account_id || r.nickname)).size;
+        const mins = rows.reduce((s, r) => s + Math.max(0, Number(r.minutes) || 0), 0);
+        summaryLabel = working ? '근무 중' : fmtAttMinutes(mins);
+        if (scope === 'adminAll') summaryLabel = `${ppl}명 · ${summaryLabel}`;
+      }
+      cell.setAttribute('aria-label', `${mm}월 ${day}일 ${ATT_CAL_WEEKDAYS[wd]}요일 ${summaryLabel}`);
+      cell.append(span('att-cal-day', String(day)));
+      if (rows.length) {
+        if (scope === 'adminAll') {
+          const ppl = new Set(rows.map((r) => r.account_id || r.nickname)).size;
+          cell.append(span('att-cal-badge is-count' + (working ? ' is-working' : ''), `${ppl}명`));
+        } else if (working) {
+          const badge = span('att-cal-badge is-working');
+          badge.append(span('att-cal-dot'), document.createTextNode('근무중'));
+          cell.append(badge);
+        } else {
+          const mins = rows.reduce((s, r) => s + Math.max(0, Number(r.minutes) || 0), 0);
+          const badge = span('att-cal-badge is-done');
+          badge.append(span('att-cal-dot'), document.createTextNode(fmtAttHoursShort(mins)));
+          cell.append(badge);
+        }
+      }
+      grid.append(cell);
+    }
+    root.append(grid);
+
+    // 선택한 날짜 상세 카드
+    const detail = div('att-cal-detail');
+    detail.dataset.attCalDetail = '1';
+    if (!selected) {
+      detail.append(div('att-cal-hint', '날짜를 누르면 그날 출퇴근 기록이 여기에 보여요.'));
+    } else {
+      const head = div('att-cal-detail-head');
+      head.append(span('att-cal-detail-date', attCalMonthDayText(selected)));
+      const rows = byDate.get(selected) || [];
+      if (rows.length) {
+        const workingAny = rows.some((r) => r.working || !r.clock_out);
+        head.append(span('att-cal-detail-badge' + (workingAny ? ' is-working' : ''), workingAny ? '근무 중' : '근무 완료'));
+      }
+      detail.append(head);
+      if (!rows.length) {
+        detail.append(div('att-cal-empty', '이 날 출퇴근 기록이 없어요'));
+      } else if (scope === 'adminAll') {
+        const names = new Set(rows.map((r) => r.nickname || r.account_id));
+        detail.append(div('att-cal-detail-sub', `${names.size}명 출근`));
+        rows.forEach((r) => {
+          const row = div('att-cal-detail-row');
+          const top = div('att-cal-detail-top');
+          top.append(span('att-cal-name', r.nickname || r.account_id || ''));
+          top.append(attCalField('출근', fmtAttClock(r.clock_in) || '—'));
+          if (r.working || !r.clock_out) top.append(attCalField('퇴근', '근무 중', 'is-working'));
+          else top.append(attCalField('퇴근', fmtAttClock(r.clock_out) || '—'));
+          top.append(attCalField('근무', fmtAttMinutes(r.minutes)));
+          row.append(top);
+          if (r.memo) row.append(div('att-cal-memo', `메모 ${r.memo}`));
+          detail.append(row);
+        });
+      } else {
+        rows.forEach((r) => {
+          const row = div('att-cal-detail-row');
+          const top = div('att-cal-detail-top');
+          top.append(attCalField('출근', fmtAttClock(r.clock_in) || '—'));
+          if (r.working || !r.clock_out) top.append(attCalField('퇴근', '근무 중', 'is-working'));
+          else top.append(attCalField('퇴근', fmtAttClock(r.clock_out) || '—'));
+          row.append(top);
+          const meta = div('att-cal-detail-meta');
+          meta.append(attCalField('근무', fmtAttMinutes(r.minutes), 'is-mins'));
+          if (r.memo) meta.append(span('att-cal-memo', `메모 ${r.memo}`));
+          row.append(meta);
+          detail.append(row);
+        });
+      }
+    }
+    root.append(detail);
+    return root;
+  }
+
+  function renderSelfCalendarInto(el) {
+    if (!el) return;
+    el.textContent = '';
+    const today = kstTodayStr();
+    const cal = state.attCal || {};
+    const ym = cal.ym || attCalNowYm();
+    el.append(buildAttCalendar({
+      scope: 'self', ym, today,
+      selected: cal.selected || null,
+      items: cal.items || [],
+      loading: Boolean(cal.loading),
+      error: cal.error || ''
+    }));
+  }
+  function renderAttCalendars() {
+    const homeWrap = $('homeAttCalendar');
+    if (homeWrap) {
+      homeWrap.hidden = !state.attCalHomeOpen;
+      if (state.attCalHomeOpen) renderSelfCalendarInto(homeWrap);
+      else homeWrap.textContent = '';
+    }
+    const prof = $('profileAttCalendar');
+    if (prof) renderSelfCalendarInto(prof);
+    const homeBtn = $('homeAttCalToggle');
+    if (homeBtn) {
+      homeBtn.setAttribute('aria-expanded', state.attCalHomeOpen ? 'true' : 'false');
+      homeBtn.classList.toggle('is-open', Boolean(state.attCalHomeOpen));
+    }
+  }
+  async function loadSelfAttCalendar(ym) {
+    if (!state.session) return null;
+    const sess = state.session;
+    const targetYm = ym || (state.attCal && state.attCal.ym) || attCalNowYm();
+    const prevSelected = (state.attCal && state.attCal.ym === targetYm) ? state.attCal.selected : null;
+    const seq = ++selfAttCalSeq;
+    state.attCal = { ym: targetYm, selected: prevSelected, items: [], loading: true, error: '', loaded: false };
+    renderAttendanceWidgets();
+    const range = attCalYmRange(targetYm);
+    let res = null;
+    try { res = await api.listMyAttendance(PREVIEW_MODE ? sess : sess.token, range.from, range.to); }
+    catch (e) { res = null; }
+    if (seq !== selfAttCalSeq) return null;
+    if (!state.session || state.session.userId !== sess.userId) return null;
+    if (res && res.ok) {
+      state.attCal = { ym: targetYm, selected: state.attCal.selected, items: Array.isArray(res.items) ? res.items : [], loading: false, error: '', loaded: true };
+    } else if (res && res.reason === 'invalid_token') {
+      handleExpiredSession();
+      return null;
+    } else {
+      state.attCal = { ym: targetYm, selected: state.attCal.selected, items: [], loading: false, error: '출퇴근 기록을 불러오지 못했어요.', loaded: false };
+    }
+    renderAttendanceWidgets();
+    return state.attCal;
+  }
+  function renderAdminAllCalendar() {
+    const host = $('adminAllAttCalendar');
+    if (!host) return;
+    host.textContent = '';
+    const cal = state.adminAllAtt || {};
+    const ym = cal.ym || attCalNowYm();
+    host.append(buildAttCalendar({
+      scope: 'adminAll', ym, today: kstTodayStr(),
+      selected: cal.selected || null,
+      items: cal.items || [],
+      loading: Boolean(cal.loading),
+      error: cal.error || ''
+    }));
+  }
+  async function loadAdminAllCalendar(ym) {
+    if (!isAdminUser() || !state.session) return null;
+    const sess = state.session;
+    const targetYm = ym || (state.adminAllAtt && state.adminAllAtt.ym) || attCalNowYm();
+    const prevSelected = (state.adminAllAtt && state.adminAllAtt.ym === targetYm) ? state.adminAllAtt.selected : null;
+    const seq = ++adminAllAttSeq;
+    state.adminAllAtt = { open: true, ym: targetYm, selected: prevSelected, items: [], loading: true, error: '', loaded: false };
+    renderAdminAllCalendar();
+    const range = attCalYmRange(targetYm);
+    let res = null;
+    try { res = await api.listAttendanceAsAdmin(PREVIEW_MODE ? sess : sess.token, range.from, range.to); }
+    catch (e) { res = null; }
+    if (seq !== adminAllAttSeq) return null;
+    if (!state.session || state.session.userId !== sess.userId) return null;
+    if (res && res.ok) {
+      state.adminAllAtt = { open: true, ym: targetYm, selected: state.adminAllAtt.selected, items: Array.isArray(res.items) ? res.items : [], loading: false, error: '', loaded: true };
+    } else if (res && res.reason === 'invalid_token') {
+      handleExpiredSession();
+      return null;
+    } else if (res && res.reason === 'forbidden') {
+      state.adminAllAtt = { open: true, ym: targetYm, selected: null, items: [], loading: false, error: '관리자만 볼 수 있어요.', loaded: false };
+    } else {
+      state.adminAllAtt = { open: true, ym: targetYm, selected: state.adminAllAtt.selected, items: [], loading: false, error: '출퇴근 기록을 불러오지 못했어요.', loaded: false };
+    }
+    renderAdminAllCalendar();
+    return state.adminAllAtt;
+  }
+  function adminMemberCalOf(userId) {
+    return (state.adminAttCal && state.adminAttCal[userId]) || null;
+  }
+  async function loadAdminMemberCalendar(userId, ym) {
+    if (!isAdminUser() || !state.session || !userId) return null;
+    const sess = state.session;
+    const prev = adminMemberCalOf(userId);
+    const targetYm = ym || (prev && prev.ym) || attCalNowYm();
+    const prevSelected = ((prev && prev.ym === targetYm) ? prev.selected : null) || (targetYm === attCalNowYm() ? kstTodayStr() : null);
+    const seq = (adminMemberAttSeq[userId] || 0) + 1;
+    adminMemberAttSeq[userId] = seq;
+    state.adminAttCal = Object.assign({}, state.adminAttCal, { [userId]: { ym: targetYm, selected: prevSelected, items: [], loading: true, error: '', loaded: false } });
+    if (state.adminAttOpen === userId && $('roleOverlay') && !$('roleOverlay').hidden) renderRoleList();
+    const range = attCalYmRange(targetYm);
+    let res = null;
+    try { res = await api.listAttendanceAsAdmin(PREVIEW_MODE ? sess : sess.token, range.from, range.to, userId); }
+    catch (e) { res = null; }
+    if (seq !== adminMemberAttSeq[userId]) return null;
+    if (!state.session || state.session.userId !== sess.userId) return null;
+    const cur = adminMemberCalOf(userId) || {};
+    let next;
+    if (res && res.ok) {
+      next = { ym: targetYm, selected: cur.selected || null, items: Array.isArray(res.items) ? res.items : [], loading: false, error: '', loaded: true };
+    } else if (res && res.reason === 'invalid_token') {
+      handleExpiredSession();
+      return null;
+    } else {
+      next = { ym: targetYm, selected: cur.selected || null, items: [], loading: false, error: '출퇴근 기록을 불러오지 못했어요.', loaded: false };
+    }
+    state.adminAttCal = Object.assign({}, state.adminAttCal, { [userId]: next });
+    if (state.adminAttOpen === userId && $('roleOverlay') && !$('roleOverlay').hidden) renderRoleList();
+    return next;
+  }
+
   function isAttendanceHomeOn() {
     if (!state.session || currentRole() === 'guest') return false;
     if (state.category === '전체') return !state.navGroup && !state.authorFilter;
@@ -6912,6 +7305,8 @@
     const pMonth = $('profileAttMonth'); if (pMonth) pMonth.textContent = monthText;
     const pBtn = $('profileAttToggleBtn');
     if (pBtn) { pBtn.textContent = label; pBtn.classList.toggle('is-working', working); pBtn.disabled = Boolean(state.attendanceBusy); }
+    // v2.27.0 📅 출퇴근 달력 (프로필 기본 · 홈 📅 달력 토글)
+    renderAttCalendars();
   }
   function renderHomeAttendance() {
     const card = $('homeAttendanceCard');
@@ -6931,7 +7326,15 @@
     if (seq !== attendanceRequestSeq) return null;
     if (!state.session || state.session.userId !== sess.userId) return null;
     if (res && res.ok) {
-      state.attendance = { today: res.today || null, month: res.month || null, items: Array.isArray(res.items) ? res.items : [], from: res.from, to: res.to };
+      const items = Array.isArray(res.items) ? res.items : [];
+      state.attendance = { today: res.today || null, month: res.month || null, items, from: res.from, to: res.to };
+      // v2.27.0 📅 달력도 이번 달 목록으로 맞춰 둡니다 (다른 달을 보고 있으면 유지)
+      const curYm = attCalNowYm();
+      const curCal = state.attCal || {};
+      if ((!curCal.ym || curCal.ym === curYm) && !curCal.loading) {
+        const sel = (curCal.ym === curYm && curCal.selected) ? curCal.selected : kstTodayStr();
+        state.attCal = { ym: curYm, selected: sel, items, loading: false, error: '', loaded: true };
+      }
     } else {
       state.attendance = null;
     }
@@ -6956,6 +7359,14 @@
         const rec = res.record;
         const items = [rec].concat(prevItems.filter((it) => it.id !== rec.id));
         state.attendance = { today: res.today || null, month: res.month || null, items };
+        // v2.27.0 📅 달력에 방금 기록을 바로 반영
+        const recYm = String((rec && rec.work_date) || '').slice(0, 7);
+        const curCal = state.attCal || {};
+        if (recYm && (!curCal.ym || curCal.ym === recYm)) {
+          const calItems = [rec].concat((curCal.items || []).filter((it) => it.id !== rec.id));
+          const keepSel = curCal.selected || (rec && rec.work_date) || kstTodayStr();
+          state.attCal = { ym: recYm, selected: keepSel, items: calItems, loading: false, error: '', loaded: true };
+        }
         if (memoEl) memoEl.value = '';
         if (res.action === 'out') {
           const mins = res.today ? res.today.minutes : 0;
@@ -7337,27 +7748,41 @@
     }
 
     if (state.adminAttOpen === userId) {
+      // v2.27.0 📅 회원별 월간 출퇴근 달력 (날짜 클릭 상세 + 하단 최근 기록 요약)
       const panel = div('admin-att-panel');
-      const rangeText = state.adminAttendance && state.adminAttendance.from ? `${state.adminAttendance.from} ~ ${state.adminAttendance.to}` : '이번 달';
-      panel.append(div('admin-att-panel-head', `⏱️ ${row.nickname} · ${rangeText}`));
-      const items = adminAttItemsFor(userId);
-      if (!items.length) {
-        panel.append(div('admin-att-empty', '이 기간 출퇴근 기록이 없어요.'));
-      } else {
-        const ul = document.createElement('ul');
-        ul.className = 'admin-att-list';
-        items.slice(0, 8).forEach((it) => {
-          const rowEl = document.createElement('li');
-          rowEl.className = 'admin-att-item' + (it.working ? ' is-working' : '');
-          rowEl.append(
-            span('admin-att-when', `${fmtAttDateShort(it.work_date)} ${fmtAttClock(it.clock_in)} ~ ${it.working ? '근무 중' : fmtAttClock(it.clock_out)}`),
-            span('admin-att-mins', fmtAttMinutes(it.minutes))
-          );
-          if (it.memo) rowEl.append(span('admin-att-memo', `· ${it.memo}`));
-          ul.append(rowEl);
-        });
-        panel.append(ul);
-        if (items.length > 8) panel.append(div('admin-att-more', `최근 8건 표시 · 전체 ${items.length}건`));
+      panel.dataset.adminAttPanel = userId;
+      const calState = adminMemberCalOf(userId) || { ym: attCalNowYm(), selected: kstTodayStr(), items: [], loading: true, error: '', loaded: false };
+      const calYm = calState.ym || attCalNowYm();
+      panel.append(div('admin-att-panel-head', `⏱️ ${row.nickname} · ${attCalYmLabel(calYm)}`));
+      panel.append(buildAttCalendar({
+        scope: 'adminMember', userId, ym: calYm, today: kstTodayStr(),
+        selected: calState.selected || null,
+        items: calState.items || [],
+        loading: Boolean(calState.loading),
+        error: calState.error || ''
+      }));
+      if (!calState.loading && !calState.error) {
+        const items = (Array.isArray(calState.items) ? calState.items.slice() : [])
+          .sort((a, b) => String(b.clock_in || '').localeCompare(String(a.clock_in || '')));
+        if (!items.length) {
+          panel.append(div('admin-att-empty', '이 기간 출퇴근 기록이 없어요.'));
+        } else {
+          panel.append(div('admin-att-sub-head', `최근 기록 ${Math.min(items.length, 8)}건`));
+          const ul = document.createElement('ul');
+          ul.className = 'admin-att-list';
+          items.slice(0, 8).forEach((it) => {
+            const rowEl = document.createElement('li');
+            rowEl.className = 'admin-att-item' + ((it.working || !it.clock_out) ? ' is-working' : '');
+            rowEl.append(
+              span('admin-att-when', `${fmtAttDateShort(it.work_date)} ${fmtAttClock(it.clock_in)} ~ ${(it.working || !it.clock_out) ? '근무 중' : fmtAttClock(it.clock_out)}`),
+              span('admin-att-mins', fmtAttMinutes(it.minutes))
+            );
+            if (it.memo) rowEl.append(span('admin-att-memo', `· ${it.memo}`));
+            ul.append(rowEl);
+          });
+          panel.append(ul);
+          if (items.length > 8) panel.append(div('admin-att-more', `최근 8건 표시 · 전체 ${items.length}건`));
+        }
       }
       wrap.append(panel);
     }
@@ -7874,6 +8299,13 @@
     state.roleQuery = '';
     state.adminNoteEditing = null;
     state.adminAttOpen = null;
+    // v2.27.0 📅 달력 패널 상태 초기화 (회원별 · 전체)
+    state.adminAttCal = {};
+    adminAllAttSeq += 1;
+    Object.keys(adminMemberAttSeq).forEach((k) => { adminMemberAttSeq[k] += 1; });
+    state.adminAllAtt = { open: false, ym: null, selected: null, items: [], loading: false, error: '', loaded: false };
+    const allAttSecReset = $('adminAllAttSection');
+    if (allAttSecReset) allAttSecReset.open = false;
     state.adminSessions = {};
     state.signupCodeCreated = '';
     state.signupCodeError = '';
@@ -20140,8 +20572,14 @@
           await saveAdminNote(userId);
         } else if (action === 'att-toggle') {
           state.adminAttOpen = state.adminAttOpen === userId ? null : userId;
-          await loadAdminAttendance();
-          renderRoleList();
+          if (state.adminAttOpen) {
+            const cur = adminMemberCalOf(userId);
+            const ym = (cur && cur.ym) || attCalNowYm();
+            if (!cur || cur.ym !== ym || (!cur.loaded && !cur.loading)) await loadAdminMemberCalendar(userId, ym);
+            else renderRoleList();
+          } else {
+            renderRoleList();
+          }
         } else if (action === 'sessions-toggle') {
           if (state.adminSessions[userId]) {
             const next = Object.assign({}, state.adminSessions);
@@ -20162,6 +20600,120 @@
     });
     /* v2.24.0 ⏱️ 출퇴근 · 🛡️ 로그인 기기 · 🎟️ 가입코드 · 📣 전체 공지 */
     document.querySelectorAll('[data-att-toggle]').forEach((b) => b.addEventListener('click', () => toggleAttendance(b)));
+    /* v2.27.0 📅 출퇴근 달력 — 홈 토글 · 전체 출퇴근 접이식 섹션 · 달력 월 이동/날짜 선택 */
+    const homeAttCalToggle = $('homeAttCalToggle');
+    if (homeAttCalToggle) {
+      homeAttCalToggle.addEventListener('click', () => {
+        state.attCalHomeOpen = !state.attCalHomeOpen;
+        if (state.attCalHomeOpen) {
+          const curYm = attCalNowYm();
+          const cal = state.attCal || {};
+          if (!cal.ym || !cal.loaded || cal.ym !== curYm) {
+            if (!cal.ym || cal.ym !== curYm) {
+              state.attCal = { ym: curYm, selected: kstTodayStr(), items: [], loading: false, error: '', loaded: false };
+            }
+            loadSelfAttCalendar(curYm);
+          } else {
+            renderAttCalendars();
+          }
+        } else {
+          renderAttCalendars();
+        }
+      });
+    }
+    const adminAllAttSec = $('adminAllAttSection');
+    if (adminAllAttSec) {
+      adminAllAttSec.addEventListener('toggle', () => {
+        state.adminAllAtt.open = adminAllAttSec.open;
+        if (!adminAllAttSec.open) return;
+        if (!state.session || !isAdminUser()) return;
+        const curYm = attCalNowYm();
+        if (!state.adminAllAtt.ym) {
+          state.adminAllAtt = { open: true, ym: curYm, selected: kstTodayStr(), items: [], loading: true, error: '', loaded: false };
+          loadAdminAllCalendar(curYm);
+        } else if (!state.adminAllAtt.loaded && !state.adminAllAtt.loading) {
+          loadAdminAllCalendar(state.adminAllAtt.ym);
+        } else {
+          renderAdminAllCalendar();
+        }
+      });
+    }
+    document.addEventListener('click', (event) => {
+      const el = event.target && event.target.closest
+        ? event.target.closest('[data-att-cal-nav],[data-att-cal-today],[data-att-cal-day]') : null;
+      if (!el || el.disabled) return;
+      const scope = el.dataset.attCalScope || '';
+      const userId = el.dataset.attCalUser || '';
+      const curYmNow = attCalNowYm();
+      if (el.dataset.attCalNav) {
+        const delta = Number(el.dataset.attCalNav) || 0;
+        if (!delta) return;
+        if (scope === 'self') {
+          const curYm = (state.attCal && state.attCal.ym) || curYmNow;
+          const nextYm = attCalYmAdd(curYm, delta);
+          if (nextYm > curYmNow) return;
+          state.attCal = Object.assign({}, state.attCal, { ym: nextYm, selected: nextYm === curYmNow ? kstTodayStr() : null });
+          loadSelfAttCalendar(nextYm);
+        } else if (scope === 'adminAll') {
+          const curYm = state.adminAllAtt.ym || curYmNow;
+          const nextYm = attCalYmAdd(curYm, delta);
+          if (nextYm > curYmNow) return;
+          state.adminAllAtt = Object.assign({}, state.adminAllAtt, { ym: nextYm, selected: nextYm === curYmNow ? kstTodayStr() : null });
+          loadAdminAllCalendar(nextYm);
+        } else if (scope === 'adminMember' && userId) {
+          const cur = adminMemberCalOf(userId) || {};
+          const curYm = cur.ym || curYmNow;
+          const nextYm = attCalYmAdd(curYm, delta);
+          if (nextYm > curYmNow) return;
+          state.adminAttCal = Object.assign({}, state.adminAttCal, { [userId]: Object.assign({}, cur, { ym: nextYm, selected: nextYm === curYmNow ? kstTodayStr() : null, items: [], loading: true, error: '', loaded: false }) });
+          loadAdminMemberCalendar(userId, nextYm);
+        }
+        return;
+      }
+      if (el.dataset.attCalToday) {
+        if (scope === 'self') {
+          if (((state.attCal && state.attCal.ym) || curYmNow) === curYmNow) {
+            state.attCal = Object.assign({}, state.attCal, { ym: curYmNow, selected: kstTodayStr() });
+            renderAttCalendars();
+          } else {
+            state.attCal = Object.assign({}, state.attCal, { ym: curYmNow, selected: kstTodayStr(), items: [], loading: true, error: '', loaded: false });
+            loadSelfAttCalendar(curYmNow);
+          }
+        } else if (scope === 'adminAll') {
+          if ((state.adminAllAtt.ym || curYmNow) === curYmNow) {
+            state.adminAllAtt = Object.assign({}, state.adminAllAtt, { selected: kstTodayStr() });
+            renderAdminAllCalendar();
+          } else {
+            state.adminAllAtt = Object.assign({}, state.adminAllAtt, { ym: curYmNow, selected: kstTodayStr(), items: [], loading: true, error: '', loaded: false });
+            loadAdminAllCalendar(curYmNow);
+          }
+        } else if (scope === 'adminMember' && userId) {
+          const cur = adminMemberCalOf(userId) || {};
+          if ((cur.ym || curYmNow) === curYmNow) {
+            state.adminAttCal = Object.assign({}, state.adminAttCal, { [userId]: Object.assign({}, cur, { selected: kstTodayStr() }) });
+            renderRoleList();
+          } else {
+            state.adminAttCal = Object.assign({}, state.adminAttCal, { [userId]: Object.assign({}, cur, { ym: curYmNow, selected: kstTodayStr(), items: [], loading: true, error: '', loaded: false }) });
+            loadAdminMemberCalendar(userId, curYmNow);
+          }
+        }
+        return;
+      }
+      if (el.dataset.attCalDay) {
+        const dateStr = el.dataset.attCalDay;
+        if (scope === 'self') {
+          state.attCal = Object.assign({}, state.attCal, { selected: dateStr });
+          renderAttCalendars();
+        } else if (scope === 'adminAll') {
+          state.adminAllAtt = Object.assign({}, state.adminAllAtt, { selected: dateStr });
+          renderAdminAllCalendar();
+        } else if (scope === 'adminMember' && userId) {
+          const cur = adminMemberCalOf(userId) || {};
+          state.adminAttCal = Object.assign({}, state.adminAttCal, { [userId]: Object.assign({}, cur, { selected: dateStr }) });
+          renderRoleList();
+        }
+      }
+    });
     const revokeOtherBtn = $('revokeOtherSessionsBtn');
     if (revokeOtherBtn) revokeOtherBtn.addEventListener('click', revokeOtherSessions);
     const mySessionsListEl = $('mySessionsList');
@@ -21088,6 +21640,11 @@
     attendance: () => (state.attendance ? JSON.parse(JSON.stringify(state.attendance)) : null),
     toggleAttendance: () => toggleAttendance(),
     loadMyAttendance: () => loadMyAttendance(),
+    // v2.27.0 📅 출퇴근 달력 테스트·디버그용 핸들 (민감 정보 없음)
+    attCal: () => JSON.parse(JSON.stringify(state.attCal || null)),
+    adminMemberAttCal: (userId) => JSON.parse(JSON.stringify(adminMemberCalOf(userId))),
+    adminAllAtt: () => JSON.parse(JSON.stringify(state.adminAllAtt || null)),
+    loadSelfAttCalendar: (ym) => loadSelfAttCalendar(ym),
     mySessions: () => (state.mySessions ? JSON.parse(JSON.stringify(state.mySessions)) : null),
     loadMySessions: () => loadMySessions(),
     roleTab: () => state.roleTab,
