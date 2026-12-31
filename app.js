@@ -49,7 +49,7 @@
 
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
   // v2.16.0 새 버전 자동 알림 배너 — 이 스크립트가 실행 중인 버전과 배포된 index.html 의 버전을 비교합니다
-  const APP_VERSION = '2.17.0';
+  const APP_VERSION = '2.18.0';
 
   /* ===================== 게시판(카테고리) =====================
      · 고정 시스템 탭: 전체 / 원가율 계산 / 매장 ON·OFF / 배민 / 쿠팡 / 자료실 (삭제 불가)
@@ -2504,16 +2504,53 @@
       return { ok: true, user_id: acc.userId, has_second_password: Boolean(secondHash), cleared: !secondHash };
     },
 
-    /* 내 보안 상태 (미리보기) — 2차 비밀번호 설정 여부만 반환 */
+    /* 내 보안 상태 (미리보기) — 2차 비밀번호 설정 여부 · 내 휴대폰 번호(v2.18.0) */
     async getMySecurityStatus(session) {
       if (!session || !session.userId) return { ok: false, reason: 'invalid_token' };
       if (session.userId === ADMIN_ID) {
         const st = adminSecurityState();
-        return { ok: true, has_second_password: Boolean(st.secondHash && st.secondSalt) };
+        return { ok: true, has_second_password: Boolean(st.secondHash && st.secondSalt), phone: '' };
       }
       const acc = previewAccounts.read().find((a) => a.userId === session.userId);
       if (!acc) return { ok: false, reason: 'invalid_token' };
-      return { ok: true, has_second_password: Boolean(acc.secondHash && acc.secondSalt) };
+      return { ok: true, has_second_password: Boolean(acc.secondHash && acc.secondSalt), phone: acc.phone || '' };
+    },
+
+    /* v2.18.0 내 휴대폰 알림 상태 (미리보기 — localStorage) */
+    async getMyPushStatus(session) {
+      if (!session || !session.userId) return { ok: false, reason: 'invalid_token' };
+      const acc = session.userId === ADMIN_ID ? null : previewAccounts.read().find((a) => a.userId === session.userId);
+      return { ok: true, phone: acc ? (acc.phone || '') : '', subscriptions: readPreviewPushSubs(session.userId) };
+    },
+    async savePushSubscription(session, input) {
+      if (!session || !session.userId) return { ok: false, reason: 'invalid_token' };
+      const endpoint = String(input && input.endpoint || '').trim();
+      if (!/^https:\/\//.test(endpoint)) return { ok: false, reason: 'invalid_endpoint' };
+      const all = readPreviewPushSubs(session.userId).slice();
+      const record = {
+        id: Date.now(),
+        endpoint,
+        p256dh: String(input.p256dh || ''),
+        auth: String(input.auth || ''),
+        user_agent: String(input.userAgent || ''),
+        notify_comments: input.notifyComments !== false,
+        notify_mentions: input.notifyMentions !== false,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString()
+      };
+      const idx = all.findIndex((x) => x.endpoint === endpoint);
+      if (idx >= 0) all[idx] = Object.assign({}, all[idx], record, { id: all[idx].id, created_at: all[idx].created_at });
+      else all.unshift(record);
+      writePreviewPushSubs(session.userId, all.slice(0, 10));
+      return { ok: true, subscription: record };
+    },
+    async deletePushSubscription(session, endpoint) {
+      if (!session || !session.userId) return { ok: false, reason: 'invalid_token' };
+      const all = readPreviewPushSubs(session.userId);
+      const ep = endpoint ? String(endpoint) : '';
+      const next = ep ? all.filter((x) => x.endpoint !== ep) : [];
+      writePreviewPushSubs(session.userId, next);
+      return { ok: true, deleted: all.length - next.length };
     },
 
     /* 미리보기 모드는 기기별 세션이 없으므로 서버 로그아웃 요청이 필요 없습니다. */
@@ -2539,6 +2576,14 @@
         secondSalt = randomSaltHex();
         secondHash = await sha256Hex(`${secondSalt}:${second}`);
       }
+      // v2.18.0 선택 휴대폰 번호(알림용): 빈 값 허용 · 숫자 7~15자리만 저장
+      const phoneRaw = String(input.phone || '').trim();
+      let phone = '';
+      if (phoneRaw) {
+        const digits = normalizePhoneDigits(phoneRaw);
+        if (!/^\+?[0-9]{7,15}$/.test(digits)) return { ok: false, reason: 'invalid_phone' };
+        phone = digits;
+      }
       const list = previewAccounts.read();
       if (list.some((a) => a.userId === input.userId)) return { ok: false, reason: 'duplicate' };
       const token = `local-${randomSaltHex().slice(0, 24)}`;
@@ -2549,6 +2594,7 @@
         passwordHash: String(input.passwordHash).toLowerCase(),
         secondSalt,
         secondHash,
+        phone,
         role: 'member',
         token,
         created_at: new Date().toISOString()
@@ -2561,7 +2607,8 @@
       return {
         ok: true,
         session: { userId: input.userId, nickname: input.nickname, role: 'member', token },
-        has_second_password: Boolean(secondHash)
+        has_second_password: Boolean(secondHash),
+        phone
       };
     },
 
@@ -3321,7 +3368,8 @@
           p_salt: input.salt,
           p_password_hash: input.passwordHash,
           p_invite_code: String(input.inviteCode || '').trim(),
-          p_second_password: second || null
+          p_second_password: second || null,
+          p_phone: String(input.phone || '').trim() || null
         }
       });
       return normalizeRpcSession(data);
@@ -3376,6 +3424,55 @@
           method: 'POST',
           prefer: 'return=representation',
           body: { p_token: String(token) }
+        });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+
+    /* ----- v2.18.0 📱 휴대폰 알림(웹 푸시) 구독 RPC ----- */
+    async getMyPushStatus(token) {
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/get_my_push_status_as', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: { p_token: String(token) }
+        });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+    async savePushSubscription(token, input) {
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/save_push_subscription_as', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: {
+            p_token: String(token),
+            p_endpoint: String(input && input.endpoint || ''),
+            p_p256dh: String(input && input.p256dh || ''),
+            p_auth: String(input && input.auth || ''),
+            p_user_agent: String(input && input.userAgent || ''),
+            p_notify_comments: !(input && input.notifyComments === false),
+            p_notify_mentions: !(input && input.notifyMentions === false)
+          }
+        });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
+    async deletePushSubscription(token, endpoint) {
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/delete_push_subscription_as', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: { p_token: String(token), p_endpoint: endpoint ? String(endpoint) : null }
         });
         return parseRpcObject(data) || { ok: false, reason: 'unknown' };
       } catch (err) {
@@ -4186,10 +4283,10 @@
   }
 
   function clearSignupErrors() {
-    ['signupIdError', 'signupNicknameError', 'signupInviteCodeError', 'signupPasswordError', 'signupSecondPasswordError', 'signupError']
+    ['signupIdError', 'signupNicknameError', 'signupInviteCodeError', 'signupPasswordError', 'signupSecondPasswordError', 'signupPhoneError', 'signupError']
       .forEach((id) => { const el = $(id); if (el) el.textContent = ''; });
-    ['signupId', 'signupNickname', 'signupInviteCode', 'signupPassword', 'signupPasswordConfirm', 'signupSecondPassword']
-      .forEach((id) => $(id).classList.remove('invalid'));
+    ['signupId', 'signupNickname', 'signupInviteCode', 'signupPassword', 'signupPasswordConfirm', 'signupSecondPassword', 'signupPhone']
+      .forEach((id) => { const el = $(id); if (el) el.classList.remove('invalid'); });
   }
 
   /* ===================== 로그인 2차 비밀번호 확인 팝업 (v2.14.2) ===================== */
@@ -4362,6 +4459,7 @@
     const password = $('signupPassword').value;
     const passwordConfirm = $('signupPasswordConfirm').value;
     const secondPassword = $('signupSecondPassword').value.trim();
+    const phone = $('signupPhone') ? $('signupPhone').value.trim() : '';
 
     let firstInvalid = null;
     const fail = (inputId, errorId, message) => {
@@ -4395,6 +4493,9 @@
     if (secondPassword && (secondPassword.length < 4 || secondPassword.length > 64)) {
       fail('signupSecondPassword', 'signupSecondPasswordError', '2차 비밀번호는 4~64자로 정해 주세요.');
     }
+    if (phone && !isValidPhoneInput(phone)) {
+      fail('signupPhone', 'signupPhoneError', '휴대폰 번호는 숫자 7~15자리로 입력해 주세요. (비워 두어도 돼요)');
+    }
 
     if (firstInvalid) {
       firstInvalid.focus();
@@ -4408,7 +4509,7 @@
     try {
       const salt = randomSaltHex();
       const passwordHash = await sha256Hex(`${salt}:${password}`);
-      const res = await api.registerAccount({ userId, nickname, salt, passwordHash, inviteCode, secondPassword });
+      const res = await api.registerAccount({ userId, nickname, salt, passwordHash, inviteCode, secondPassword, phone });
       if (!res || !res.ok) {
         if (res && res.reason === 'invalid_invite_code') {
           fail('signupInviteCode', 'signupInviteCodeError', INVITE_CODE_ERROR);
@@ -4420,6 +4521,9 @@
         } else if (res && res.reason === 'invalid_second_password') {
           fail('signupSecondPassword', 'signupSecondPasswordError', '2차 비밀번호는 4~64자로 정해 주세요.');
           $('signupSecondPassword').focus();
+        } else if (res && res.reason === 'invalid_phone') {
+          fail('signupPhone', 'signupPhoneError', '휴대폰 번호는 숫자 7~15자리로 입력해 주세요. (비워 두어도 돼요)');
+          $('signupPhone').focus();
         } else if (res && res.reason === 'storage') {
           $('signupError').textContent = '브라우저 저장 공간이 부족해 가입 정보를 저장하지 못했어요.';
         } else {
@@ -4472,6 +4576,9 @@
     resetAccountSecurityForms();
     openOverlay($('accountOverlay'));
     loadAccountSecurityStatus();
+    const pushBadge = $('pushStatusBadge');
+    if (pushBadge) { pushBadge.textContent = '확인 중…'; pushBadge.className = 'acct-status-badge'; }
+    refreshPushUi();
   }
 
   // v2.14.3 프로필 모달 — 기본은 컴팩트 뷰, '비밀번호 설정'을 누르면 같은 모달 안에서 보안 설정 뷰로 전환
@@ -4542,11 +4649,267 @@
         return;
       }
       applySecondPwBadge(Boolean(res.has_second_password));
+      applyMyPhone(res.phone || '');
     } catch (e) {
       setSecondPwBadges('확인 실패', '');
       const save = $('secondPwSave');
       if (save) save.disabled = false;
+      applyMyPhone('');
     }
+  }
+
+  /* ===================== v2.18.0 📱 휴대폰 번호 · 휴대폰 알림 (웹 푸시) =====================
+     · 회원가입 때 선택 입력한 휴대폰 번호(알림용)를 프로필에 표시(본인만) — 회원 관리 목록에도 표시
+     · 휴대폰 알림: Notification.requestPermission → serviceWorker.ready → pushManager.subscribe(VAPID 공개 키)
+     · 구독(endpoint·p256dh·auth)은 Supabase push_subscriptions 에 저장(로그인 토큰 필요)
+     · 댓글 등록 직후 워커 /api/push/notify 로 발송 요청 — 글 작성자(새 댓글) + @멘션된 회원,
+       댓글 작성자 본인 제외. 워커 호출 실패는 댓글 등록에 영향을 주지 않습니다. */
+  const PUSH_GUIDE_IPHONE = '아이폰은 공유 → 홈 화면에 추가 후 앱에서 알림을 허용해 주세요.';
+  function normalizePhoneDigits(raw) {
+    return String(raw == null ? '' : raw).replace(/[\s().-]/g, '');
+  }
+  function isValidPhoneInput(raw) {
+    const v = String(raw == null ? '' : raw).trim();
+    if (!v) return true;
+    return /^\+?[0-9]{7,15}$/.test(normalizePhoneDigits(v));
+  }
+  function formatPhoneDisplay(phone) {
+    const raw = String(phone || '').trim();
+    if (!raw) return '';
+    if (/^01[016789][0-9]{7,8}$/.test(raw)) {
+      return raw.length === 11 ? `${raw.slice(0, 3)}-${raw.slice(3, 7)}-${raw.slice(7)}` : `${raw.slice(0, 3)}-${raw.slice(3, 6)}-${raw.slice(6)}`;
+    }
+    return raw;
+  }
+  function applyMyPhone(phone) {
+    const el = $('profilePhoneStatus');
+    if (!el) return;
+    const raw = String(phone || '').trim();
+    el.textContent = raw ? formatPhoneDisplay(raw) : '미입력';
+  }
+  function getVapidPublicKey() {
+    const cfg = window.BOSS_TALK_CONFIG || {};
+    return String(cfg.VAPID_PUBLIC_KEY || '').trim();
+  }
+  function getWorkerApiUrl() {
+    const cfg = window.BOSS_TALK_CONFIG || {};
+    return String(cfg.WORKER_API_URL || '').trim().replace(/\/+$/, '');
+  }
+  function isIosDevice() {
+    return /iphone|ipad|ipod/i.test(navigator.userAgent || '');
+  }
+  function isStandalonePwa() {
+    try {
+      return Boolean((window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true);
+    } catch (e) { return false; }
+  }
+  function pushBrowserSupported() {
+    return Boolean(typeof window !== 'undefined' && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window);
+  }
+  function urlBase64ToUint8Array(base64String) {
+    const padding = '='.repeat((4 - (String(base64String).length % 4)) % 4);
+    const base64 = (String(base64String) + padding).replace(/-/g, '+').replace(/_/g, '/');
+    const raw = atob(base64);
+    const out = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i += 1) out[i] = raw.charCodeAt(i);
+    return out;
+  }
+  function pushPrefsKey(userId) { return `bossTalk.pushPrefs.v1.${normalizeUserId(userId || '')}`; }
+  function readPushPrefs(userId) {
+    try {
+      const raw = localStorage.getItem(pushPrefsKey(userId));
+      const o = raw ? JSON.parse(raw) : null;
+      return { notifyComments: !o || o.notifyComments !== false, notifyMentions: !o || o.notifyMentions !== false };
+    } catch (e) { return { notifyComments: true, notifyMentions: true }; }
+  }
+  function savePushPrefs(userId, prefs) {
+    try { localStorage.setItem(pushPrefsKey(userId), JSON.stringify(prefs)); } catch (e) { /* 무시 */ }
+  }
+  function previewPushStoreKey(userId) { return `bossTalk.pushSubs.v1.${normalizeUserId(userId || '')}`; }
+  function readPreviewPushSubs(userId) {
+    try {
+      const raw = localStorage.getItem(previewPushStoreKey(userId));
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr : [];
+    } catch (e) { return []; }
+  }
+  function writePreviewPushSubs(userId, list) {
+    try { localStorage.setItem(previewPushStoreKey(userId), JSON.stringify(Array.isArray(list) ? list : [])); } catch (e) { /* 무시 */ }
+  }
+  function subscriptionToRecord(sub, prefs) {
+    let json = {};
+    try { json = (typeof sub.toJSON === 'function') ? sub.toJSON() : {}; } catch (e) { json = {}; }
+    const keys = (json && json.keys) || {};
+    let p256dh = keys.p256dh || '';
+    let auth = keys.auth || '';
+    if ((!p256dh || !auth) && typeof sub.getKey === 'function') {
+      const toB64u = (buf) => {
+        if (!buf) return '';
+        let bin = '';
+        const bytes = new Uint8Array(buf);
+        for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+        return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      };
+      if (!p256dh) p256dh = toB64u(sub.getKey('p256dh'));
+      if (!auth) auth = toB64u(sub.getKey('auth'));
+    }
+    return {
+      endpoint: sub.endpoint,
+      p256dh,
+      auth,
+      userAgent: navigator.userAgent || '',
+      notifyComments: prefs.notifyComments !== false,
+      notifyMentions: prefs.notifyMentions !== false
+    };
+  }
+  async function getCurrentPushSubscription() {
+    if (!pushBrowserSupported()) return null;
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (!reg || !reg.pushManager) return null;
+      return await reg.pushManager.getSubscription();
+    } catch (e) { return null; }
+  }
+  function setPushGuide(text) {
+    const el = $('pushGuide');
+    if (!el) return;
+    if (text) el.textContent = text;
+    el.hidden = !text;
+  }
+  async function refreshPushUi() {
+    const badge = $('pushStatusBadge');
+    if (!badge || !state.session) return;
+    const desc = $('pushStatusDesc');
+    const toggles = $('pushToggles');
+    const enableBtn = $('pushEnableBtn');
+    const disableBtn = $('pushDisableBtn');
+    const pref = readPushPrefs(state.session.userId);
+    const prefComments = $('pushPrefComments');
+    const prefMentions = $('pushPrefMentions');
+    if (prefComments) prefComments.checked = pref.notifyComments;
+    if (prefMentions) prefMentions.checked = pref.notifyMentions;
+    const setBadge = (text, cls) => { badge.textContent = text; badge.className = 'acct-status-badge' + (cls ? ' ' + cls : ''); };
+    const show = (el, on) => { if (el) el.hidden = !on; };
+    const supported = pushBrowserSupported();
+    const ios = isIosDevice();
+    if (!supported) {
+      setBadge(ios ? '홈 화면 필요' : '지원 안 함', '');
+      if (desc) desc.textContent = ios
+        ? '아이폰은 공유 → 홈 화면에 추가한 앱에서만 알림을 받을 수 있어요.'
+        : '이 브라우저는 휴대폰 알림(웹 푸시)을 지원하지 않아요.';
+      show(enableBtn, false); show(disableBtn, false); show(toggles, false);
+      setPushGuide(ios ? PUSH_GUIDE_IPHONE : '');
+      return;
+    }
+    if (ios && !isStandalonePwa()) {
+      setBadge('홈 화면 필요', '');
+      if (desc) desc.textContent = '아이폰은 공유 → 홈 화면에 추가한 뒤 그 앱에서 알림을 허용해야 받을 수 있어요.';
+      show(enableBtn, false); show(disableBtn, false); show(toggles, false);
+      setPushGuide(PUSH_GUIDE_IPHONE);
+      return;
+    }
+    setPushGuide('');
+    const permission = (typeof Notification !== 'undefined') ? Notification.permission : 'default';
+    const sub = await getCurrentPushSubscription();
+    if (permission === 'denied') {
+      setBadge('차단됨', 'is-off');
+      if (desc) desc.textContent = '브라우저 설정에서 이 사이트의 알림을 허용으로 바꿔 주세요.';
+      show(enableBtn, false); show(disableBtn, Boolean(sub)); show(toggles, Boolean(sub));
+      return;
+    }
+    if (sub && permission === 'granted') {
+      setBadge('알림 켜짐', 'is-on');
+      if (desc) desc.textContent = '이 기기에서 알림을 받고 있어요. 새 댓글·@멘션 알림을 골라서 받을 수 있어요.';
+      show(enableBtn, false); show(disableBtn, true); show(toggles, true);
+      return;
+    }
+    setBadge('알림 꺼짐', 'is-off');
+    if (desc) desc.textContent = '내 글에 새 댓글이 달리거나 회원님이 @멘션되면 이 기기로 알림을 보내 드려요.';
+    show(enableBtn, true); show(disableBtn, Boolean(sub)); show(toggles, false);
+  }
+  async function enablePushNotifications() {
+    if (!state.session) return;
+    const sess = state.session;
+    if (!pushBrowserSupported()) { await refreshPushUi(); return; }
+    const vapid = getVapidPublicKey();
+    if (!vapid) { toast('알림 설정(공개 키)이 아직 없어요.', 'error'); await refreshPushUi(); return; }
+    const enableBtn = $('pushEnableBtn');
+    if (enableBtn) { enableBtn.disabled = true; enableBtn.textContent = '연결 중…'; }
+    try {
+      let permission = Notification.permission;
+      if (permission !== 'granted') permission = await Notification.requestPermission();
+      if (permission !== 'granted') {
+        toast('알림 권한이 허용되지 않았어요.', 'error');
+        return;
+      }
+      const reg = await navigator.serviceWorker.ready;
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) {
+        sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(vapid) });
+      }
+      const prefs = readPushPrefs(sess.userId);
+      const record = subscriptionToRecord(sub, prefs);
+      const res = await api.savePushSubscription(PREVIEW_MODE ? sess : sess.token, record);
+      if (!res || !res.ok) throw new Error((res && res.reason) || 'save_failed');
+      toast('휴대폰 알림을 켰어요 📱');
+    } catch (err) {
+      console.warn('[사장님 톡] 휴대폰 알림을 켜지 못했어요', err);
+      toast('휴대폰 알림을 켜지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+    } finally {
+      if (enableBtn) { enableBtn.disabled = false; enableBtn.textContent = '📱 휴대폰 알림 받기'; }
+      await refreshPushUi();
+    }
+  }
+  async function disablePushNotifications() {
+    if (!state.session) return;
+    const sess = state.session;
+    const disableBtn = $('pushDisableBtn');
+    if (disableBtn) { disableBtn.disabled = true; disableBtn.textContent = '끄는 중…'; }
+    try {
+      const sub = await getCurrentPushSubscription();
+      const endpoint = sub ? sub.endpoint : '';
+      if (sub) { try { await sub.unsubscribe(); } catch (e) { /* 무시 */ } }
+      const res = await api.deletePushSubscription(PREVIEW_MODE ? sess : sess.token, endpoint || null);
+      if (!res || !res.ok) throw new Error((res && res.reason) || 'delete_failed');
+      toast('휴대폰 알림을 껐어요');
+    } catch (err) {
+      console.warn('[사장님 톡] 휴대폰 알림을 끄지 못했어요', err);
+      toast('알림을 끄지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+    } finally {
+      if (disableBtn) { disableBtn.disabled = false; disableBtn.textContent = '알림 끄기'; }
+      await refreshPushUi();
+    }
+  }
+  async function updatePushPrefsFromToggles() {
+    if (!state.session) return;
+    const sess = state.session;
+    const prefs = {
+      notifyComments: Boolean($('pushPrefComments') && $('pushPrefComments').checked),
+      notifyMentions: Boolean($('pushPrefMentions') && $('pushPrefMentions').checked)
+    };
+    savePushPrefs(sess.userId, prefs);
+    try {
+      const sub = await getCurrentPushSubscription();
+      if (!sub) return;
+      await api.savePushSubscription(PREVIEW_MODE ? sess : sess.token, subscriptionToRecord(sub, prefs));
+    } catch (err) {
+      console.warn('[사장님 톡] 알림 종류 설정을 저장하지 못했어요', err);
+    }
+  }
+  /* 댓글 등록 직후 워커로 발송 요청 — 실패해도 댓글 등록에는 영향 없음(fire-and-forget) */
+  function notifyPushForComment(commentId) {
+    try {
+      if (PREVIEW_MODE) return;
+      const token = state.session && state.session.token;
+      const worker = getWorkerApiUrl();
+      if (!token || !worker || !commentId) return;
+      fetch(`${worker}/api/push/notify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-bt-token': String(token) },
+        body: JSON.stringify({ comment_id: Number(commentId) }),
+        keepalive: true
+      }).catch(() => undefined);
+    } catch (e) { /* 무시 */ }
   }
 
   async function handlePwChangeSubmit(event) {
@@ -4787,6 +5150,7 @@
         subscriptionActive: info.active,
         subscriptionDate: info.expires_date,
         subscriptionDaysLeft: info.days_left,
+        phone: acc.phone || '',
         reviewConnectionStatus: rev.connection_status || 'unlinked',
         reviewEnabled: Boolean(rev.enabled),
         reviewBaeminId: rev.baemin_id || '',
@@ -4827,6 +5191,7 @@
         subscriptionDate: acc.expires_date || null,
         subscriptionDaysLeft: (acc.days_left === undefined || acc.days_left === null) ? null : Number(acc.days_left),
         subscriptionIsOwner: Boolean(acc.is_owner),
+        phone: acc.phone || '',
         reviewConnectionStatus: acc.review_connection_status || 'unlinked',
         reviewEnabled: Boolean(acc.review_enabled),
         reviewBaeminId: acc.review_baemin_id || '',
@@ -4922,6 +5287,7 @@
     const joined = formatJoinDate(row.createdAt);
     const dateText = joined ? `가입일 ${joined}` : (row.registered ? '가입일 —' : '아직 가입 전');
     info.append(span('role-row-date', dateText));
+    if (row.phone) info.append(span('role-row-phone', `📱 ${formatPhoneDisplay(row.phone)}`));
 
     const actionBox = div('role-row-action');
     const selfId = state.session ? normalizeUserId(state.session.userId) : '';
@@ -12533,6 +12899,7 @@
       renderDetail({ keepScroll: true, focusComment: true });
       syncPostDom(post);
       toast('댓글을 등록했어요');
+      notifyPushForComment(created && created.id);
       refreshPosts({ silent: true });
     } catch (err) {
       console.error('[사장님 톡] 댓글 등록 실패', err);
@@ -15355,6 +15722,14 @@
     const securityBackBtn = $('securityBackBtn');
     if (securityBackBtn) securityBackBtn.addEventListener('click', () => setAccountSecurityView(false));
     /* v2.14.2 프로필 보안 설정 */
+    const pushEnableBtn = $('pushEnableBtn');
+    if (pushEnableBtn) pushEnableBtn.addEventListener('click', enablePushNotifications);
+    const pushDisableBtn = $('pushDisableBtn');
+    if (pushDisableBtn) pushDisableBtn.addEventListener('click', disablePushNotifications);
+    const pushPrefComments = $('pushPrefComments');
+    if (pushPrefComments) pushPrefComments.addEventListener('change', updatePushPrefsFromToggles);
+    const pushPrefMentions = $('pushPrefMentions');
+    if (pushPrefMentions) pushPrefMentions.addEventListener('change', updatePushPrefsFromToggles);
     $('pwChangeForm').addEventListener('submit', handlePwChangeSubmit);
     $('secondPwForm').addEventListener('submit', handleSecondPwSave);
     $('secondPwClear').addEventListener('click', handleSecondPwClear);

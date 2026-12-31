@@ -1414,7 +1414,7 @@
   }
 
   window.BOSS_DASHBOARD = {
-    version: '2.17.0',
+    version: '2.18.0',
     setupNotice: SETUP_NOTICE,
     loadingNotice: LOADING_NOTICE,
     expiredNotice: EXPIRED_NOTICE,
@@ -1435,7 +1435,7 @@
     kstTodayYmd,
     ddayFromToday
   };
-  window.__BOSS_TALK_DASH__ = { version: '2.17.0', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE), mainSummary: () => (document.getElementById('mainSalesSummary') || {}).textContent || '' };
+  window.__BOSS_TALK_DASH__ = { version: '2.18.0', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE), mainSummary: () => (document.getElementById('mainSalesSummary') || {}).textContent || '' };
 
   /* 시작 상태: 데이터 로드 전 — 로딩 안내 문구 */
   clearData();

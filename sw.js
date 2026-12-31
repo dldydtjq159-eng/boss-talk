@@ -8,7 +8,7 @@
        - 오프라인이거나 네트워크가 실패할 때만 캐시로 대신 응답합니다.
    · Supabase API(다른 출처) · POST 등 쓰기 요청은 전혀 가로채지 않습니다.
    ========================================================= */
-const CACHE_NAME = 'boss-talk-v2.17.0';
+const CACHE_NAME = 'boss-talk-v2.18.0';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -58,6 +58,56 @@ self.addEventListener('message', (event) => {
   if (data && (data.type === 'SKIP_WAITING' || data === 'SKIP_WAITING')) {
     self.skipWaiting();
   }
+});
+
+// v2.18.0: 휴대폰 웹 푸시 — 워커(pywebpush)가 보낸 알림을 표시합니다.
+//   payload: { title, body, url, tag, kind, postId, commentId }
+self.addEventListener('push', (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch (e) {
+    try { data = { body: event.data ? event.data.text() : '' }; } catch (e2) { data = {}; }
+  }
+  const title = data.title || '사장님 톡 새 알림';
+  const options = {
+    body: data.body || '새 알림이 왔어요.',
+    icon: './icons/icon-192.png',
+    badge: './icons/icon-192.png',
+    tag: data.tag || 'boss-talk-notification',
+    renotify: true,
+    data: { url: data.url || './', kind: data.kind || 'comment', postId: data.postId || null, commentId: data.commentId || null }
+  };
+  event.waitUntil(self.registration.showNotification(title, options).catch(() => undefined));
+});
+
+// v2.18.0: 알림을 누르면 해당 글(/#post/{id})을 열거나 이미 열린 창으로 이동합니다.
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const raw = (event.notification.data && event.notification.data.url) || './';
+  let target;
+  try {
+    target = new URL(raw, self.location.origin + '/').href;
+  } catch (e) {
+    target = self.location.origin + '/';
+  }
+  event.waitUntil((async () => {
+    try {
+      const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      for (const client of wins) {
+        if (client.url && client.url.indexOf(self.location.origin) === 0) {
+          try { await client.focus(); } catch (e) { /* 무시 */ }
+          if (client.url !== target && 'navigate' in client) {
+            try { await client.navigate(target); return; } catch (e) { /* 무시 */ }
+          }
+          if (client.url === target) return;
+        }
+      }
+      await self.clients.openWindow(target);
+    } catch (e) {
+      /* 무시 */
+    }
+  })());
 });
 
 self.addEventListener('fetch', (event) => {

@@ -5628,3 +5628,51 @@ button.post-nav-row:focus-visible { outline: 2px solid var(--brand); outline-off
   .post-nav-row { padding: 10px 12px; gap: 8px; }
   .post-nav-title { font-size: 14px; }
 }
+
+/* =========================================================
+   v2.18.0 — 📱 휴대폰 알림 (웹 푸시) 설정 · 회원 휴대폰 표시
+   ========================================================= */
+.push-setup {
+  margin: 4px 0 10px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.push-setup .acct-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0; }
+.push-setup .acct-sec-title { margin: 0; font-size: 13px; }
+.push-setup .acct-sec-desc { margin: 0; font-size: 11.5px; line-height: 1.5; color: var(--muted); word-break: keep-all; }
+.push-toggles { display: flex; flex-wrap: wrap; gap: 8px; }
+.push-toggle {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 10px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--surface);
+  font-size: 12px; font-weight: 700; color: var(--ink-2); cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.push-toggle input { width: 15px; height: 15px; accent-color: var(--brand); margin: 0; }
+.push-actions { display: flex; flex-direction: column; gap: 6px; }
+.push-actions .btn { height: 42px; font-size: 13px; margin: 0; border-radius: 12px; }
+.push-guide {
+  margin: 0;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: var(--brand-soft);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  line-height: 1.55;
+  font-weight: 700;
+  word-break: keep-all;
+}
+.push-guide[hidden],
+.push-toggles[hidden],
+.push-actions .btn[hidden] { display: none !important; }
+.role-row-phone {
+  font-size: 11px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}

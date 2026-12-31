@@ -28,6 +28,10 @@ window.BOSS_TALK_CONFIG = {
   //   아이디·비밀번호를 HTTPS 전송합니다(비밀번호는 DB·브라우저 저장소에 저장되지 않음).
   WORKER_API_URL: 'https://boss-talk-worker.fly.dev',
 
+  // v2.18.0 휴대폰 웹 푸시 — VAPID 공개 키(applicationServerKey). 짝이 되는 비공개 키는
+  // 워커(Fly.io)의 VAPID_PRIVATE_KEY 비밀값에만 있습니다.
+  VAPID_PUBLIC_KEY: 'BIg_fKhhWmUiS2O9YZ4iXR5XMRI1Vd9MMnfr4foRiZNf0Fomgczgotgl8Wsp8LrX9XU7iIrgwopWIFmPKHQrL9Q',
+
   // 관리자 계정 (아이디는 공개 가능, 비밀번호는 랜덤 솔트 + SHA-256 해시만 저장)
   adminAccount: {
     id: 'dldydtjq159',

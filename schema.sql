@@ -312,7 +312,8 @@ create table if not exists public.accounts (
   subscription_expires_at timestamptz,
   subscription_note text,
   second_pw_hash text,
-  second_pw_salt text
+  second_pw_salt text,
+  phone text
 );
 -- 구독권(리뷰 자동 답글) 컬럼 — 이미 만든 DB 에도 멱등 추가
 --   · subscription_expires_at: 구독 만료 시각 (null 또는 과거 = 미구독/만료)
@@ -330,6 +331,10 @@ alter table public.accounts add column if not exists second_pw_hash text;
 alter table public.accounts add column if not exists second_pw_salt text;
 comment on column public.accounts.second_pw_hash is '선택형 2차 비밀번호 SHA-256 해시 (랜덤 솔트 + '':'' + 2차 비밀번호 · NULL = 미설정)';
 comment on column public.accounts.second_pw_salt is '선택형 2차 비밀번호 랜덤 솔트 (NULL = 미설정)';
+
+-- v2.18.0 선택 휴대폰 번호(알림용) — 회원가입 시 선택 입력 · 숫자만 정규화 저장 · 빈 값/null 허용 · 본인·관리자만 열람
+alter table public.accounts add column if not exists phone text;
+comment on column public.accounts.phone is 'v2.18.0 회원가입 시 선택 입력한 휴대폰 번호(알림용 · 숫자만 정규화 저장 · 본인·관리자만 열람)';
 alter table public.accounts drop constraint if exists accounts_second_pw_pair_check;
 alter table public.accounts
   add constraint accounts_second_pw_pair_check
@@ -1006,13 +1011,15 @@ create policy "site_tab_labels_select_anon"
 --   · v2.14.2: 선택 인자 p_second_password 추가 (비어 있지 않으면 서버 랜덤 솔트 + SHA-256 해시로 저장 · 비어 있으면 NULL)
 drop function if exists public.register_account(text, text, text, text);
 drop function if exists public.register_account(text, text, text, text, text);
+drop function if exists public.register_account(text, text, text, text, text, text);
 create or replace function public.register_account(
   p_user_id text,
   p_nickname text,
   p_salt text,
   p_password_hash text,
   p_invite_code text default '',
-  p_second_password text default null
+  p_second_password text default null,
+  p_phone text default null
 )
 returns jsonb
 language plpgsql
@@ -1027,6 +1034,8 @@ declare
   v_second text := btrim(coalesce(p_second_password, ''));
   v_second_salt text := null;
   v_second_hash text := null;
+  v_phone_raw text := btrim(coalesce(p_phone, ''));
+  v_phone text := null;
   v_cfg public.signup_config%rowtype;
   v_code_hash text;
   v_token text;
@@ -1060,6 +1069,14 @@ begin
     v_second_hash := encode(sha256(convert_to(v_second_salt || ':' || v_second, 'UTF8')), 'hex');
   end if;
 
+  -- v2.18.0 선택 휴대폰 번호(알림용): 빈 값 허용 · 숫자(국가번호 + 포함) 7~15자리만 저장 · 하이픈/공백/괄호는 제거
+  if char_length(v_phone_raw) > 0 then
+    v_phone := regexp_replace(v_phone_raw, '[[:space:]().-]', '', 'g');
+    if v_phone !~ '^\+?[0-9]{7,15}$' then
+      return jsonb_build_object('ok', false, 'reason', 'invalid_phone');
+    end if;
+  end if;
+
   -- 관리자 아이디는 누구도 가입할 수 없음
   if v_user_id = 'dldydtjq159' then
     return jsonb_build_object('ok', false, 'reason', 'duplicate');
@@ -1071,8 +1088,8 @@ begin
   v_token := replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '');
 
   begin
-    insert into public.accounts (user_id, nickname, role, salt, password_hash, token, second_pw_hash, second_pw_salt)
-    values (v_user_id, v_nickname, 'member', p_salt, v_hash, v_token, v_second_hash, v_second_salt);
+    insert into public.accounts (user_id, nickname, role, salt, password_hash, token, second_pw_hash, second_pw_salt, phone)
+    values (v_user_id, v_nickname, 'member', p_salt, v_hash, v_token, v_second_hash, v_second_salt, v_phone);
   exception when unique_violation then
     return jsonb_build_object('ok', false, 'reason', 'duplicate');
   end;
@@ -1087,7 +1104,8 @@ begin
     'nickname', v_nickname,
     'role', 'member',
     'token', v_token,
-    'has_second_password', (v_second_hash is not null)
+    'has_second_password', (v_second_hash is not null),
+    'phone', coalesce(v_phone, '')
   );
 end;
 $$;
@@ -1477,7 +1495,8 @@ begin
   end if;
   return jsonb_build_object(
     'ok', true,
-    'has_second_password', (v_acc.second_pw_hash is not null and v_acc.second_pw_salt is not null)
+    'has_second_password', (v_acc.second_pw_hash is not null and v_acc.second_pw_salt is not null),
+    'phone', coalesce(v_acc.phone, '')
   );
 end;
 $$;
@@ -2018,6 +2037,7 @@ begin
       'user_id', a.user_id,
       'nickname', a.nickname,
       'role', a.role,
+      'phone', coalesce(a.phone, ''),
       'created_at', a.created_at,
       'subscription_expires_at', a.subscription_expires_at,
       'subscription_note', a.subscription_note
@@ -3283,7 +3303,7 @@ begin
 end;
 $$;
 
-revoke all on function public.register_account(text, text, text, text, text, text) from public;
+revoke all on function public.register_account(text, text, text, text, text, text, text) from public;
 revoke all on function public.get_account_salt(text) from public;
 revoke all on function public.login_account(text, text) from public;
 revoke all on function public.logout_account(text) from public;
@@ -3321,7 +3341,7 @@ revoke all on function public.create_memo_as(text, text, text) from public;
 revoke all on function public.update_memo_as(text, uuid, text, text) from public;
 revoke all on function public.delete_memo_as(text, uuid) from public;
 
-grant execute on function public.register_account(text, text, text, text, text, text) to anon, authenticated;
+grant execute on function public.register_account(text, text, text, text, text, text, text) to anon, authenticated;
 grant execute on function public.get_account_salt(text) to anon, authenticated;
 grant execute on function public.login_account(text, text) to anon, authenticated;
 grant execute on function public.logout_account(text) to anon, authenticated;
@@ -3898,6 +3918,342 @@ begin
 end;
 $$;
 
+
+
+-- =========================================================
+-- 5) v2.18.0 📱 휴대폰 웹 푸시 (push_subscriptions · push_config · RPC)
+-- ---------------------------------------------------------
+-- · push_subscriptions: 브라우저(기기·브라우저마다 1행) — endpoint 고유.
+--     endpoint / p256dh / auth 는 그 기기로 알림을 보낼 수 있는 자격 증명이라
+--     anon/authenticated 는 직접 읽을 수 없습니다(RLS 켜고 정책 0개 · 권한 회수).
+-- · push_config: worker 공유 시크릿의 랜덤 솔트 + SHA-256 해시만 저장(평문 없음).
+-- · 알림 발송 RPC 는 worker 만 아는 공유 시크릿(p_secret) + 댓글 작성자 세션 토큰
+--     (p_token)을 함께 확인합니다. 그래서 로그인한 브라우저가 다른 회원의
+--     구독 정보를 직접 조회할 수 없습니다.
+create table if not exists public.push_subscriptions (
+  id bigserial primary key,
+  account_id text not null references public.accounts(user_id) on delete cascade,
+  nickname text not null default '',
+  endpoint text not null unique,
+  p256dh text not null,
+  auth text not null,
+  user_agent text not null default '',
+  notify_comments boolean not null default true,
+  notify_mentions boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  last_attempt_at timestamptz
+);
+comment on table public.push_subscriptions is 'v2.18.0 브라우저 웹 푸시 구독(기기별 1행 · endpoint 고유 · RLS 잠금 · SECURITY DEFINER RPC 로만 접근)';
+revoke all on public.push_subscriptions from anon, authenticated;
+alter table public.push_subscriptions enable row level security;
+
+create table if not exists public.push_config (
+  id text primary key check (id = 'latest'),
+  secret_salt text not null check (char_length(secret_salt) >= 16),
+  secret_hash text not null check (secret_hash ~ '^[0-9a-f]{64}$'),
+  updated_at timestamptz not null default now()
+);
+comment on table public.push_config is 'v2.18.0 웹 푸시 발송 공유 시크릿 해시 (솔트 + SHA-256 · 평문 없음 · RLS 잠금)';
+revoke all on public.push_config from anon, authenticated;
+alter table public.push_config enable row level security;
+
+insert into public.push_config (id, secret_salt, secret_hash)
+values ('latest', '2e700b625361322129a51b0be91621aa', 'f5018a10c65be37fa81aee09e8ee27d70448255e7bb7e4500254e91dfb411940')
+on conflict (id) do nothing;
+
+-- 5-1) 내 기기 구독 저장(신규·갱신) — 로그인 토큰 필요
+create or replace function public.save_push_subscription_as(
+  p_token text,
+  p_endpoint text,
+  p_p256dh text,
+  p_auth text,
+  p_user_agent text default '',
+  p_notify_comments boolean default true,
+  p_notify_mentions boolean default true
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_endpoint text := btrim(coalesce(p_endpoint, ''));
+  v_p256dh text := btrim(coalesce(p_p256dh, ''));
+  v_auth text := btrim(coalesce(p_auth, ''));
+  v_ua text := left(btrim(coalesce(p_user_agent, '')), 300);
+  v_row public.push_subscriptions%rowtype;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if v_endpoint !~ '^https://' or char_length(v_endpoint) < 20 or char_length(v_endpoint) > 1200 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_endpoint');
+  end if;
+  if char_length(v_p256dh) < 20 or char_length(v_p256dh) > 200 or char_length(v_auth) < 8 or char_length(v_auth) > 100 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_keys');
+  end if;
+
+  insert into public.push_subscriptions
+    (account_id, nickname, endpoint, p256dh, auth, user_agent, notify_comments, notify_mentions)
+  values
+    (v_acc.user_id, v_acc.nickname, v_endpoint, v_p256dh, v_auth, v_ua,
+     coalesce(p_notify_comments, true), coalesce(p_notify_mentions, true))
+  on conflict (endpoint) do update
+    set account_id = excluded.account_id,
+        nickname = excluded.nickname,
+        p256dh = excluded.p256dh,
+        auth = excluded.auth,
+        user_agent = excluded.user_agent,
+        notify_comments = excluded.notify_comments,
+        notify_mentions = excluded.notify_mentions,
+        updated_at = now(),
+        last_attempt_at = null
+  returning * into v_row;
+
+  -- 계정당 최근 10대까지만 유지 (아주 오래된 기기 구독은 정리)
+  delete from public.push_subscriptions s
+   where s.account_id = v_acc.user_id
+     and s.id not in (
+       select id from public.push_subscriptions
+        where account_id = v_acc.user_id
+        order by updated_at desc, id desc
+        limit 10
+     );
+
+  return jsonb_build_object(
+    'ok', true,
+    'subscription', jsonb_build_object(
+      'id', v_row.id,
+      'notify_comments', v_row.notify_comments,
+      'notify_mentions', v_row.notify_mentions,
+      'updated_at', v_row.updated_at
+    )
+  );
+end;
+$$;
+
+-- 5-2) 내 기기 구독 해제 — p_endpoint 를 주면 그 기기만, 비우면 내 모든 기기
+create or replace function public.delete_push_subscription_as(
+  p_token text,
+  p_endpoint text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_endpoint text := nullif(btrim(coalesce(p_endpoint, '')), '');
+  v_count integer := 0;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if v_endpoint is null then
+    delete from public.push_subscriptions where account_id = v_acc.user_id;
+  else
+    delete from public.push_subscriptions where account_id = v_acc.user_id and endpoint = v_endpoint;
+  end if;
+  get diagnostics v_count = row_count;
+  return jsonb_build_object('ok', true, 'deleted', v_count);
+end;
+$$;
+
+-- 5-3) 내 알림 상태(구독 목록 · 휴대폰 번호) — 본인만
+create or replace function public.get_my_push_status_as(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_list jsonb;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  select coalesce(jsonb_agg(jsonb_build_object(
+      'id', s.id,
+      'endpoint', s.endpoint,
+      'user_agent', s.user_agent,
+      'notify_comments', s.notify_comments,
+      'notify_mentions', s.notify_mentions,
+      'created_at', s.created_at,
+      'updated_at', s.updated_at
+    ) order by s.updated_at desc), '[]'::jsonb)
+  into v_list
+  from public.push_subscriptions s
+  where s.account_id = v_acc.user_id;
+  return jsonb_build_object(
+    'ok', true,
+    'phone', coalesce(v_acc.phone, ''),
+    'subscriptions', v_list
+  );
+end;
+$$;
+
+-- 5-4) [worker 전용] 댓글 알림 수신자·구독 조회
+--   · p_secret = worker 공유 시크릿(push_config 해시와 비교)
+--   · p_token  = 댓글 작성자 본인의 세션 토큰(작성자 본인 댓글만 발송 가능)
+--   · 수신자: 글 작성자('comment') + 댓글에 @닉네임으로 멘션된 회원('mention')
+--       - 댓글 작성자 본인 제외 · 닉네임 대소문자 무시
+--       - 각자 구독의 notify_comments / notify_mentions 설정 존중
+--   · 댓글 등록 직후 10분 이내에만 발송(오래된 댓글로 재전송 방지)
+--   · 조회한 구독은 last_attempt_at 을 갱신 → 만료 정리(push_prune_dead_subscription)가
+--     15분 안에 시도된 구독만 지울 수 있게 합니다.
+create or replace function public.push_targets_for_comment(
+  p_token text,
+  p_secret text,
+  p_comment_id bigint
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_cfg public.push_config%rowtype;
+  v_caller public.accounts%rowtype;
+  v_comment public.comments%rowtype;
+  v_post public.posts%rowtype;
+  v_mentions text[];
+  v_deliveries jsonb := '[]'::jsonb;
+  v_ids bigint[] := array[]::bigint[];
+  v_rec record;
+  v_subs jsonb;
+  v_sub_ids bigint[];
+begin
+  select * into v_cfg from public.push_config where id = 'latest' limit 1;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'not_configured');
+  end if;
+  if encode(sha256(convert_to(v_cfg.secret_salt || ':' || coalesce(p_secret, ''), 'UTF8')), 'hex') <> v_cfg.secret_hash then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_secret');
+  end if;
+
+  select * into v_caller from public.resolve_account_by_token(p_token) limit 1;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if p_comment_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  select * into v_comment from public.comments where id = p_comment_id;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  if v_comment.author_id is distinct from v_caller.user_id then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+  if v_comment.created_at < now() - interval '10 minutes' then
+    return jsonb_build_object('ok', true, 'stale', true, 'deliveries', '[]'::jsonb);
+  end if;
+  select * into v_post from public.posts where id = v_comment.post_id and deleted_at is null;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  select coalesce(array_agg(distinct m[2]), array[]::text[]) into v_mentions
+  from regexp_matches(v_comment.body, '(^|[^A-Za-z0-9_@])@([A-Za-z0-9가-힣_]{2,12})', 'g') as m;
+
+  for v_rec in
+    select a.user_id, a.nickname,
+      case
+        when lower(a.nickname) = any (select lower(x) from unnest(v_mentions) as x) then 'mention'
+        else 'comment'
+      end as kind
+    from public.accounts a
+    where a.user_id <> v_caller.user_id
+      and (
+        a.user_id = v_post.author_id
+        or lower(a.nickname) = any (select lower(x) from unnest(v_mentions) as x)
+      )
+    order by 1
+  loop
+    select
+      coalesce(jsonb_agg(jsonb_build_object(
+        'id', s.id, 'endpoint', s.endpoint, 'p256dh', s.p256dh, 'auth', s.auth
+      ) order by s.updated_at desc), '[]'::jsonb),
+      coalesce(array_agg(s.id), array[]::bigint[])
+    into v_subs, v_sub_ids
+    from public.push_subscriptions s
+    where s.account_id = v_rec.user_id
+      and (
+        (v_rec.kind = 'comment' and s.notify_comments)
+        or (v_rec.kind = 'mention' and s.notify_mentions)
+      );
+
+    if jsonb_array_length(v_subs) > 0 then
+      v_deliveries := v_deliveries || jsonb_build_array(jsonb_build_object(
+        'account_id', v_rec.user_id,
+        'nickname', v_rec.nickname,
+        'kind', v_rec.kind,
+        'post_id', v_post.id,
+        'post_title', coalesce(nullif(btrim(regexp_replace(coalesce(v_post.title, ''), '^[[:space:]]*\[공지\][[:space:]]*', '')), ''), '사장님 톡 글'),
+        'comment_id', v_comment.id,
+        'comment_nickname', v_comment.nickname,
+        'comment_body', left(v_comment.body, 300),
+        'subscriptions', v_subs
+      ));
+      v_ids := v_ids || v_sub_ids;
+    end if;
+  end loop;
+
+  if array_length(v_ids, 1) is not null then
+    update public.push_subscriptions set last_attempt_at = now() where id = any(v_ids);
+  end if;
+
+  return jsonb_build_object('ok', true, 'stale', false, 'deliveries', v_deliveries);
+end;
+$$;
+
+-- 5-5) [worker 전용] 만료 구독(404/410) 정리 — 최근 15분 안에 발송을 시도한 구독만 삭제
+create or replace function public.push_prune_dead_subscription(
+  p_token text,
+  p_secret text,
+  p_endpoint text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_cfg public.push_config%rowtype;
+  v_caller public.accounts%rowtype;
+  v_endpoint text := btrim(coalesce(p_endpoint, ''));
+  v_count integer := 0;
+begin
+  select * into v_cfg from public.push_config where id = 'latest' limit 1;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'not_configured');
+  end if;
+  if encode(sha256(convert_to(v_cfg.secret_salt || ':' || coalesce(p_secret, ''), 'UTF8')), 'hex') <> v_cfg.secret_hash then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_secret');
+  end if;
+  select * into v_caller from public.resolve_account_by_token(p_token) limit 1;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if char_length(v_endpoint) < 20 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_endpoint');
+  end if;
+  delete from public.push_subscriptions
+   where endpoint = v_endpoint
+     and last_attempt_at is not null
+     and last_attempt_at > now() - interval '15 minutes';
+  get diagnostics v_count = row_count;
+  return jsonb_build_object('ok', true, 'deleted', v_count);
+end;
+$$;
+
 -- ---------------------------------------------------------
 -- 12) 실행 권한
 -- ---------------------------------------------------------
@@ -3917,6 +4273,11 @@ grant execute on function public.add_board_as_admin(text, text, text, boolean, t
 grant execute on function public.update_board_as_admin(text, text, text, boolean, text, integer, boolean, text, text, text) to anon, authenticated;
 grant execute on function public.get_site_settings() to anon, authenticated;
 grant execute on function public.save_site_settings_as_admin(text, text, text, text, text, text) to anon, authenticated;
+grant execute on function public.save_push_subscription_as(text, text, text, text, text, boolean, boolean) to anon, authenticated;
+grant execute on function public.delete_push_subscription_as(text, text) to anon, authenticated;
+grant execute on function public.get_my_push_status_as(text) to anon, authenticated;
+grant execute on function public.push_targets_for_comment(text, text, bigint) to anon, authenticated;
+grant execute on function public.push_prune_dead_subscription(text, text, text) to anon, authenticated;
 
 notify pgrst, 'reload schema';
 
