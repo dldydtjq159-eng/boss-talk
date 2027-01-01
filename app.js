@@ -57,7 +57,7 @@
 
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
   // v2.16.0 새 버전 자동 알림 배너 — 이 스크립트가 실행 중인 버전과 배포된 index.html 의 버전을 비교합니다
-  const APP_VERSION = '2.31.0';
+  const APP_VERSION = '2.31.1';
 
   /* ===================== 게시판(카테고리) =====================
      · 고정 시스템 탭: 전체 / 원가율 계산 / 매장 ON·OFF / 배민 / 쿠팡 / 자료실 (삭제 불가)
@@ -8998,11 +8998,30 @@
       });
       const p = calcAttPayrollOne(itemsBy[id] || [], payroll, advBy[id] || []);
       let status = 'unknown';
+      /* v2.31.1 ⏰ 오늘 출근·퇴근 시각 (KST HH:MM · 오늘 기록 기준 · 오늘 상태와 같은 출처) */
+      let todayState = 'none';
+      let todayClockIn = '';
+      let todayClockOut = '';
       if (canKnowToday) {
         const ts = todayBy[id] || [];
         if (ts.some((x) => x.working || !x.clock_out)) status = 'working';
         else if (ts.length) status = 'done';
         else status = 'before';
+        if (status === 'working' || status === 'done') {
+          const ins = ts.map((x) => x.clock_in).filter(Boolean).sort();
+          if (ins.length) {
+            todayClockIn = fmtAttClock(ins[0]);
+            if (status === 'working') {
+              todayState = todayClockIn ? 'working' : 'none';
+            } else {
+              const outs = ts.map((x) => x.clock_out).filter(Boolean).sort();
+              if (outs.length) {
+                todayClockOut = fmtAttClock(outs[outs.length - 1]);
+                if (todayClockOut) todayState = 'out';
+              }
+            }
+          }
+        }
       }
       rows.push({
         userId: id,
@@ -9010,6 +9029,9 @@
         level: role ? role.level : '',
         payroll,
         status,
+        todayState,
+        todayClockIn,
+        todayClockOut,
         days: p.days,
         totalMinutes: p.totalMinutes,
         basePay: p.basePay,
@@ -9023,10 +9045,12 @@
     });
     const rank = { working: 0, done: 1, before: 2, unknown: 3 };
     rows.sort((a, b) => (rank[a.status] - rank[b.status]) || (b.total - a.total) || (b.totalMinutes - a.totalMinutes) || String(a.nickname).localeCompare(String(b.nickname)));
-    const totals = { people: rows.length, worked: 0, working: 0, days: 0, totalMinutes: 0, basePay: 0, holidayPay: 0, total: 0, withholding: 0, advanceTotal: 0, net: 0 };
+    const totals = { people: rows.length, worked: 0, working: 0, todayIn: 0, todayOut: 0, days: 0, totalMinutes: 0, basePay: 0, holidayPay: 0, total: 0, withholding: 0, advanceTotal: 0, net: 0 };
     rows.forEach((r) => {
       if (r.days > 0) totals.worked += 1;
       if (r.status === 'working') totals.working += 1;
+      if (r.todayClockIn) totals.todayIn += 1;
+      if (r.todayClockOut) totals.todayOut += 1;
       totals.days += r.days;
       totals.totalMinutes += r.totalMinutes;
       totals.basePay += r.basePay;
@@ -9058,7 +9082,12 @@
     tr.dataset.apSumTotal = String(r.total);
     tr.dataset.apSumAdvance = String(r.advanceTotal);
     tr.dataset.apSumNet = String(r.net);
-    tr.setAttribute('aria-label', `${r.nickname} · ${st.label} · ${r.days}일 · ${fmtAttMinutes(r.totalMinutes)} · 예상 급여 ${fmtWon(r.total)} · 실수령 ${fmtWon(r.net)} — 누르면 출퇴근 달력`);
+    tr.dataset.apSumClockIn = r.todayClockIn || '';
+    tr.dataset.apSumClockOut = r.todayClockOut || '';
+    tr.dataset.apSumClockState = r.todayState || 'none';
+    const clockInLabel = r.todayClockIn || '—';
+    const clockOutLabel = r.todayState === 'working' ? '근무 중' : (r.todayClockOut || '—');
+    tr.setAttribute('aria-label', `${r.nickname} · ${st.label} · 오늘 출근 ${clockInLabel} · 퇴근 ${clockOutLabel} · ${r.days}일 · ${fmtAttMinutes(r.totalMinutes)} · 예상 급여 ${fmtWon(r.total)} · 실수령 ${fmtWon(r.net)} — 누르면 출퇴근 달력`);
     tr.title = `${r.nickname}의 ${attCalYmLabel(ym)} 출퇴근 달력 보기`;
 
     // 회원 (이름 · 등급 배지 · @아이디)
@@ -9076,6 +9105,33 @@
     tdStatus.className = 'ap-sum-status-cell';
     tdStatus.append(span('ap-sum-status ' + st.cls, `${st.icon ? st.icon + ' ' : ''}${st.label}`));
     tr.append(tdStatus);
+
+    // v2.31.1 오늘 출근 시각 (KST HH:MM · 오늘 기록 기준)
+    const tdIn = document.createElement('td');
+    tdIn.className = 'ap-sum-clock ap-sum-clock-in';
+    if (r.todayClockIn) {
+      tdIn.textContent = r.todayClockIn;
+      tdIn.title = `오늘 ${r.todayClockIn} 출근 (KST)`;
+    } else {
+      tdIn.append(span('ap-sum-none', '—'));
+      tdIn.title = r.status === 'unknown' ? '오늘 출근 기록을 불러오지 못했어요' : '오늘 출근 기록이 없어요 (출근 전) · 오늘 기준';
+    }
+    tr.append(tdIn);
+
+    // v2.31.1 오늘 퇴근 시각 (KST HH:MM · 근무 중이면 '근무 중')
+    const tdOut = document.createElement('td');
+    tdOut.className = 'ap-sum-clock ap-sum-clock-out';
+    if (r.todayState === 'working') {
+      tdOut.append(span('ap-sum-working', '근무 중'));
+      tdOut.title = '아직 퇴근 전이에요 (근무 중) · 오늘 기준';
+    } else if (r.todayClockOut) {
+      tdOut.textContent = r.todayClockOut;
+      tdOut.title = `오늘 ${r.todayClockOut} 퇴근 (KST)`;
+    } else {
+      tdOut.append(span('ap-sum-none', '—'));
+      tdOut.title = r.status === 'unknown' ? '오늘 출근 기록을 불러오지 못했어요' : '오늘 퇴근 기록이 없어요 · 오늘 기준';
+    }
+    tr.append(tdOut);
 
     // 출근 일수
     const tdDays = document.createElement('td');
@@ -9181,7 +9237,7 @@
     table.setAttribute('aria-label', `${attCalYmLabel(ym)} 출퇴근·일당 한눈에 요약`);
     const thead = document.createElement('thead');
     const htr = document.createElement('tr');
-    [['회원', '회원 이름 · 등급'], ['오늘', '오늘 상태 (근무 중 / 퇴근 / 출근 전)'], ['출근', '이 달 출근 일수'], ['근무시간', '이 달 총 근무시간'], ['예상 급여', '시급·주휴수당 반영 예상 급여 (3.3% 원천징수 공제 안내 포함)'], ['가불', '이 달 가불 합계'], ['실수령 예상', '실수령 예상액 = 예상 급여 − 공제 − 가불']].forEach(([text, label]) => {
+    [['회원', '회원 이름 · 등급'], ['오늘', '오늘 상태 (근무 중 / 퇴근 / 출근 전)'], ['출근', '오늘 출근 시각 (KST 24시간제 HH:MM · 출근 전이면 —)'], ['퇴근', '오늘 퇴근 시각 (KST 24시간제 HH:MM · 근무 중이면 근무 중 · 출근 전이면 —)'], ['출근 일수', '이 달 출근 일수'], ['근무시간', '이 달 총 근무시간'], ['예상 급여', '시급·주휴수당 반영 예상 급여 (3.3% 원천징수 공제 안내 포함)'], ['가불', '이 달 가불 합계'], ['실수령 예상', '실수령 예상액 = 예상 급여 − 공제 − 가불']].forEach(([text, label]) => {
       const th = document.createElement('th');
       th.scope = 'col';
       th.textContent = text;
@@ -9218,6 +9274,13 @@
     const td1 = document.createElement('td');
     td1.append(span('ap-sum-status' + (totals.working ? ' is-working' : ' is-before'), totals.working ? `🟢 ${totals.working}명` : '—'));
     ttr.append(td1);
+    // v2.31.1 오늘 출근·퇴근 시각 열 — 합계 행에는 시각 대신 — (합계는 기존 열 그대로)
+    const tdCi = mkTotalTd('ap-sum-clock-total ap-sum-none', '—');
+    tdCi.title = '오늘 출근 시각은 회원별로 위 행에서 확인하세요';
+    ttr.append(tdCi);
+    const tdCo = mkTotalTd('ap-sum-clock-total ap-sum-none', '—');
+    tdCo.title = '오늘 퇴근 시각은 회원별로 위 행에서 확인하세요';
+    ttr.append(tdCo);
     // 3) 총 일수 · 4) 총 시간
     ttr.append(mkTotalTd('ap-sum-days', `총 ${totals.days}일`));
     ttr.append(mkTotalTd('ap-sum-mins', `총 ${fmtAttMinutes(totals.totalMinutes)}`));
@@ -13603,7 +13666,17 @@
      · 사이드바(#sbVer) · 푸터(#footerVersion) 버전 배지를 누르면 #patchNotesOverlay 모달이 열립니다. */
   const PATCH_NOTES = [
     {
-      version: '2.31.0', date: '2027-01-01', latest: true,
+      version: '2.31.1', date: '2027-01-01', latest: true,
+      title: '⏰ 출퇴근·일당 한눈에 — 오늘 출근·퇴근 시간 추가',
+      tags: ['출퇴근', '급여', '관리자'],
+      items: [
+        '⏰ 출퇴근·일당 한눈에 표에 오늘 출근 시각과 퇴근 시각이 추가됐어요. 회원마다 오늘 몇 시에 출근했고 몇 시에 퇴근했는지(24시간제 HH:MM)를 오늘 상태 바로 옆에서 볼 수 있어요.',
+        '🟢 아직 근무 중이면 퇴근 칸에 근무 중이라고 표시되고, 출근 전이거나 오늘 기록이 없으면 — 로 보여요. 지난달을 볼 때도 오늘 기록 기준으로 같은 원칙이에요.',
+        '표가 9칸이 돼도 PC에서는 회원 관리 창 안에 한눈에 들어오고, 모바일에서는 표만 옆으로 밀어 보면 돼요.'
+      ],
+    },
+    {
+      version: '2.31.0', date: '2027-01-01', latest: false,
       title: '⏱️ 출퇴근 확인 팝업 · 💰 출퇴근·일당 한눈에',
       tags: ['출퇴근', '급여', '관리자'],
       items: [
