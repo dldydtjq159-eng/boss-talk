@@ -7110,3 +7110,33 @@ body.bt-mobile .payslip-sheet .ps-bank-line { font-size: 10.5px; }
   #payslipOverlay .ps-bank { background: #ffffff !important; border-color: #9CA3AF !important; padding: 5px 8px !important; }
   #payslipOverlay .ps-bank-k, #payslipOverlay .ps-bank-line { font-size: 9px !important; }
 }
+
+/* v2.33.2 토스트 액션 버튼 (예: 품절만 보기 →) */
+.toast.has-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  border-radius: 18px;
+  padding: 10px 14px;
+  pointer-events: auto;
+}
+.toast.has-action .toast-msg { min-width: 0; overflow-wrap: anywhere; }
+.toast-action {
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--brand) 60%, transparent);
+  background: var(--brand);
+  color: #16110A;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: transform 120ms ease, filter 120ms ease;
+}
+.toast-action:hover { filter: brightness(1.08); }
+.toast-action:active { transform: scale(0.97); }

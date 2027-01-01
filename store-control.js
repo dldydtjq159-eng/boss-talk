@@ -68,6 +68,19 @@
        - 품절만 모드에서 '전체 판매중'은 현재 보이는 품절 메뉴·옵션만 판매중으로.
        - v2.33.0 호환: 요약 칩·한눈 모음 클릭 시 soldout 모드에서 해당 품절 항목이
          바로 보이면 그대로 이동·강조, 아니면 기존처럼 메뉴/옵션 모드로 전환해 이동.
+   · v2.33.2 추가 (품절 7일 안내 · 지금 품절 한눈에)
+       - 기본 품절 기간 7일(1주일) 안내: 메뉴·옵션 품절 탭 안내 문구(.sc-so-hint)와
+         요청 문구(buildRequestText)에 '배민 기본 품절 기간 7일(1주일) · 쿠팡이츠는
+         품절 시 숨김 / 해제 시 숨김 해제(판매 중)' 한 줄 표시. '품절만' 섹션 헤더와
+         #scSoNowBar 에도 '기본 7일' 작은 배지.
+       - #scSoNowBar (지금 품절 요약 바): 품절 항목이 1개 이상일 때만 .sc-summary 아래에
+         표시. 현재 매장 필터 기준 품절 메뉴·옵션 이름 칩을 한눈에 나열하고 오른쪽
+         '품절만 보기 →'(#scSoNowGo)로 품절만 모드 전환 + 목록 맨 위로 이동.
+         칩을 누르면 v2.33.0 performSoldOutJump 로 해당 행 스크롤·강조.
+         5개 초과면 '외 N건 더보기'(#scSoNowFold)로 접기/펼치기(펼침 max-height 스크롤).
+       - 품절 토글(판매중 → 품절) 직후 토스트에 '품절만 보기 →' 액션 버튼(notify 3번째 인자
+         { label, onClick } → app.js toast) + 적용된 항목 이름·현재 품절 메뉴/옵션 수 안내,
+         #scSoNowBar 즉시 갱신 + 1.8초 강조(.is-flash).
    ========================================================= */
 (function () {
   'use strict';
@@ -153,11 +166,12 @@
     tabActive: false,
     saving: false,
     subtab: 'store',   // 'store' | 'soldout'
-    soUi: { store: 'all', mode: 'menus', query: '', expanded: {} }, // mode: 'menus' | 'options' | 'soldout'(v2.33.1)
+    soUi: { store: 'all', mode: 'menus', query: '', expanded: {}, nowOpen: false }, // mode: 'menus' | 'options' | 'soldout'(v2.33.1) · nowOpen: #scSoNowBar 펼침(v2.33.2)
     soRowRefs: null,
     soStoreRefs: null,
     soJump: null,        // v2.33.0 칩 클릭 순환 위치 { kind, key }
     soJumpTimer: null,
+    soNowFlashTimer: null, // v2.33.2 #scSoNowBar 토글 직후 강조 타이머
     digestSig: '',
     sched: { loaded: false, loading: false, loadedFor: null, error: '', local: false, busy: false, upcoming: [], recent: [] }, // v2.26.0 ⏰ 예약
     refs: null
@@ -375,9 +389,9 @@
     return PLATFORMS.map(function (p) { return p.label + ' ' + storesOf(p.id).length + '곳'; }).join(' · ');
   }
 
-  function notify(message, variant) {
+  function notify(message, variant, action) {
     try {
-      if (state.ctx && typeof state.ctx.toast === 'function') state.ctx.toast(message, variant);
+      if (state.ctx && typeof state.ctx.toast === 'function') state.ctx.toast(message, variant, action || null);
     } catch (e) { /* 무시 */ }
   }
 
@@ -1009,6 +1023,10 @@
   }
 
   /* ===================== 요청 문구 ===================== */
+  /* v2.33.2 기본 품절 기간 안내 문구 (탭 안내·요청 문구 공통) */
+  var SO_PERIOD_NOTE = '배민 기본 품절 기간 7일(1주일) · 쿠팡이츠는 품절 시 숨김 / 해제 시 숨김 해제(판매 중)';
+  var SO_PERIOD_SHORT = '기본 7일';
+
   function buildRequestText() {
     var d = state.draft || buildDefaultPayload();
     var s = state.saved || d;
@@ -1068,6 +1086,7 @@
     });
 
     lines.push('[메뉴 · 옵션 품절] 배민 4곳');
+    lines.push('· 기본 품절 기간: ' + SO_PERIOD_NOTE);
     var detail = pend.soldOutDetail || diffSoldOut(
       d.soldOutMenus, d.soldOutOptions,
       s.appliedSoldOutMenus, s.appliedSoldOutOptions
@@ -2302,7 +2321,17 @@
               '</div>',
               '<div class="sc-chips" id="scSoChips" role="group" aria-label="매장 선택"></div>',
               '<div class="sc-summary" id="scSoSummary"></div>',
-              '<p class="sc-so-hint"><b>배민 4곳 + 쿠팡이츠 승인 3곳 동시 반영</b> · 배민 4개 매장의 실제 메뉴·옵션이에요. 바꾼 품절은 누르면 <b>자동으로 저장</b>되고 5분 자동 감지로 반영돼요.</p>',
+              /* v2.33.2 지금 품절된 메뉴·옵션 실시간 요약 바 (품절 1개 이상일 때만 표시) */
+              '<div class="sc-so-now" id="scSoNowBar" role="region" aria-label="지금 품절된 메뉴·옵션" hidden>',
+                '<div class="sc-so-now-head">',
+                  '<span class="sc-so-now-title">🔥 지금 품절 <b id="scSoNowCount">0</b></span>',
+                  '<span class="sc-so-now-period" id="scSoNowPeriod" title="' + SO_PERIOD_NOTE + '">⏳ ' + SO_PERIOD_SHORT + '</span>',
+                  '<button type="button" class="sc-so-now-go" id="scSoNowGo" title="품절된 메뉴·옵션만 모아서 보기">품절만 보기 →</button>',
+                '</div>',
+                '<div class="sc-so-now-chips" id="scSoNowChips"></div>',
+                '<button type="button" class="sc-so-now-fold" id="scSoNowFold" aria-expanded="false" hidden></button>',
+              '</div>',
+              '<p class="sc-so-hint" id="scSoPeriodHint"><span class="sc-so-period-tag">⏳ ' + SO_PERIOD_SHORT + '</span> <b>' + SO_PERIOD_NOTE + '</b> · 배민 4곳 + 쿠팡이츠 승인 3곳 동시 반영 · 바꾼 품절은 누르면 <b>자동으로 저장</b>되고 5분 자동 감지로 반영돼요.</p>',
             '</div>',
             '<div id="scSoList" class="sc-so-list"></div>',
             '<div id="scSoEmpty" class="sc-so-empty" hidden></div>',
@@ -2402,6 +2431,11 @@
       soSearchClear: q('scSoSearchClear'),
       soChips: q('scSoChips'),
       soSummary: q('scSoSummary'),
+      soNowBar: q('scSoNowBar'),
+      soNowCount: q('scSoNowCount'),
+      soNowChips: q('scSoNowChips'),
+      soNowFold: q('scSoNowFold'),
+      soNowGo: q('scSoNowGo'),
       soList: q('scSoList'),
       soEmpty: q('scSoEmpty'),
       revertBtn: q('scRevertBtn'),
@@ -2735,6 +2769,20 @@
       if (!btn) return;
       onSoldOutChipJump(btn.getAttribute('data-sc-so-jump'));
     });
+    /* v2.33.2 #scSoNowBar — 칩 클릭 이동 · 품절만 보기 전환 · 더보기 접기/펼치기 */
+    if (refs.soNowChips) refs.soNowChips.addEventListener('click', function (ev) {
+      var ct = ev.target;
+      var chip = ct && ct.closest ? ct.closest('[data-sc-now-key]') : null;
+      if (!chip) return;
+      var key = chip.getAttribute('data-sc-now-key');
+      var kind = chip.getAttribute('data-sc-now-kind') === 'option' ? 'options' : 'menus';
+      performSoldOutJump(kind, key);
+    });
+    if (refs.soNowFold) refs.soNowFold.addEventListener('click', function () {
+      state.soUi.nowOpen = !state.soUi.nowOpen;
+      renderSoldOutNowBar(false);
+    });
+    if (refs.soNowGo) refs.soNowGo.addEventListener('click', function () { showSoldOutOnly(); });
     /* v2.33.0 📢 품절 메뉴 한눈 모음 항목 클릭 → 해당 항목으로 이동 */
     if (refs.digestList) refs.digestList.addEventListener('click', function (ev) {
       var t = ev.target;
@@ -2870,6 +2918,146 @@
     if (state.refs.soModeSoldOut) state.refs.soModeSoldOut.setAttribute('aria-label', '품절만 보기 — 품절 메뉴·옵션 ' + n + '개');
   }
 
+  /* ===================== v2.33.2 🔥 지금 품절 한눈에 (#scSoNowBar) ===================== */
+  var SO_NOW_MAX_COLLAPSED = 5; // 접힌 상태에서 보여 줄 칩 수
+
+  /* 현재 매장 필터 기준 품절 메뉴·옵션 (검색어와 무관 — 항상 "지금 품절된 것 전체") */
+  function collectStoreSoldOut(cat, storeFilter) {
+    var got = collectFilteredSoldOut(cat, storeFilter || 'all', '');
+    var menus = [], options = [];
+    got.menus.forEach(function (m) {
+      menus.push({
+        kind: 'menu', key: 'menu|' + m.shopId + '|' + m.name,
+        shopId: m.shopId, shopName: m.shopName, groupName: m.groupName || '', name: m.name, price: m.price
+      });
+    });
+    got.options.forEach(function (o) {
+      options.push({
+        kind: 'option', key: 'option|' + o.shopId + '|' + o.gid + '|' + o.name,
+        shopId: o.shopId, shopName: o.shopName, groupName: o.groupName || '', name: o.name, price: o.price
+      });
+    });
+    return { menus: menus, options: options, items: menus.concat(options) };
+  }
+
+  function flashSoldOutNowBar() {
+    var el = state.refs && state.refs.soNowBar;
+    if (!el) return;
+    if (state.soNowFlashTimer) { clearTimeout(state.soNowFlashTimer); state.soNowFlashTimer = null; }
+    el.classList.remove('is-flash');
+    void el.offsetWidth; // 애니메이션 재시작
+    el.classList.add('is-flash');
+    state.soNowFlashTimer = setTimeout(function () {
+      state.soNowFlashTimer = null;
+      el.classList.remove('is-flash');
+    }, 1800);
+  }
+
+  /* 반환: { total, menus, options } — 현재 매장 필터 기준 */
+  function renderSoldOutNowBar(withFlash) {
+    var r = state.refs;
+    if (!r || !r.soNowBar) return { total: 0, menus: 0, options: 0 };
+    var cat = getCatalog();
+    var got = (cat && state.draft) ? collectStoreSoldOut(cat, state.soUi.store) : { menus: [], options: [], items: [] };
+    var total = got.items.length;
+    var info = { total: total, menus: got.menus.length, options: got.options.length };
+    r.soNowBar.hidden = total === 0;
+    r.soNowBar.setAttribute('data-total', String(total));
+    r.soNowBar.setAttribute('data-menus', String(info.menus));
+    r.soNowBar.setAttribute('data-options', String(info.options));
+    if (r.soNowCount) r.soNowCount.textContent = String(total);
+    r.soNowChips.textContent = '';
+    r.soNowFold.hidden = true;
+    r.soNowFold.setAttribute('aria-expanded', 'false');
+    if (r.soNowGo) {
+      r.soNowGo.hidden = (state.soUi.mode === 'soldout');
+      r.soNowGo.disabled = total === 0;
+    }
+    r.soNowChips.classList.remove('is-open');
+    if (!total) return info;
+
+    var open = !!state.soUi.nowOpen && total > SO_NOW_MAX_COLLAPSED;
+    var shown = open ? got.items : got.items.slice(0, SO_NOW_MAX_COLLAPSED);
+    shown.forEach(function (it) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'sc-now-chip sc-now-chip--' + it.kind;
+      b.setAttribute('data-sc-now-key', it.key);
+      b.setAttribute('data-sc-now-kind', it.kind);
+      var where = it.shopName + (it.kind === 'option' && it.groupName ? ' · ' + it.groupName : '') + (it.kind === 'option' ? ' 옵션' : ' 메뉴');
+      b.title = where + ' — 눌러서 이동';
+      b.setAttribute('aria-label', (it.kind === 'option' ? '품절 옵션 ' : '품절 메뉴 ') + it.name + ' — ' + where + ' — 눌러서 이동');
+      var ic = document.createElement('span');
+      ic.className = 'sc-now-chip-ic';
+      ic.setAttribute('aria-hidden', 'true');
+      ic.textContent = it.kind === 'option' ? '🧩' : '🍽️';
+      var nm = document.createElement('span');
+      nm.className = 'sc-now-chip-name';
+      nm.textContent = it.name;
+      b.appendChild(ic);
+      b.appendChild(nm);
+      r.soNowChips.appendChild(b);
+    });
+    if (total > SO_NOW_MAX_COLLAPSED) {
+      r.soNowFold.hidden = false;
+      r.soNowFold.setAttribute('aria-expanded', open ? 'true' : 'false');
+      r.soNowFold.textContent = open ? '접기 ▴' : ('외 ' + (total - SO_NOW_MAX_COLLAPSED) + '건 더보기 ▾');
+      r.soNowChips.classList.toggle('is-open', open);
+    }
+    if (withFlash) flashSoldOutNowBar();
+    return info;
+  }
+
+  /* v2.33.2 '품절만 보기 →' — 품절만 모드로 전환하고 목록 맨 위로 */
+  function showSoldOutOnly() {
+    if (!state.refs || !state.draft || !state.saved) return;
+    var r = state.refs;
+    var cat = getCatalog();
+    var changed = false;
+    if (cat) {
+      var q = String(state.soUi.query || '').trim().toLowerCase();
+      var cur = collectFilteredSoldOut(cat, state.soUi.store, q);
+      if (cur.menus.length + cur.options.length === 0) {
+        var all = collectStoreSoldOut(cat, 'all');
+        if (all.items.length > 0) {
+          state.soUi.query = '';
+          state.soUi.store = 'all';
+          if (r.soSearch) r.soSearch.value = '';
+          if (r.soSearchClear) r.soSearchClear.hidden = true;
+          changed = true;
+        }
+      }
+    }
+    if (state.soUi.mode !== 'soldout') {
+      state.soUi.mode = 'soldout';
+      renderSoldOutMode();
+      renderSoldOutPanel();
+    } else if (changed) {
+      renderSoldOutPanel();
+    }
+    try { r.soList.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+    catch (err) { try { r.soList.scrollIntoView(); } catch (e2) { /* 무시 */ } }
+  }
+
+  /* v2.33.2 품절 토글(판매중 → 품절) 직후 토스트 + #scSoNowBar 즉시 갱신·강조 */
+  function notifySoldOutApplied(kind, name) {
+    var r = state.refs;
+    if (r && state.subtab === 'soldout') {
+      renderSoldOutNowBar(false);
+      flashSoldOutNowBar();
+    }
+    var cat = getCatalog();
+    var got = (cat && state.draft) ? collectStoreSoldOut(cat, state.soUi.store) : { menus: [], options: [] };
+    var msg = (kind === 'option' ? '🧩 ' : '🍽️ ') + "'" + name + "' 품절 적용 — 현재 품절 메뉴 " + got.menus.length + ' · 옵션 ' + got.options.length;
+    notify(msg, '', {
+      label: '품절만 보기 →',
+      onClick: function () {
+        if (state.subtab !== 'soldout') setSubtab('soldout');
+        showSoldOutOnly();
+      }
+    });
+  }
+
   function renderSoldOutChips() {
     if (!state.refs) return;
     var r = state.refs;
@@ -2937,6 +3125,7 @@
       r.soSummary.appendChild(c4);
     }
     updateSoSoldOutTabCount(); // v2.33.1 '품절만 N' 탭 숫자
+    renderSoldOutNowBar(false); // v2.33.2 #scSoNowBar 지금 품절 요약 바
   }
 
   /* ===================== v2.33.0 🔎 품절 칩 클릭 → 해당 메뉴·옵션으로 이동 ===================== */
@@ -3349,6 +3538,7 @@
     if (kind === 'menu') updateUntilBadgeEl(ref.untilBadge, shopId, name);
     updateStoreHeadCount(shopId);
     renderSoldOutDigest();
+    renderSoldOutNowBar(false); // v2.33.2 지금 품절 요약 바 즉시 갱신
   }
 
   function buildOptionGroup(shopId, g, options) {
@@ -3409,11 +3599,13 @@
         pending: pending,
         onToggle: function () {
           if (!state.draft || state.saving || soRefresh.busy) return;
-          setOptionSoldOut(shopId, g.id, o.name, !isOptionSoldOut(shopId, g.id, o.name));
+          var nextSo = !isOptionSoldOut(shopId, g.id, o.name);
+          setOptionSoldOut(shopId, g.id, o.name, nextSo);
           refreshSoldOutRow('option', shopId, g.id, o.name);
           updateOptGroupCountEl(cnt, shopId, g.id, options);
           renderStatusBits();
           scheduleAutosave();
+          if (nextSo) notifySoldOutApplied('option', o.name); // v2.33.2 토스트 + 품절만 보기 액션
         }
       }));
     });
@@ -3500,10 +3692,12 @@
               pending: pending,
               onToggle: function () {
                 if (!state.draft || state.saving || soRefresh.busy) return;
-                setMenuSoldOut(sid, m.name, !isMenuSoldOut(sid, m.name));
+                var nextSo = !isMenuSoldOut(sid, m.name);
+                setMenuSoldOut(sid, m.name, nextSo);
                 refreshSoldOutRow('menu', sid, '', m.name);
                 renderStatusBits();
                 scheduleAutosave();
+                if (nextSo) notifySoldOutApplied('menu', m.name); // v2.33.2 토스트 + 품절만 보기 액션
               }
             }));
             shown++;
@@ -3601,6 +3795,13 @@
       cnt.textContent = '(' + items.length + ')';
       head.appendChild(h);
       head.appendChild(cnt);
+      if (key === 'menus') {
+        var prd = document.createElement('span'); // v2.33.2 기본 품절 기간 7일 안내
+        prd.className = 'sc-so-sec-period';
+        prd.textContent = '⏳ ' + SO_PERIOD_SHORT;
+        prd.title = SO_PERIOD_NOTE;
+        head.appendChild(prd);
+      }
       sec.appendChild(head);
       if (!items.length) {
         var em = document.createElement('p');
@@ -4293,7 +4494,7 @@
   }
 
   window.BOSS_STORE_CONTROL = {
-    version: '2.33.1',
+    version: '2.33.2',
     mount: mount,
     refreshAuth: refreshAuth,
     setTabActive: setTabActive,
@@ -4353,6 +4554,13 @@
       soldOutTargets: function (kind) { return collectSoldOutTargets(kind || 'menus'); },
       refresh: function () { return refreshSoldOutFromServer(); },
       jump: function (kind, key) { return performSoldOutJump(kind, key || ''); },
+      nowSoldOut: function () {
+        var cat = getCatalog();
+        var got = (cat && state.draft) ? collectStoreSoldOut(cat, state.soUi.store) : { menus: [], options: [], items: [] };
+        return { total: got.items.length, menus: got.menus.length, options: got.options.length };
+      },
+      showSoldOutOnly: function () { showSoldOutOnly(); },
+      soPeriodNote: function () { return SO_PERIOD_NOTE; },
       schedules: function () { return clone(state.sched); },
       nextSchedule: function () { return getNextSchedule(); },
       schedInput: function () { return defaultSchedInput(); },

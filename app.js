@@ -57,7 +57,7 @@
 
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
   // v2.16.0 새 버전 자동 알림 배너 — 이 스크립트가 실행 중인 버전과 배포된 index.html 의 버전을 비교합니다
-  const APP_VERSION = '2.33.1';
+  const APP_VERSION = '2.33.2';
 
   /* ===================== 게시판(카테고리) =====================
      · 고정 시스템 탭: 전체 / 원가율 계산 / 매장 ON·OFF / 배민 / 쿠팡 / 자료실 (삭제 불가)
@@ -1396,17 +1396,36 @@
     return node;
   }
 
-  function toast(message, variant) {
+  function toast(message, variant, action) {
     const region = $('toastRegion');
     const node = document.createElement('div');
-    node.className = 'toast' + (variant === 'error' ? ' error' : '');
-    node.textContent = message;
+    const hasAction = Boolean(action && action.label);
+    node.className = 'toast' + (variant === 'error' ? ' error' : '') + (hasAction ? ' has-action' : '');
+    if (hasAction) {
+      const msg = document.createElement('span');
+      msg.className = 'toast-msg';
+      msg.textContent = message;
+      node.append(msg);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'toast-action';
+      btn.textContent = action.label;
+      btn.addEventListener('click', () => {
+        try { if (typeof action.onClick === 'function') action.onClick(); } catch (e) { /* 무시 */ }
+        node.classList.add('out');
+        setTimeout(() => node.remove(), 240);
+      });
+      node.append(btn);
+    } else {
+      node.textContent = message;
+    }
     region.append(node);
     while (region.children.length > 3) region.firstElementChild.remove();
+    const life = hasAction ? (Number(action.duration) > 0 ? Number(action.duration) : 5200) : 2400;
     setTimeout(() => {
       node.classList.add('out');
       setTimeout(() => node.remove(), 240);
-    }, 2400);
+    }, life);
   }
 
   function getClientId() {
@@ -14334,7 +14353,18 @@
      · 사이드바(#sbVer) · 푸터(#footerVersion) 버전 배지를 누르면 #patchNotesOverlay 모달이 열립니다. */
   const PATCH_NOTES = [
     {
-      version: '2.33.1', date: '2027-01-02', latest: true,
+      version: '2.33.2', date: '2027-01-02', latest: true,
+      title: '⏳ 품절 7일 안내 · 🔥 지금 품절 한눈에 보기',
+      tags: ['품절', '매장 ON·OFF', '매장관리'],
+      items: [
+        '⏳ 기본 품절 기간이 7일(1주일)이라는 안내를 메뉴·옵션 품절 탭 맨 위와 요청 문구, 품절만 목록 머리에 작게 표시했어요. 배민은 기본 품절 기간 7일(1주일), 쿠팡이츠는 품절 시 숨김 / 해제 시 숨김 해제(판매 중)로 적용돼요.',
+        '🔥 이제 품절 스위치를 누르는 순간, 메뉴·옵션 품절 탭 위쪽의 지금 품절 요약 바에 지금 품절된 메뉴·옵션 이름이 칩으로 한눈에 바로 나타나요. 품절된 항목이 없으면 이 바는 숨겨져 있어요.',
+        '칩을 누르면 그 메뉴·옵션으로 바로 이동해서 잠깐 강조해 주고, 오른쪽 품절만 보기 → 를 누르면 품절된 것만 모은 목록으로 넘어가요. 품절 항목이 5개보다 많으면 외 N건 더보기로 접어 두고 펼쳐 볼 수 있어요.',
+        '품절로 바꾼 직후 나오는 알림에도 품절만 보기 → 버튼이 붙어서 한 번에 모아 볼 수 있어요.'
+      ],
+    },
+    {
+      version: '2.33.1', date: '2027-01-02', latest: false,
       title: '🗂️ 품절 메뉴·옵션 모아보기 (품절만)',
       tags: ['품절', '매장 ON·OFF', '매장관리'],
       items: [
