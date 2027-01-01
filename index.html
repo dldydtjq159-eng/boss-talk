@@ -26,9 +26,9 @@
 <meta name="description" content="김경영 요리연구소 사장님 톡 — 배달·자영업 사장님 소통방 &amp; 자료실. 매출·정산, 배민, 쿠팡, 식자재, 리뷰 대응·리뷰 자동 답글, 자료 공유까지">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-<link rel="stylesheet" href="style.css?v=2.29.0">
-<link rel="stylesheet" href="store-control.css?v=2.29.0">
-<link rel="stylesheet" href="layout-v2140.css?v=2.29.0">
+<link rel="stylesheet" href="style.css?v=2.30.0">
+<link rel="stylesheet" href="store-control.css?v=2.30.0">
+<link rel="stylesheet" href="layout-v2140.css?v=2.30.0">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2316181D'/%3E%3Crect x='0' y='0' width='8' height='64' fill='%23E23744'/%3E%3Cpath d='M18 20h34a5 5 0 0 1 5 5v17a5 5 0 0 1-5 5H37l-9 8v-8H18a5 5 0 0 1-5-5V25a5 5 0 0 1 5-5z' fill='%23F5C76A'/%3E%3Cpath d='M24 29h22M24 36h14' stroke='%2316181D' stroke-width='3.5' stroke-linecap='round'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -77,7 +77,7 @@
       </button>
     </div>
     <button class="auth-btn sb-login" id="sbLoginBtn" type="button">로그인</button>
-    <button type="button" class="sb-ver sb-ver-btn" id="sbVer" title="업데이트 변경 내역 보기" aria-haspopup="dialog">김경영 요리연구소 · 사장님 톡 v2.29.0</button>
+    <button type="button" class="sb-ver sb-ver-btn" id="sbVer" title="업데이트 변경 내역 보기" aria-haspopup="dialog">김경영 요리연구소 · 사장님 톡 v2.30.0</button>
   </div>
 </aside>
 
@@ -250,7 +250,7 @@
       </span>
       <p class="guest-gate-eyebrow">김경영 요리연구소 · 사장님 톡</p>
       <h2 class="guest-gate-title">사장님 톡은 회원 전용이에요</h2>
-      <p class="guest-gate-desc">로그인하면 등급에 맞는 메뉴가 열려요.<br><strong>일반</strong>은 자료실, <strong>VIP</strong>는 원가율 계산·식자재·레시피·자료실, <strong>관리자</strong>는 전체 메뉴와 매출 그래프를 볼 수 있어요.</p>
+      <p class="guest-gate-desc">로그인하면 등급에 맞는 메뉴가 열려요.<br><strong>알바·직원</strong>은 리뷰 자동 답글, <strong>일반</strong>은 게시판별 권한에 맞는 메뉴, <strong>VIP</strong>는 원가율 계산·식자재·레시피, <strong>관리자</strong>는 전체 메뉴와 매출 그래프를 볼 수 있어요.<br><strong>📁 자료실</strong>은 관리자가 권한을 준 회원에게만 보여요.</p>
       <div class="guest-gate-actions">
         <button class="btn btn-primary" id="guestLoginBtn" type="button">로그인</button>
         <button class="btn btn-quiet" id="guestSignupBtn" type="button">회원가입</button>
@@ -789,7 +789,7 @@
     </div>
 
     <footer class="app-footer">
-      <p class="footer-brand">김경영 요리연구소 · 사장님 톡 <button type="button" class="footer-version footer-version-btn" id="footerVersion" title="업데이트 변경 내역 보기" aria-haspopup="dialog">v2.29.0</button></p>
+      <p class="footer-brand">김경영 요리연구소 · 사장님 톡 <button type="button" class="footer-version footer-version-btn" id="footerVersion" title="업데이트 변경 내역 보기" aria-haspopup="dialog">v2.30.0</button></p>
       <p class="footer-preview" id="previewNote" hidden>
         지금은 미리보기 모드예요. 작성한 글·댓글·계정·파일은 이 브라우저에만 저장돼요.
         실제 DB 연결 방법은 <code>README.md</code>를 참고하세요.
@@ -989,7 +989,7 @@
         <p class="account-userid" id="accountUserId">@아이디</p>
       </div>
     </div>
-    <p class="dialog-desc account-note acct-compact">로그인한 계정으로 글·댓글·자료실 업로드가 가능해요. 비밀번호는 해시로만 보관됩니다.</p>
+    <p class="dialog-desc account-note acct-compact">로그인한 계정으로 글·댓글 작성과 권한이 열린 자료실 업로드가 가능해요. 비밀번호는 해시로만 보관됩니다.</p>
     <button class="btn btn-role acct-compact" id="accountRoleBtn" type="button" hidden>
       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.4-2.9 8.2-7 9.6-4.1-1.4-7-5.2-7-9.6V6z"/><path d="M9 12l2 2 4-4"/></svg>
       <span>회원 · 권한 관리</span>
@@ -1174,7 +1174,7 @@
     <div class="role-head">
       <div>
         <h2 id="roleTitle">회원 · 권한 관리</h2>
-        <p class="dialog-desc role-desc">회원마다 등급을 <strong>일반 · VIP · 관리자</strong> 중에서 골라 바로 바꿀 수 있어요. <strong>일반</strong>은 자료실만, <strong>VIP</strong>는 원가율 계산·식자재·레시피·자료실, <strong>관리자</strong>는 전체 메뉴와 배민·쿠팡 매출 그래프·정산 대시보드를 볼 수 있어요. 최고 관리자는 등급을 바꿀 수 없어요. 아래 <strong>구독권</strong>에서 리뷰 자동 답글 이용 기간을 날짜로 저장하거나 <strong>+30일 연장</strong>·<strong>만료 처리</strong>할 수 있어요.</p>
+        <p class="dialog-desc role-desc">회원마다 등급을 <strong>알바 · 직원 · 일반 · VIP · 관리자</strong> 중에서 골라 바로 바꿀 수 있어요. 등급이 높을수록 더 많은 메뉴가 열려요(알바 &lt; 직원 &lt; 일반 &lt; VIP &lt; 관리자). <strong>자료실</strong>은 <strong>게시판 관리</strong>에서 정한 자료실 권한이 있는 회원에게만 보여요. 최고 관리자는 등급을 바꿀 수 없어요. 아래 <strong>구독권</strong>에서 리뷰 자동 답글 이용 기간을 날짜로 저장하거나 <strong>+30일 연장</strong>·<strong>만료 처리</strong>할 수 있어요. <strong>✏️ 닉네임</strong>으로 회원의 표시 이름을 바꾸면 그 회원의 글·댓글 닉네임도 함께 바뀌어요.</p>
       </div>
       <div class="role-head-actions">
         <button class="icon-btn role-refresh-btn" id="roleRefreshBtn" type="button" aria-label="회원 목록 새로고침" title="회원 목록 새로고침">↻</button>
@@ -1251,7 +1251,9 @@
         <div class="notice-form-row notice-form-row--role">
           <label class="ss-field" for="siteNoticeRole"><span>대상</span>
             <select id="siteNoticeRole" class="input" aria-label="공지 대상 등급">
-              <option value="member">전체 회원 (일반·VIP·관리자)</option>
+              <option value="alba">전체 회원 (알바 이상)</option>
+              <option value="staff">직원 이상</option>
+              <option value="member" selected>일반 회원 이상</option>
               <option value="vip">VIP 이상</option>
               <option value="admin">관리자만</option>
             </select>
@@ -1596,6 +1598,9 @@
     <div class="board-section-label">고정 탭 <span>삭제는 안 되고 이름은 바꿀 수 있어요</span></div>
     <ul class="board-list board-list--fixed" id="boardFixedList"></ul>
 
+    <div class="board-section-label">📁 자료실 (고정 탭) <span>읽기 권한 또는 쓰기 권한이 있는 회원에게만 보여요</span></div>
+    <ul class="board-list board-list--tabrole" id="boardTabRoleList"></ul>
+
     <div class="board-section-label">게시판 <span id="boardCountHint"></span></div>
     <ul class="board-list" id="boardList" aria-live="polite"></ul>
 
@@ -1623,13 +1628,13 @@
           </div>
         </label>
         <label class="board-field" for="boardReadRoleInput"><span>읽기 가능 등급</span>
-          <select id="boardReadRoleInput" class="input"><option value="guest">전체(비회원)</option><option value="member" selected>일반 회원</option><option value="vip">VIP</option><option value="admin">관리자</option></select>
+          <select id="boardReadRoleInput" class="input"><option value="guest">전체(비회원)</option><option value="alba">알바</option><option value="staff">직원</option><option value="member" selected>일반 회원</option><option value="vip">VIP</option><option value="admin">관리자</option></select>
         </label>
         <label class="board-field" for="boardWriteRoleInput"><span>글쓰기 가능 등급</span>
-          <select id="boardWriteRoleInput" class="input"><option value="member" selected>일반 회원</option><option value="vip">VIP</option><option value="admin">관리자</option></select>
+          <select id="boardWriteRoleInput" class="input"><option value="alba">알바</option><option value="staff">직원</option><option value="member" selected>일반 회원</option><option value="vip">VIP</option><option value="admin">관리자</option></select>
         </label>
         <label class="board-field" for="boardCommentRoleInput"><span>댓글쓰기 가능 등급</span>
-          <select id="boardCommentRoleInput" class="input"><option value="member" selected>일반 회원</option><option value="vip">VIP</option><option value="admin">관리자</option></select>
+          <select id="boardCommentRoleInput" class="input"><option value="alba">알바</option><option value="staff">직원</option><option value="member" selected>일반 회원</option><option value="vip">VIP</option><option value="admin">관리자</option></select>
         </label>
       </div>
       <label class="board-check" for="boardAllowFilesInput">
@@ -1820,7 +1825,7 @@
   </div>
 </div>
 
-<!-- ================= v2.29.0 📋 업데이트 변경 내역(패치노트) ================= -->
+<!-- ================= v2.30.0 📋 업데이트 변경 내역(패치노트) ================= -->
 <div class="overlay overlay-center" id="patchNotesOverlay" hidden>
   <div class="dialog patchnotes-dialog" role="dialog" aria-modal="true" aria-labelledby="patchNotesTitle">
     <div class="patchnotes-head">
@@ -1999,10 +2004,10 @@
   </div>
 </div>
 
-<script src="config.js?v=2.29.0"></script>
-<script src="dashboard.js?v=2.29.0"></script>
-<script src="menu-catalog.js?v=2.29.0"></script>
-<script src="store-control.js?v=2.29.0"></script>
-<script src="app.js?v=2.29.0"></script>
+<script src="config.js?v=2.30.0"></script>
+<script src="dashboard.js?v=2.30.0"></script>
+<script src="menu-catalog.js?v=2.30.0"></script>
+<script src="store-control.js?v=2.30.0"></script>
+<script src="app.js?v=2.30.0"></script>
 </body>
 </html>

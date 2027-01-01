@@ -6879,3 +6879,52 @@ body.bt-mobile .pn-items li { font-size: 11px; }
 :root[data-theme="light"] .role-adv-badge { background: #FEE2E2; color: #B91C1C; }
 :root[data-theme="light"] .role-adv-amt, :root[data-theme="light"] .role-adv-sum { color: #B91C1C; }
 
+
+/* =========================================================
+   v2.30.0 — 🔐 자료실 권한 · 🧑‍🍳 알바·직원 등급 · ✏️ 회원 닉네임 변경
+   ========================================================= */
+.role-badge.alba {
+  background: rgba(96, 165, 250, 0.14);
+  color: #93C5FD;
+  border-color: rgba(96, 165, 250, 0.38);
+}
+.role-badge.staff {
+  background: rgba(52, 211, 153, 0.14);
+  color: #6EE7B7;
+  border-color: rgba(52, 211, 153, 0.38);
+}
+:root[data-theme="light"] .role-badge.alba { background: #E0EEFF; color: #1E40AF; border-color: #93C5FD; }
+:root[data-theme="light"] .role-badge.staff { background: #E6F5EB; color: #14532D; border-color: #86EFAC; }
+.role-seg-btn--alba.is-active { background: rgba(96, 165, 250, 0.20); color: #93C5FD; }
+.role-seg-btn--staff.is-active { background: rgba(52, 211, 153, 0.20); color: #6EE7B7; }
+:root[data-theme="light"] .role-seg-btn--alba.is-active { background: #E0EEFF; color: #1E40AF; }
+:root[data-theme="light"] .role-seg-btn--staff.is-active { background: #E6F5EB; color: #14532D; }
+
+/* ✏️ 회원 표시 닉네임 변경 입력줄 */
+.admin-nick-form {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 8px; border-radius: 10px; background: var(--surface-3); border: 1px solid var(--line-strong);
+}
+.admin-nick-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.admin-nick-cur { font-size: 11.5px; font-weight: 800; color: var(--ink); }
+.admin-nick-hint { font-size: 10.5px; color: var(--muted); }
+.admin-nick-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.admin-nick-input { height: 32px; font-size: 12px; flex: 1 1 150px; min-width: 0; }
+.admin-nick-input.invalid { border-color: var(--danger, #f87171); }
+.admin-nick-form .btn { height: 32px; padding: 0 10px; font-size: 11.5px; }
+
+/* 📁 자료실 (고정 탭) 권한 행 */
+.board-row--tabrole {
+  border-color: color-mix(in srgb, var(--brand, #FF5C6C) 32%, var(--line-strong));
+  background: color-mix(in srgb, var(--brand, #FF5C6C) 6%, var(--surface));
+}
+.board-row--tabrole .board-settings-head { display: flex; flex-direction: column; gap: 2px; }
+.board-row--tabrole .board-settings-head-text { display: flex; flex-direction: column; gap: 2px; }
+.tab-role-grid { margin-top: 4px; }
+.tab-role-select { height: 34px; font-size: 12px; }
+
+@media (max-width: 560px) {
+  .role-seg { flex-wrap: wrap; }
+  .role-seg-btn { padding: 0 7px; font-size: 10.5px; height: 32px; }
+  .admin-nick-form .btn { flex: 1 1 auto; }
+}

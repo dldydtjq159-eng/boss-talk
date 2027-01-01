@@ -7641,3 +7641,1505 @@ grant execute on function public.delete_payroll_advance_as_admin(text, bigint) t
 grant execute on function public.list_my_payroll_advances_as(text, text) to anon, authenticated;
 
 notify pgrst, 'reload schema';
+
+-- =========================================================
+-- v2.30.0 추가분 — 위 v2.30.0 마이그레이션 파일과 동일 (멱등)
+-- =========================================================
+-- =========================================================
+-- boss-talk v2.30.0 마이그레이션 (멱등 · 기존 데이터 보존)
+-- ---------------------------------------------------------
+-- 🔐 자료실 접근 권한 (읽기 또는 쓰기 권한이 있는 회원에게만 보이게)
+--    1) 새 테이블 public.tab_roles — 고정 탭(자료실) 읽기/글쓰기/댓글 등급 저장
+--       · RLS 켜고 anon/authenticated 직접 권한 회수
+--       · 읽기 RPC get_tab_roles_as(p_token) — 로그인 회원 누구나
+--       · 쓰기 RPC save_tab_role_as_admin(p_token, p_target_key, p_read_role, p_write_role, p_comment_role) — 관리자만
+--    2) bt_board_read_role / bt_board_write_role / bt_board_comment_role
+--       → boards 행 → tab_roles 행 → 기존 기본값 순서로 반환 (create or replace)
+--       → bt_post_readable 은 '읽기 등급 이상 또는 쓰기 등급 이상' 이면 열람 허용
+--    3) 자료실 기본값 = read_role 'admin' · write_role 'admin' · comment_role 'admin'
+--       (2027-01-01 이용섭님 요청 "자료실권한 관리자")
+--
+-- 🧑‍🍳 등급 2종 추가: 알바(alba) · 직원(staff)
+--    · 서열: guest(0) < alba(1) < staff(2) < member(3) < vip(4) < admin(5)
+--    · accounts.role · posts.read_role/comment_role · boards.read_role/write_role/comment_role
+--      · site_notices.min_role CHECK 확장, set_account_role_as_admin · get_my_role 등 등급 검증 목록 확장
+--    · 게시판 RPC(add/update_board_as_admin · create_post_as · update_post_as · create_comment_as) 확장
+--
+-- ✏️ 관리자: 회원 표시 닉네임 변경
+--    · admin_set_account_nickname_as_admin(p_token, p_user_id, p_nickname)
+--      → accounts.nickname + 같은 author_id 의 posts.nickname · comments.nickname 함께 갱신
+--    · get_my_profile_as(p_token) — 로그인한 본인의 닉네임·등급 (새로고침 반영)
+--    · accounts · posts · comments 닉네임 CHECK 를 1~20자로 확장
+--
+-- ▶ 사용법: Supabase Dashboard → SQL Editor → 전체 붙여넣고 [Run] (여러 번 실행해도 안전)
+-- ▶ public.store_controls · public.store_schedules 는 건드리지 않습니다.
+-- =========================================================
+
+-- ---------------------------------------------------------
+-- 1) 등급 서열 함수 — guest(0) < alba(1) < staff(2) < member(3) < vip(4) < admin(5)
+-- ---------------------------------------------------------
+create or replace function public.bt_role_rank(p_role text)
+returns integer
+language sql
+immutable
+as $$
+  select case lower(coalesce(p_role, 'guest'))
+    when 'admin' then 5
+    when 'vip' then 4
+    when 'member' then 3
+    when 'staff' then 2
+    when 'alba' then 1
+    else 0
+  end;
+$$;
+
+-- ---------------------------------------------------------
+-- 2) 등급 CHECK 제약 확장 (알바 · 직원 추가)
+-- ---------------------------------------------------------
+alter table public.accounts drop constraint if exists accounts_role_check;
+alter table public.accounts
+  add constraint accounts_role_check check (role in ('alba', 'staff', 'member', 'vip', 'admin'));
+
+-- 닉네임 길이 CHECK: 관리자가 1~20자까지 바꿀 수 있게 확장 (회원가입 검증은 2~12자 그대로)
+alter table public.accounts drop constraint if exists accounts_nickname_check;
+alter table public.accounts
+  add constraint accounts_nickname_check check (char_length(btrim(nickname)) between 1 and 20);
+alter table public.posts drop constraint if exists posts_nickname_check;
+alter table public.posts
+  add constraint posts_nickname_check check (char_length(btrim(nickname)) between 1 and 20);
+alter table public.comments drop constraint if exists comments_nickname_check;
+alter table public.comments
+  add constraint comments_nickname_check check (char_length(btrim(nickname)) between 1 and 20);
+
+alter table public.posts drop constraint if exists posts_read_role_check;
+alter table public.posts
+  add constraint posts_read_role_check
+  check (read_role is null or read_role in ('guest', 'alba', 'staff', 'member', 'vip', 'admin'));
+alter table public.posts drop constraint if exists posts_comment_role_check;
+alter table public.posts
+  add constraint posts_comment_role_check
+  check (comment_role is null or comment_role in ('alba', 'staff', 'member', 'vip', 'admin'));
+
+alter table public.boards drop constraint if exists boards_read_role_check;
+alter table public.boards
+  add constraint boards_read_role_check check (read_role in ('guest', 'alba', 'staff', 'member', 'vip', 'admin'));
+alter table public.boards drop constraint if exists boards_write_role_check;
+alter table public.boards
+  add constraint boards_write_role_check check (write_role in ('alba', 'staff', 'member', 'vip', 'admin'));
+alter table public.boards drop constraint if exists boards_comment_role_check;
+alter table public.boards
+  add constraint boards_comment_role_check check (comment_role in ('alba', 'staff', 'member', 'vip', 'admin'));
+
+alter table public.site_notices drop constraint if exists site_notices_min_role_check;
+alter table public.site_notices
+  add constraint site_notices_min_role_check check (min_role in ('alba', 'staff', 'member', 'vip', 'admin'));
+
+comment on column public.accounts.role is 'v2.30.0 회원 등급: alba(알바) < staff(직원) < member(일반) < vip(VIP) < admin(관리자)';
+comment on column public.posts.read_role is '개별 글 읽기 등급 오버라이드 (NULL = 게시판 read_role 따름 · guest|alba|staff|member|vip|admin)';
+comment on column public.posts.comment_role is '개별 글 댓글쓰기 등급 오버라이드 (NULL = 게시판 comment_role 따름 · alba|staff|member|vip|admin)';
+comment on column public.boards.read_role is '읽기 가능 등급: guest | alba | staff | member | vip | admin';
+comment on column public.boards.write_role is '글쓰기 가능 등급: alba | staff | member | vip | admin';
+comment on column public.boards.comment_role is '댓글쓰기 가능 등급: alba | staff | member | vip | admin';
+comment on column public.site_notices.min_role is '공지 대상 최소 등급: alba | staff | member | vip | admin';
+
+-- ---------------------------------------------------------
+-- 3) v2.30.0 새 테이블 public.tab_roles — 고정 탭(자료실 등) 권한 저장소
+--     · boards 에 없는 고정 탭의 읽기/글쓰기/댓글 등급을 저장합니다.
+--     · RLS 완전 잠금 + anon/authenticated 직접 권한 회수
+--       · 읽기: 로그인 토큰 검증 RPC get_tab_roles_as(p_token)
+--       · 쓰기: 관리자 토큰 검증 RPC save_tab_role_as_admin(...)
+-- ---------------------------------------------------------
+create table if not exists public.tab_roles (
+  target_key text primary key check (char_length(btrim(target_key)) between 1 and 20),
+  read_role text not null default 'admin',
+  write_role text not null default 'admin',
+  comment_role text not null default 'admin',
+  updated_at timestamptz not null default now(),
+  updated_by text
+);
+alter table public.tab_roles drop constraint if exists tab_roles_read_role_check;
+alter table public.tab_roles
+  add constraint tab_roles_read_role_check check (read_role in ('guest', 'alba', 'staff', 'member', 'vip', 'admin'));
+alter table public.tab_roles drop constraint if exists tab_roles_write_role_check;
+alter table public.tab_roles
+  add constraint tab_roles_write_role_check check (write_role in ('alba', 'staff', 'member', 'vip', 'admin'));
+alter table public.tab_roles drop constraint if exists tab_roles_comment_role_check;
+alter table public.tab_roles
+  add constraint tab_roles_comment_role_check check (comment_role in ('alba', 'staff', 'member', 'vip', 'admin'));
+
+comment on table public.tab_roles is 'v2.30.0 고정 탭 권한 (자료실 등 · RLS 잠금 · get_tab_roles_as / save_tab_role_as_admin RPC 전용)';
+comment on column public.tab_roles.target_key is '고정 탭 키 (예: 자료실)';
+comment on column public.tab_roles.read_role is '읽기 가능 등급: guest | alba | staff | member | vip | admin';
+comment on column public.tab_roles.write_role is '글쓰기 가능 등급: alba | staff | member | vip | admin';
+comment on column public.tab_roles.comment_role is '댓글쓰기 가능 등급: alba | staff | member | vip | admin';
+comment on column public.tab_roles.updated_at is '마지막 저장 시각';
+comment on column public.tab_roles.updated_by is '마지막 저장자 user_id (또는 migration-v2.30.0)';
+
+revoke all on public.tab_roles from public, anon, authenticated;
+alter table public.tab_roles enable row level security;
+
+-- 자료실 기본 권한 = 관리자 전용 (2027-01-01 이용섭님 요청: 자료실권한 관리자)
+insert into public.tab_roles (target_key, read_role, write_role, comment_role, updated_by)
+values ('자료실', 'admin', 'admin', 'admin', 'migration-v2.30.0')
+on conflict (target_key) do update
+  set read_role = 'admin',
+      write_role = 'admin',
+      comment_role = 'admin',
+      updated_at = now(),
+      updated_by = 'migration-v2.30.0';
+
+-- ---------------------------------------------------------
+
+-- ---------------------------------------------------------
+-- 4) 서버 판정 함수 (boards 행 → tab_roles 행 → 기존 기본값)
+-- ---------------------------------------------------------
+create or replace function public.bt_board_read_role(p_category text)
+returns text
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select coalesce(
+    (select read_role from public.boards where name = p_category),
+    (select read_role from public.tab_roles where target_key = p_category),
+    case p_category
+      when '자료실' then 'member'
+      when '원가율 계산' then 'vip'
+      else 'admin'
+    end
+  );
+$$;
+create or replace function public.bt_board_write_role(p_category text)
+returns text
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select coalesce(
+    (select write_role from public.boards where name = p_category),
+    (select write_role from public.tab_roles where target_key = p_category),
+    case p_category
+      when '자료실' then 'member'
+      when '원가율 계산' then 'vip'
+      else 'admin'
+    end
+  );
+$$;
+create or replace function public.bt_board_comment_role(p_category text)
+returns text
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select coalesce(
+    (select comment_role from public.boards where name = p_category),
+    (select comment_role from public.tab_roles where target_key = p_category),
+    case p_category
+      when '자료실' then 'member'
+      when '원가율 계산' then 'vip'
+      else 'admin'
+    end
+  );
+$$;
+create or replace function public.bt_post_readable(p_category text, p_read_role text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select case
+    when p_read_role is not null and btrim(p_read_role) <> '' then
+      public.bt_role_rank(public.bt_request_role()) >= public.bt_role_rank(p_read_role)
+    else
+      public.bt_role_rank(public.bt_request_role()) >= public.bt_role_rank(public.bt_board_read_role(p_category))
+      or public.bt_role_rank(public.bt_request_role()) >= public.bt_role_rank(public.bt_board_write_role(p_category))
+  end;
+$$;
+
+-- ---------------------------------------------------------
+-- 5) v2.30.0 바뀐 RPC (등급 확장 · 자료실 tab_roles 연결)
+-- ---------------------------------------------------------
+create or replace function public.add_board_as_admin(
+  p_token text,
+  p_name text,
+  p_description text default '',
+  p_writable boolean default true,
+  p_parent_name text default null,
+  p_board_type text default 'general',
+  p_max_images integer default 5,
+  p_allow_files boolean default null,
+  p_read_role text default 'member',
+  p_write_role text default 'member',
+  p_comment_role text default 'member'
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_role text;
+  v_name text := btrim(coalesce(p_name, ''));
+  v_desc text := btrim(coalesce(p_description, ''));
+  v_parent text := nullif(btrim(coalesce(p_parent_name, '')), '');
+  v_parent_depth int := 0;
+  v_sort int;
+  v_type text := lower(btrim(coalesce(p_board_type, 'general')));
+  v_max int := coalesce(p_max_images, 5);
+  v_allow boolean;
+  v_read text := lower(btrim(coalesce(p_read_role, 'member')));
+  v_write text := lower(btrim(coalesce(p_write_role, 'member')));
+  v_comment text := lower(btrim(coalesce(p_comment_role, 'member')));
+  v_board public.boards%rowtype;
+begin
+  select role into v_role
+  from public.resolve_account_by_token(p_token)
+  limit 1;
+
+  if v_role is null or v_role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  if char_length(v_name) < 1 or char_length(v_name) > 12 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_name');
+  end if;
+
+  if v_name in ('전체', '원가율 계산', '매장 ON·OFF', '배민', '쿠팡', '자료실', '배민·쿠팡') then
+    return jsonb_build_object('ok', false, 'reason', 'locked');
+  end if;
+
+  if v_type not in ('general', 'recipe', 'cost', 'files', 'image', 'chat', 'ingredient', 'link') then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_board_type');
+  end if;
+  if v_max < 1 or v_max > 20 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_max_images');
+  end if;
+  if v_read not in ('guest', 'alba', 'staff', 'member', 'vip', 'admin') then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_role');
+  end if;
+  if v_write not in ('alba', 'staff', 'member', 'vip', 'admin') or v_comment not in ('alba', 'staff', 'member', 'vip', 'admin') then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_role');
+  end if;
+  v_allow := (v_type = 'files') or coalesce(p_allow_files, false);
+
+  if char_length(v_desc) > 80 then
+    v_desc := left(v_desc, 80);
+  end if;
+
+  if exists (select 1 from public.boards where name = v_name) then
+    return jsonb_build_object('ok', false, 'reason', 'duplicate');
+  end if;
+
+  -- 상위 메뉴 검증: 존재하는 게시판(레벨 0~2)만 부모가 될 수 있음
+  if v_parent is not null then
+    if v_parent = v_name then
+      return jsonb_build_object('ok', false, 'reason', 'invalid_parent');
+    end if;
+    if not exists (select 1 from public.boards where name = v_parent) then
+      return jsonb_build_object('ok', false, 'reason', 'parent_not_found');
+    end if;
+
+    with recursive up as (
+      select b.name, b.parent_name, 0 as depth
+      from public.boards b
+      where b.name = v_parent
+      union all
+      select p.name, p.parent_name, up.depth + 1
+      from public.boards p
+      join up on p.name = up.parent_name
+      where up.depth < 10
+    )
+    select coalesce(max(depth), 0) into v_parent_depth from up;
+
+    if v_parent_depth >= 3 then
+      return jsonb_build_object('ok', false, 'reason', 'max_depth_exceeded');
+    end if;
+  end if;
+
+  select coalesce(max(sort_order), 0) + 10 into v_sort from public.boards;
+
+  insert into public.boards (
+    name, description, sort_order, writable, parent_name,
+    board_type, max_images, allow_files, read_role, write_role, comment_role
+  )
+  values (
+    v_name, v_desc, v_sort, coalesce(p_writable, true), v_parent,
+    v_type, v_max, v_allow, v_read, v_write, v_comment
+  )
+  returning * into v_board;
+
+  return jsonb_build_object(
+    'ok', true,
+    'board', jsonb_build_object(
+      'name', v_board.name,
+      'description', v_board.description,
+      'sort_order', v_board.sort_order,
+      'writable', v_board.writable,
+      'parent_name', v_board.parent_name,
+      'created_at', v_board.created_at,
+      'board_type', v_board.board_type,
+      'max_images', v_board.max_images,
+      'allow_files', v_board.allow_files,
+      'read_role', v_board.read_role,
+      'write_role', v_board.write_role,
+      'comment_role', v_board.comment_role
+    )
+  );
+end;
+$$;
+
+create or replace function public.update_board_as_admin(
+  p_token text,
+  p_board_name text,
+  p_description text default null,
+  p_writable boolean default null,
+  p_board_type text default null,
+  p_max_images integer default null,
+  p_allow_files boolean default null,
+  p_read_role text default null,
+  p_write_role text default null,
+  p_comment_role text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_role text;
+  v_name text := btrim(coalesce(p_board_name, ''));
+  v_board public.boards%rowtype;
+  v_desc text;
+  v_writable boolean;
+  v_type text;
+  v_max integer;
+  v_allow boolean;
+  v_read text;
+  v_write text;
+  v_comment text;
+begin
+  select role into v_role
+  from public.resolve_account_by_token(p_token)
+  limit 1;
+
+  if v_role is null or v_role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  if v_name in ('전체', '원가율 계산', '매장 ON·OFF', '배민', '쿠팡', '자료실') then
+    return jsonb_build_object('ok', false, 'reason', 'locked');
+  end if;
+
+  select * into v_board from public.boards where name = v_name;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  v_desc := coalesce(left(btrim(p_description), 80), v_board.description);
+  v_writable := coalesce(p_writable, v_board.writable);
+
+  v_type := coalesce(lower(btrim(p_board_type)), v_board.board_type);
+  if v_type not in ('general', 'recipe', 'cost', 'files', 'image', 'chat', 'ingredient', 'link') then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_board_type');
+  end if;
+
+  v_max := coalesce(p_max_images, v_board.max_images);
+  if v_max < 1 or v_max > 20 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_max_images');
+  end if;
+
+  v_allow := case when v_type = 'files' then true else coalesce(p_allow_files, v_board.allow_files) end;
+
+  v_read := coalesce(lower(btrim(p_read_role)), v_board.read_role);
+  if v_read not in ('guest', 'alba', 'staff', 'member', 'vip', 'admin') then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_role');
+  end if;
+  v_write := coalesce(lower(btrim(p_write_role)), v_board.write_role);
+  v_comment := coalesce(lower(btrim(p_comment_role)), v_board.comment_role);
+  if v_write not in ('alba', 'staff', 'member', 'vip', 'admin') or v_comment not in ('alba', 'staff', 'member', 'vip', 'admin') then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_role');
+  end if;
+
+  update public.boards
+  set description = v_desc,
+      writable = v_writable,
+      board_type = v_type,
+      max_images = v_max,
+      allow_files = v_allow,
+      read_role = v_read,
+      write_role = v_write,
+      comment_role = v_comment
+  where name = v_name
+  returning * into v_board;
+
+  return jsonb_build_object(
+    'ok', true,
+    'board', jsonb_build_object(
+      'name', v_board.name,
+      'description', v_board.description,
+      'sort_order', v_board.sort_order,
+      'writable', v_board.writable,
+      'parent_name', v_board.parent_name,
+      'created_at', v_board.created_at,
+      'board_type', v_board.board_type,
+      'max_images', v_board.max_images,
+      'allow_files', v_board.allow_files,
+      'read_role', v_board.read_role,
+      'write_role', v_board.write_role,
+      'comment_role', v_board.comment_role
+    )
+  );
+end;
+$$;
+
+create or replace function public.create_post_as(
+  p_token text,
+  p_category text,
+  p_title text,
+  p_body text,
+  p_images jsonb default '[]'::jsonb,
+  p_read_role text default null,
+  p_comment_role text default null,
+  p_link_url text default null,
+  p_link_label text default null,
+  p_is_private boolean default false
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_cat text := btrim(coalesce(p_category, ''));
+  v_title text := btrim(coalesce(p_title, ''));
+  v_body text := coalesce(p_body, '');
+  v_board public.boards%rowtype;
+  v_write_role text;
+  v_read_default text;
+  v_comment_default text;
+  v_read text := null;
+  v_comment text := null;
+  v_read_in text := btrim(coalesce(p_read_role, ''));
+  v_comment_in text := btrim(coalesce(p_comment_role, ''));
+  v_images jsonb := '[]'::jsonb;
+  v_max integer;
+  v_url text := null;
+  v_label text := null;
+  v_is_private boolean := coalesce(p_is_private, false);
+  v_link_in text := btrim(coalesce(p_link_url, ''));
+  v_label_in text := btrim(coalesce(p_link_label, ''));
+  v_row public.posts%rowtype;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+
+  if v_cat = '' or v_cat in ('전체', '휴지통', '매장 ON·OFF', '리뷰 자동 답글') then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_category');
+  end if;
+
+  select * into v_board from public.boards where name = v_cat;
+  if found then
+    if v_board.writable is not true then
+      return jsonb_build_object('ok', false, 'reason', 'write_forbidden');
+    end if;
+    v_write_role := v_board.write_role;
+  else
+    if v_cat in ('자료실', '원가율 계산') then
+      v_write_role := public.bt_board_write_role(v_cat);
+    elsif v_cat in ('배민', '쿠팡') then
+      return jsonb_build_object('ok', false, 'reason', 'write_forbidden');
+    else
+      return jsonb_build_object('ok', false, 'reason', 'invalid_category');
+    end if;
+  end if;
+
+  if public.bt_role_rank(v_acc.role) < public.bt_role_rank(v_write_role) then
+    return jsonb_build_object('ok', false, 'reason', 'write_forbidden');
+  end if;
+
+  if char_length(btrim(v_body)) < 1 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_body');
+  end if;
+  if char_length(v_body) > 5000 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_body');
+  end if;
+  -- 채팅(한줄 수다)처럼 제목 없이 보내면 본문에서 자동 제목 생성
+  if v_title = '' then
+    v_title := left(btrim(regexp_replace(v_body, '\s+', ' ', 'g')), 60);
+  end if;
+  if char_length(v_title) < 1 or char_length(v_title) > 80 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_title');
+  end if;
+
+  -- 개별 읽기 등급 (NULL = 게시판 설정 따름)
+  v_read_default := public.bt_board_read_role(v_cat);
+  if v_read_in <> '' and v_read_in <> 'board' then
+    v_read_in := lower(v_read_in);
+    if v_read_in not in ('guest', 'alba', 'staff', 'member', 'vip', 'admin') then
+      return jsonb_build_object('ok', false, 'reason', 'invalid_role');
+    end if;
+    if v_acc.role <> 'admin' then
+      if public.bt_role_rank(v_read_in) < public.bt_role_rank(v_read_default)
+         or public.bt_role_rank(v_read_in) > public.bt_role_rank(v_acc.role) then
+        return jsonb_build_object('ok', false, 'reason', 'forbidden_read_role');
+      end if;
+    end if;
+    v_read := v_read_in;
+  end if;
+
+  -- 개별 댓글 등급 (NULL = 게시판 설정 따름)
+  v_comment_default := public.bt_board_comment_role(v_cat);
+  if v_comment_in <> '' and v_comment_in <> 'board' then
+    v_comment_in := lower(v_comment_in);
+    if v_comment_in not in ('alba', 'staff', 'member', 'vip', 'admin') then
+      return jsonb_build_object('ok', false, 'reason', 'invalid_role');
+    end if;
+    if v_acc.role <> 'admin' then
+      if public.bt_role_rank(v_comment_in) < public.bt_role_rank(v_comment_default)
+         or public.bt_role_rank(v_comment_in) > public.bt_role_rank(v_acc.role) then
+        return jsonb_build_object('ok', false, 'reason', 'forbidden_comment_role');
+      end if;
+    end if;
+    v_comment := v_comment_in;
+  end if;
+
+  -- 이미지: 게시판 max_images 이하 + dataUrl 이미지만
+  v_max := public.bt_board_max_images(v_cat);
+  begin
+    v_images := public.bt_clean_images(coalesce(p_images, '[]'::jsonb), v_max);
+  exception when others then
+    return jsonb_build_object('ok', false, 'reason', sqlerrm);
+  end;
+
+  -- 링크: http:// · https:// 만 허용
+  if v_link_in <> '' then
+    v_url := public.bt_clean_link_url(v_link_in);
+    if v_url is null then
+      return jsonb_build_object('ok', false, 'reason', 'invalid_link_url');
+    end if;
+    if char_length(v_label_in) > 40 then
+      return jsonb_build_object('ok', false, 'reason', 'invalid_link_label');
+    end if;
+    v_label := nullif(v_label_in, '');
+  end if;
+
+  insert into public.posts (
+    category, title, body, nickname, author_id,
+    images, read_role, comment_role, link_url, link_label, is_private
+  )
+  values (
+    v_cat, v_title, v_body, v_acc.nickname, v_acc.user_id,
+    v_images, v_read, v_comment, v_url, v_label, v_is_private
+  )
+  returning * into v_row;
+
+  return jsonb_build_object(
+    'ok', true,
+    'post', jsonb_build_object(
+      'id', v_row.id,
+      'category', v_row.category,
+      'title', v_row.title,
+      'body', v_row.body,
+      'nickname', v_row.nickname,
+      'author_id', v_row.author_id,
+      'created_at', v_row.created_at,
+      'images', v_row.images,
+      'read_role', v_row.read_role,
+      'comment_role', v_row.comment_role,
+      'link_url', v_row.link_url,
+      'link_label', v_row.link_label,
+      'is_private', v_row.is_private
+    )
+  );
+end;
+$$;
+
+create or replace function public.update_post_as(
+  p_post_id bigint,
+  p_token text,
+  p_title text,
+  p_body text,
+  p_images jsonb default null,
+  p_read_role text default null,
+  p_comment_role text default null,
+  p_link_url text default null,
+  p_link_label text default null,
+  p_is_private boolean default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_title text := btrim(coalesce(p_title, ''));
+  v_body text := coalesce(p_body, '');
+  v_row public.posts%rowtype;
+  v_target public.posts%rowtype;
+  v_read_default text;
+  v_comment_default text;
+  v_read text;
+  v_comment text;
+  v_read_in text := btrim(coalesce(p_read_role, ''));
+  v_comment_in text := btrim(coalesce(p_comment_role, ''));
+  v_images jsonb;
+  v_url text;
+  v_label text;
+  v_link_in text := btrim(coalesce(p_link_url, ''));
+  v_label_in text := btrim(coalesce(p_link_label, ''));
+  v_max integer;
+  v_private boolean;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+
+  if v_acc.role = 'admin' then
+    select * into v_target from public.posts where id = p_post_id and deleted_at is null;
+  else
+    select * into v_target from public.posts where id = p_post_id and author_id = v_acc.user_id and deleted_at is null;
+  end if;
+  if v_target.id is null then
+    if exists (select 1 from public.posts where id = p_post_id and deleted_at is null) then
+      return jsonb_build_object('ok', false, 'reason', 'forbidden');
+    end if;
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  if char_length(btrim(v_body)) < 1 or char_length(v_body) > 5000 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_body');
+  end if;
+  if v_title = '' then
+    v_title := left(btrim(regexp_replace(v_body, '\s+', ' ', 'g')), 60);
+  end if;
+  if char_length(v_title) < 1 or char_length(v_title) > 80 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_title');
+  end if;
+
+  -- 이미지 (null = 유지)
+  if p_images is null then
+    v_images := v_target.images;
+  else
+    v_max := public.bt_board_max_images(v_target.category);
+    begin
+      v_images := public.bt_clean_images(p_images, v_max);
+    exception when others then
+      return jsonb_build_object('ok', false, 'reason', sqlerrm);
+    end;
+  end if;
+
+  -- 읽기 등급
+  v_read_default := public.bt_board_read_role(v_target.category);
+  v_read := v_target.read_role;
+  if v_read_in = 'board' then
+    v_read := null;
+  elsif v_read_in <> '' then
+    v_read_in := lower(v_read_in);
+    if v_read_in not in ('guest', 'alba', 'staff', 'member', 'vip', 'admin') then
+      return jsonb_build_object('ok', false, 'reason', 'invalid_role');
+    end if;
+    if v_acc.role <> 'admin' then
+      if public.bt_role_rank(v_read_in) < public.bt_role_rank(v_read_default)
+         or public.bt_role_rank(v_read_in) > public.bt_role_rank(v_acc.role) then
+        return jsonb_build_object('ok', false, 'reason', 'forbidden_read_role');
+      end if;
+    end if;
+    v_read := v_read_in;
+  end if;
+
+  -- 댓글 등급
+  v_comment_default := public.bt_board_comment_role(v_target.category);
+  v_comment := v_target.comment_role;
+  if v_comment_in = 'board' then
+    v_comment := null;
+  elsif v_comment_in <> '' then
+    v_comment_in := lower(v_comment_in);
+    if v_comment_in not in ('alba', 'staff', 'member', 'vip', 'admin') then
+      return jsonb_build_object('ok', false, 'reason', 'invalid_role');
+    end if;
+    if v_acc.role <> 'admin' then
+      if public.bt_role_rank(v_comment_in) < public.bt_role_rank(v_comment_default)
+         or public.bt_role_rank(v_comment_in) > public.bt_role_rank(v_acc.role) then
+        return jsonb_build_object('ok', false, 'reason', 'forbidden_comment_role');
+      end if;
+    end if;
+    v_comment := v_comment_in;
+  end if;
+
+  -- 링크 (null = 유지 · '' = 삭제)
+  v_url := v_target.link_url;
+  v_label := v_target.link_label;
+  if p_link_url is not null then
+    if v_link_in = '' then
+      v_url := null;
+      v_label := null;
+    else
+      v_url := public.bt_clean_link_url(v_link_in);
+      if v_url is null then
+        return jsonb_build_object('ok', false, 'reason', 'invalid_link_url');
+      end if;
+      if char_length(v_label_in) > 40 then
+        return jsonb_build_object('ok', false, 'reason', 'invalid_link_label');
+      end if;
+      v_label := nullif(v_label_in, '');
+    end if;
+  elsif p_link_label is not null then
+    if char_length(v_label_in) > 40 then
+      return jsonb_build_object('ok', false, 'reason', 'invalid_link_label');
+    end if;
+    v_label := nullif(v_label_in, '');
+  end if;
+
+  -- 🔒 비밀글 (null = 유지)
+  v_private := coalesce(v_target.is_private, false);
+  if p_is_private is not null then
+    v_private := p_is_private;
+  end if;
+
+  -- 🗂️ 수정 이력 — 제목이나 본문이 실제로 바뀔 때만 수정 전 내용을 남깁니다
+  if v_title is distinct from v_target.title or v_body is distinct from v_target.body then
+    insert into public.post_edits (post_id, title, body, edited_by, edited_by_nickname)
+    values (p_post_id, v_target.title, v_target.body, v_acc.user_id, v_acc.nickname);
+  end if;
+
+  update public.posts
+  set title = v_title,
+      body = v_body,
+      images = v_images,
+      read_role = v_read,
+      comment_role = v_comment,
+      link_url = v_url,
+      link_label = v_label,
+      is_private = v_private
+  where id = p_post_id
+    and deleted_at is null
+  returning * into v_row;
+
+  return jsonb_build_object(
+    'ok', true,
+    'id', v_row.id,
+    'category', v_row.category,
+    'title', v_row.title,
+    'body', v_row.body,
+    'created_at', v_row.created_at,
+    'images', v_row.images,
+    'read_role', v_row.read_role,
+    'comment_role', v_row.comment_role,
+    'link_url', v_row.link_url,
+    'link_label', v_row.link_label,
+    'is_private', v_row.is_private
+  );
+end;
+$$;
+
+create or replace function public.create_comment_as(
+  p_token text,
+  p_post_id bigint,
+  p_body text,
+  p_parent_id bigint default null,
+  p_images jsonb default '[]'::jsonb,
+  p_is_private boolean default false
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_post public.posts%rowtype;
+  v_body text := btrim(coalesce(p_body, ''));
+  v_need text;
+  v_row public.comments%rowtype;
+  v_parent public.comments%rowtype;
+  v_parent_id bigint := null;
+  v_images jsonb := '[]'::jsonb;
+  v_is_private boolean := coalesce(p_is_private, false);
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+
+  select * into v_post from public.posts where id = p_post_id and deleted_at is null;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  -- 🔒 비밀글: 작성자 본인·관리자만 댓글을 달 수 있음 (존재 여부도 숨김)
+  if v_post.is_private is true
+     and v_acc.role <> 'admin'
+     and v_post.author_id is distinct from v_acc.user_id then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  -- 글을 읽을 수 없는 등급이면 댓글도 달 수 없음 (존재 여부도 숨김)
+  if not public.bt_post_readable(v_post.category, v_post.read_role) then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  v_need := coalesce(v_post.comment_role, public.bt_board_comment_role(v_post.category));
+  if public.bt_role_rank(v_acc.role) < public.bt_role_rank(v_need) then
+    return jsonb_build_object('ok', false, 'reason', 'comment_forbidden', 'required_role', v_need);
+  end if;
+
+  if char_length(v_body) < 1 or char_length(v_body) > 500 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_body');
+  end if;
+
+  -- 📎 댓글 사진: 최대 3장 · dataUrl 이미지만 (bt_clean_images)
+  begin
+    v_images := public.bt_clean_images(coalesce(p_images, '[]'::jsonb), 3);
+  exception when others then
+    return jsonb_build_object('ok', false, 'reason', sqlerrm);
+  end;
+
+  -- 💬 대댓글: 같은 글의 살아 있는 댓글에만 · 답글의 답글은 그 부모(최상위 댓글)에 붙임
+  if p_parent_id is not null then
+    select * into v_parent from public.comments where id = p_parent_id;
+    if not found
+       or v_parent.post_id <> p_post_id
+       or v_parent.deleted_at is not null then
+      return jsonb_build_object('ok', false, 'reason', 'invalid_parent');
+    end if;
+    -- 🔒 비밀 댓글: 내용을 볼 수 없는 댓글에는 답글을 달 수 없음
+    if v_parent.is_private is true
+       and v_acc.role <> 'admin'
+       and v_parent.author_id is distinct from v_acc.user_id
+       and v_post.author_id is distinct from v_acc.user_id then
+      return jsonb_build_object('ok', false, 'reason', 'invalid_parent');
+    end if;
+    if v_parent.parent_id is not null then
+      select * into v_parent from public.comments where id = v_parent.parent_id;
+      if not found or v_parent.deleted_at is not null then
+        return jsonb_build_object('ok', false, 'reason', 'invalid_parent');
+      end if;
+      if v_parent.is_private is true
+         and v_acc.role <> 'admin'
+         and v_parent.author_id is distinct from v_acc.user_id
+         and v_post.author_id is distinct from v_acc.user_id then
+        return jsonb_build_object('ok', false, 'reason', 'invalid_parent');
+      end if;
+    end if;
+    v_parent_id := v_parent.id;
+  end if;
+
+  insert into public.comments (post_id, body, nickname, author_id, parent_id, images, is_private)
+  values (p_post_id, v_body, v_acc.nickname, v_acc.user_id, v_parent_id, v_images, v_is_private)
+  returning * into v_row;
+
+  return jsonb_build_object(
+    'ok', true,
+    'comment', jsonb_build_object(
+      'id', v_row.id,
+      'post_id', v_row.post_id,
+      'body', v_row.body,
+      'nickname', v_row.nickname,
+      'author_id', v_row.author_id,
+      'created_at', v_row.created_at,
+      'updated_at', v_row.updated_at,
+      'parent_id', v_row.parent_id,
+      'deleted_at', v_row.deleted_at,
+      'is_private', v_row.is_private,
+      'images', coalesce(v_row.images, '[]'::jsonb)
+    )
+  );
+end;
+$$;
+
+create or replace function public.set_account_role_as_admin(
+  p_token text,
+  p_target_user_id text,
+  p_role text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_role text;
+  v_target text := lower(btrim(coalesce(p_target_user_id, '')));
+  v_new_role text := lower(btrim(coalesce(p_role, '')));
+  v_updated int := 0;
+begin
+  select role into v_role
+  from public.resolve_account_by_token(p_token)
+  limit 1;
+
+  if v_role is null or v_role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  if v_target = 'dldydtjq159' then
+    return jsonb_build_object('ok', false, 'reason', 'owner_locked');
+  end if;
+
+  if v_new_role is null or v_new_role not in ('alba', 'staff', 'member', 'vip', 'admin') then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_role');
+  end if;
+
+  update public.accounts
+  set role = v_new_role
+  where user_id = v_target;
+
+  get diagnostics v_updated = row_count;
+  if v_updated = 0 then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  return jsonb_build_object('ok', true, 'user_id', v_target, 'role', v_new_role);
+end;
+$$;
+
+create or replace function public.get_my_role(p_token text)
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_role text;
+begin
+  select a.role into v_role
+  from public.account_sessions s
+  join public.accounts a on a.user_id = s.user_id
+  where s.token = coalesce(p_token, '')
+    and s.expires_at > now()
+  limit 1;
+
+  if v_role is null then
+    return null;
+  end if;
+
+  update public.account_sessions
+     set last_seen_at = now()
+   where token = coalesce(p_token, '')
+     and expires_at > now();
+
+  if v_role not in ('alba', 'staff', 'member', 'vip', 'admin') then
+    return 'member';
+  end if;
+  return v_role;
+end;
+$$;
+
+create or replace function public.set_site_notice_as(
+  p_token text,
+  p_body text,
+  p_starts_at timestamptz default null,
+  p_ends_at timestamptz default null,
+  p_min_role text default 'member',
+  p_active boolean default true,
+  p_id bigint default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_body text := btrim(coalesce(p_body, ''));
+  v_role text := lower(btrim(coalesce(p_min_role, 'member')));
+  v_starts timestamptz := coalesce(p_starts_at, now());
+  v_ends timestamptz := p_ends_at;
+  v_row public.site_notices%rowtype;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+  if char_length(v_body) < 1 or char_length(v_body) > 1000 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_body');
+  end if;
+  if v_role not in ('alba', 'staff', 'member', 'vip', 'admin') then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_role');
+  end if;
+  if v_ends is not null and v_ends <= v_starts then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_period');
+  end if;
+
+  if p_id is null then
+    insert into public.site_notices (body, starts_at, ends_at, min_role, active, created_by)
+    values (v_body, v_starts, v_ends, v_role, coalesce(p_active, true), v_acc.user_id)
+    returning * into v_row;
+  else
+    update public.site_notices
+       set body = v_body,
+           starts_at = v_starts,
+           ends_at = v_ends,
+           min_role = v_role,
+           active = coalesce(p_active, true),
+           updated_at = now()
+     where id = p_id
+     returning * into v_row;
+    if v_row.id is null then
+      return jsonb_build_object('ok', false, 'reason', 'not_found');
+    end if;
+  end if;
+
+  return jsonb_build_object(
+    'ok', true,
+    'id', v_row.id,
+    'notice', jsonb_build_object(
+      'id', v_row.id,
+      'body', v_row.body,
+      'starts_at', v_row.starts_at,
+      'ends_at', v_row.ends_at,
+      'min_role', v_row.min_role,
+      'active', v_row.active,
+      'updated_at', v_row.updated_at
+    )
+  );
+end;
+$$;
+
+create or replace function public.toggle_comment_like_as(p_token text, p_comment_id bigint)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_comment public.comments%rowtype;
+  v_post public.posts%rowtype;
+  v_liked boolean := false;
+  v_count integer := 0;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if p_comment_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  select * into v_comment from public.comments where id = p_comment_id;
+  if not found or v_comment.deleted_at is not null then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  select * into v_post from public.posts where id = v_comment.post_id and deleted_at is null;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  if (v_post.is_private is true and v_acc.role <> 'admin' and v_post.author_id is distinct from v_acc.user_id)
+     or not public.bt_post_readable(v_post.category, v_post.read_role) then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  -- 🔒 비밀 댓글: 댓글 작성자·원글 작성자·관리자만
+  if v_comment.is_private is true
+     and v_acc.role <> 'admin'
+     and v_comment.author_id is distinct from v_acc.user_id
+     and v_post.author_id is distinct from v_acc.user_id then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  if exists (select 1 from public.comment_likes where comment_id = p_comment_id and account_id = v_acc.user_id) then
+    delete from public.comment_likes where comment_id = p_comment_id and account_id = v_acc.user_id;
+  else
+    insert into public.comment_likes (comment_id, account_id)
+    values (p_comment_id, v_acc.user_id)
+    on conflict (comment_id, account_id) do nothing;
+  end if;
+
+  select count(*) into v_count from public.comment_likes where comment_id = p_comment_id;
+  v_liked := exists (select 1 from public.comment_likes where comment_id = p_comment_id and account_id = v_acc.user_id);
+  return jsonb_build_object('ok', true, 'comment_id', p_comment_id, 'liked', v_liked, 'count', v_count);
+end;
+$$;
+
+create or replace function public.toggle_post_reaction_as(
+  p_token text,
+  p_post_id bigint,
+  p_emoji text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_post public.posts%rowtype;
+  v_emoji text := btrim(coalesce(p_emoji, ''));
+  v_active boolean := false;
+  v_counts jsonb := '{}'::jsonb;
+  v_rec record;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if v_emoji not in ('👏', '🔥', '😂', '👍') then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_emoji');
+  end if;
+  if p_post_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  select * into v_post from public.posts where id = p_post_id and deleted_at is null;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  -- 🔒 비밀글·읽기 등급: 글을 읽을 수 없는 계정은 리액션도 남길 수 없음 (존재 여부도 숨김)
+  if (v_post.is_private is true and v_acc.role <> 'admin' and v_post.author_id is distinct from v_acc.user_id)
+     or not public.bt_post_readable(v_post.category, v_post.read_role) then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  if exists (
+    select 1 from public.post_reactions
+    where post_id = p_post_id and account_id = v_acc.user_id and emoji = v_emoji
+  ) then
+    delete from public.post_reactions
+    where post_id = p_post_id and account_id = v_acc.user_id and emoji = v_emoji;
+  else
+    insert into public.post_reactions (post_id, account_id, emoji)
+    values (p_post_id, v_acc.user_id, v_emoji)
+    on conflict (post_id, account_id, emoji) do nothing;
+  end if;
+
+  v_active := exists (
+    select 1 from public.post_reactions
+    where post_id = p_post_id and account_id = v_acc.user_id and emoji = v_emoji
+  );
+  for v_rec in
+    select emoji, count(*)::int as cnt
+    from public.post_reactions
+    where post_id = p_post_id
+    group by emoji
+  loop
+    v_counts := v_counts || jsonb_build_object(v_rec.emoji, v_rec.cnt);
+  end loop;
+  return jsonb_build_object(
+    'ok', true,
+    'post_id', p_post_id,
+    'emoji', v_emoji,
+    'active', v_active,
+    'count', coalesce((v_counts ->> v_emoji)::int, 0),
+    'counts', v_counts
+  );
+end;
+$$;
+
+create or replace function public.list_comments_as(p_token text, p_post_id bigint)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_post public.posts%rowtype;
+  v_comments jsonb := '[]'::jsonb;
+  v_rec record;
+  v_can boolean;
+  v_is_priv boolean;
+begin
+  if p_post_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  select * into v_post from public.posts where id = p_post_id and deleted_at is null;
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  -- 🔒 비밀글: 작성자 본인·관리자만
+  if v_post.is_private is true
+     and coalesce(v_acc.role, '') <> 'admin'
+     and v_post.author_id is distinct from v_acc.user_id then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+  if public.bt_role_rank(coalesce(v_acc.role, 'guest')) < 1
+     or not public.bt_post_readable(v_post.category, v_post.read_role) then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  for v_rec in
+    select c.id, c.post_id, c.body, c.nickname, c.author_id, c.created_at, c.updated_at,
+           c.parent_id, c.deleted_at, c.is_private, c.images,
+           (select count(*)::int from public.comment_likes l where l.comment_id = c.id) as like_count,
+           exists (
+             select 1 from public.comment_likes l
+             where l.comment_id = c.id and l.account_id = coalesce(v_acc.user_id, '')
+           ) as liked
+    from public.comments c
+    where c.post_id = p_post_id
+    order by c.created_at asc, c.id asc
+  loop
+    v_is_priv := coalesce(v_rec.is_private, false);
+    v_can := (not v_is_priv)
+      or coalesce(v_acc.role, '') = 'admin'
+      or v_rec.author_id = v_acc.user_id
+      or v_post.author_id = v_acc.user_id;
+    -- 삭제 표시 댓글은 기존처럼 '삭제된 댓글이에요' 자리만 보여 줍니다 (비밀 여부와 무관)
+    if v_rec.deleted_at is not null then
+      v_can := true;
+    end if;
+
+    if v_can then
+      v_comments := v_comments || jsonb_build_array(jsonb_build_object(
+        'id', v_rec.id,
+        'post_id', v_rec.post_id,
+        'body', v_rec.body,
+        'nickname', v_rec.nickname,
+        'author_id', v_rec.author_id,
+        'created_at', v_rec.created_at,
+        'updated_at', v_rec.updated_at,
+        'parent_id', v_rec.parent_id,
+        'deleted_at', v_rec.deleted_at,
+        'is_private', v_is_priv,
+        'masked', false,
+        'images', coalesce(v_rec.images, '[]'::jsonb),
+        'like_count', v_rec.like_count,
+        'liked', coalesce(v_rec.liked, false)
+      ));
+    else
+      v_comments := v_comments || jsonb_build_array(jsonb_build_object(
+        'id', v_rec.id,
+        'post_id', v_rec.post_id,
+        'body', '',
+        'nickname', '',
+        'author_id', '',
+        'created_at', v_rec.created_at,
+        'updated_at', null,
+        'parent_id', v_rec.parent_id,
+        'deleted_at', null,
+        'is_private', true,
+        'masked', true,
+        'images', '[]'::jsonb,
+        'like_count', 0,
+        'liked', false
+      ));
+    end if;
+  end loop;
+
+  return jsonb_build_object('ok', true, 'post_id', p_post_id, 'comments', v_comments, 'count', jsonb_array_length(v_comments));
+end;
+$$;
+
+-- ---------------------------------------------------------
+-- 6) 로그인 회원 누구나: 고정 탭 권한 읽기 (get_tab_roles_as)
+--     · 화면(탭·배너·칩·글 목록)이 등급에 맞게 보이도록 모든 로그인 회원이 읽습니다.
+-- ---------------------------------------------------------
+create or replace function public.get_tab_roles_as(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_row public.tab_roles%rowtype;
+  v_map jsonb := '{}'::jsonb;
+  v_count integer := 0;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+
+  for v_row in select * from public.tab_roles order by target_key asc loop
+    v_map := v_map || jsonb_build_object(
+      v_row.target_key,
+      jsonb_build_object(
+        'target_key', v_row.target_key,
+        'read_role', v_row.read_role,
+        'write_role', v_row.write_role,
+        'comment_role', v_row.comment_role,
+        'updated_at', v_row.updated_at
+      )
+    );
+    v_count := v_count + 1;
+  end loop;
+
+  return jsonb_build_object('ok', true, 'roles', v_map, 'count', v_count);
+end;
+$$;
+
+-- ---------------------------------------------------------
+-- 7) 관리자: 고정 탭 권한 저장 (save_tab_role_as_admin)
+--     · 지금은 '자료실' 만 허용 (전체 등 예약어는 invalid_target)
+-- ---------------------------------------------------------
+create or replace function public.save_tab_role_as_admin(
+  p_token text,
+  p_target_key text,
+  p_read_role text,
+  p_write_role text,
+  p_comment_role text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_key text := btrim(coalesce(p_target_key, ''));
+  v_read text := lower(btrim(coalesce(p_read_role, '')));
+  v_write text := lower(btrim(coalesce(p_write_role, '')));
+  v_comment text := lower(btrim(coalesce(p_comment_role, '')));
+  v_row public.tab_roles%rowtype;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null or v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  if v_key = '' or v_key in ('전체', '원가율 계산', '매장 ON·OFF', '배민', '쿠팡', '휴지통', '리뷰 자동 답글') then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_target');
+  end if;
+  -- v2.30.0: 권한을 바꿀 수 있는 고정 탭은 자료실 하나입니다.
+  if v_key <> '자료실' then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_target');
+  end if;
+
+  if v_read not in ('guest', 'alba', 'staff', 'member', 'vip', 'admin') then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_role');
+  end if;
+  if v_write not in ('alba', 'staff', 'member', 'vip', 'admin')
+     or v_comment not in ('alba', 'staff', 'member', 'vip', 'admin') then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_role');
+  end if;
+
+  insert into public.tab_roles (target_key, read_role, write_role, comment_role, updated_at, updated_by)
+  values (v_key, v_read, v_write, v_comment, now(), v_acc.user_id)
+  on conflict (target_key) do update
+    set read_role = excluded.read_role,
+        write_role = excluded.write_role,
+        comment_role = excluded.comment_role,
+        updated_at = now(),
+        updated_by = excluded.updated_by
+  returning * into v_row;
+
+  return jsonb_build_object(
+    'ok', true,
+    'target_key', v_row.target_key,
+    'read_role', v_row.read_role,
+    'write_role', v_row.write_role,
+    'comment_role', v_row.comment_role,
+    'updated_at', v_row.updated_at,
+    'role', jsonb_build_object(
+      'target_key', v_row.target_key,
+      'read_role', v_row.read_role,
+      'write_role', v_row.write_role,
+      'comment_role', v_row.comment_role,
+      'updated_at', v_row.updated_at
+    )
+  );
+end;
+$$;
+
+-- ---------------------------------------------------------
+-- 8) v2.30.0 관리자: 회원 표시 닉네임 변경 (admin_set_account_nickname_as_admin)
+--     · accounts.nickname 을 바꾸고, 같은 author_id 의 글·댓글 nickname 스냅샷도 함께 갱신
+--     · 최고 관리자(dldydtjq159) 포함 모든 계정 가능 (본인·다른 관리자 포함)
+--     · 1~20자 · 앞뒤 공백 제거 · 제어문자 금지
+-- ---------------------------------------------------------
+create or replace function public.admin_set_account_nickname_as_admin(
+  p_token text,
+  p_user_id text,
+  p_nickname text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_target text := lower(btrim(coalesce(p_user_id, '')));
+  v_nick text := btrim(coalesce(p_nickname, ''));
+  v_updated int := 0;
+  v_posts int := 0;
+  v_comments int := 0;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null or v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  if char_length(v_target) = 0 then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  if char_length(v_nick) < 1 or char_length(v_nick) > 20 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_nickname');
+  end if;
+  if v_nick ~ '[[:cntrl:]]' then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_nickname');
+  end if;
+
+  update public.accounts set nickname = v_nick where user_id = v_target;
+  get diagnostics v_updated = row_count;
+  if v_updated = 0 then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  update public.posts set nickname = v_nick where author_id = v_target;
+  get diagnostics v_posts = row_count;
+  update public.comments set nickname = v_nick where author_id = v_target;
+  get diagnostics v_comments = row_count;
+
+  return jsonb_build_object(
+    'ok', true,
+    'user_id', v_target,
+    'nickname', v_nick,
+    'updated_posts', v_posts,
+    'updated_comments', v_comments
+  );
+end;
+$$;
+
+-- ---------------------------------------------------------
+-- 9) v2.30.0 로그인한 본인 프로필(닉네임·등급) — 새로고침 시 바뀐 닉네임·등급 반영
+-- ---------------------------------------------------------
+create or replace function public.get_my_profile_as(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  return jsonb_build_object(
+    'ok', true,
+    'user_id', v_acc.user_id,
+    'nickname', v_acc.nickname,
+    'role', v_acc.role
+  );
+end;
+$$;
+
+-- ---------------------------------------------------------
+-- 10) 실행 권한
+-- ---------------------------------------------------------
+revoke all on function public.get_tab_roles_as(text) from public;
+revoke all on function public.save_tab_role_as_admin(text, text, text, text, text) from public;
+revoke all on function public.admin_set_account_nickname_as_admin(text, text, text) from public;
+revoke all on function public.get_my_profile_as(text) from public;
+
+grant execute on function public.get_tab_roles_as(text) to anon, authenticated;
+grant execute on function public.save_tab_role_as_admin(text, text, text, text, text) to anon, authenticated;
+grant execute on function public.admin_set_account_nickname_as_admin(text, text, text) to anon, authenticated;
+grant execute on function public.get_my_profile_as(text) to anon, authenticated;
+
+notify pgrst, 'reload schema';

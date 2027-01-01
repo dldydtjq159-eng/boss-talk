@@ -35,6 +35,14 @@
   const ADMIN_PASSWORD_HASH = String(ADMIN_CFG.passwordHash || '').toLowerCase();
   const ADMIN_SALT = String(ADMIN_CFG.salt || '');
   const ADMIN_NICKNAME = String(ADMIN_CFG.nickname || '관리자');
+  // v2.30.0: 미리보기 모드에서 최고 관리자 표시 닉네임을 바꾼 경우 (localStorage · Supabase 모드는 accounts.nickname)
+  function previewAdminNickname() {
+    try {
+      const v = localStorage.getItem('bossTalk.adminNick.v1');
+      if (v && String(v).trim()) return String(v).trim();
+    } catch (e) { /* 무시 */ }
+    return ADMIN_NICKNAME;
+  }
 
   // 가입코드 (평문 없음 · 랜덤 솔트 + SHA-256 해시 비교)
   //  · Supabase 모드: 서버 DB(public.signup_config)에서 검증 (register_account RPC)
@@ -49,7 +57,7 @@
 
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
   // v2.16.0 새 버전 자동 알림 배너 — 이 스크립트가 실행 중인 버전과 배포된 index.html 의 버전을 비교합니다
-  const APP_VERSION = '2.29.0';
+  const APP_VERSION = '2.30.0';
 
   /* ===================== 게시판(카테고리) =====================
      · 고정 시스템 탭: 전체 / 원가율 계산 / 매장 ON·OFF / 배민 / 쿠팡 / 자료실 (삭제 불가)
@@ -114,11 +122,12 @@
     { value: 'link', label: '링크 (바로가기)', icon: '🔗', badge: '링크', desc: 'URL 모음 + 바로가기 버튼' }
   ];
   const BOARD_TYPE_VALUES = BOARD_TYPES.map((t) => t.value);
-  const BT_ROLE_LABEL = { guest: '전체(비회원)', member: '일반 회원', vip: 'VIP', admin: '관리자' };
-  const BT_ROLE_SHORT = { guest: '전체', member: '일반', vip: 'VIP', admin: '관리자' };
-  const BT_ROLE_RANK = { guest: 0, member: 1, vip: 2, admin: 3 };
-  const BT_READ_ROLES = ['guest', 'member', 'vip', 'admin'];
-  const BT_WRITE_ROLES = ['member', 'vip', 'admin'];
+  // v2.30.0 등급 2종 추가: 알바(alba) · 직원(staff) — guest(0) < alba(1) < staff(2) < member(3) < vip(4) < admin(5)
+  const BT_ROLE_LABEL = { guest: '전체(비회원)', alba: '알바', staff: '직원', member: '일반 회원', vip: 'VIP', admin: '관리자' };
+  const BT_ROLE_SHORT = { guest: '전체', alba: '알바', staff: '직원', member: '일반', vip: 'VIP', admin: '관리자' };
+  const BT_ROLE_RANK = { guest: 0, alba: 1, staff: 2, member: 3, vip: 4, admin: 5 };
+  const BT_READ_ROLES = ['guest', 'alba', 'staff', 'member', 'vip', 'admin'];
+  const BT_WRITE_ROLES = ['alba', 'staff', 'member', 'vip', 'admin'];
   const MAX_IMAGE_LIMIT = 20;
   const IMAGE_MAX_DIM = 1280;
   const IMAGE_QUALITY = 0.74;
@@ -157,7 +166,7 @@
   }
   function validRole(role, allowGuest) {
     const r = String(role || '').toLowerCase();
-    if (r === 'member' || r === 'vip' || r === 'admin') return r;
+    if (r === 'alba' || r === 'staff' || r === 'member' || r === 'vip' || r === 'admin') return r;
     if (allowGuest && r === 'guest') return 'guest';
     return null;
   }
@@ -300,9 +309,40 @@
     if (b) return Boolean(b.allow_files) || b.board_type === 'files';
     return cat === '자료실';
   }
+  /* ----- v2.30.0 고정 탭 권한(tab_roles) — boards 행이 없는 고정 탭(자료실 등)의 등급 -----
+     · 서버(public.tab_roles · get_tab_roles_as / save_tab_role_as_admin)와 같은 순서로 판정합니다:
+       boards 행 → tab_roles 행 → 기존 기본값
+     · tab_roles 를 못 불러오면(실패·마이그레이션 전) 빈 객체로 안전하게 기존 기본값 사용 */
+  function normalizeTabRoleEntry(entry) {
+    if (!entry || typeof entry !== 'object') return null;
+    const r = validRole(entry.read_role, true);
+    const w = validRole(entry.write_role, false);
+    const c = validRole(entry.comment_role, false);
+    if (!r || !w || !c) return null;
+    const out = { read_role: r, write_role: w, comment_role: c };
+    if (entry.updated_at) out.updated_at = entry.updated_at;
+    return out;
+  }
+  function normalizeTabRoles(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    Object.keys(raw).forEach((k) => {
+      const key = String(k || '').trim();
+      const e = normalizeTabRoleEntry(raw[k]);
+      if (key && e) out[key] = e;
+    });
+    return out;
+  }
+  function tabRoleOf(cat) {
+    const key = String(cat || '');
+    const map = state && state.tabRoles ? state.tabRoles : null;
+    return map && map[key] ? map[key] : null;
+  }
   function boardReadRole(cat) {
     const b = boardByName(cat);
     if (b) return b.read_role;
+    const t = tabRoleOf(cat);
+    if (t) return normalizeTabRoleEntry(t).read_role;
     if (cat === '자료실') return 'member';
     if (cat === '원가율 계산') return 'vip';
     return 'admin';
@@ -310,6 +350,8 @@
   function boardWriteRole(cat) {
     const b = boardByName(cat);
     if (b) return b.write_role;
+    const t = tabRoleOf(cat);
+    if (t) return normalizeTabRoleEntry(t).write_role;
     if (cat === '자료실') return 'member';
     if (cat === '원가율 계산') return 'vip';
     return 'admin';
@@ -317,6 +359,8 @@
   function boardCommentRole(cat) {
     const b = boardByName(cat);
     if (b) return b.comment_role;
+    const t = tabRoleOf(cat);
+    if (t) return normalizeTabRoleEntry(t).comment_role;
     if (cat === '자료실') return 'member';
     if (cat === '원가율 계산') return 'vip';
     return 'admin';
@@ -449,7 +493,7 @@
     const list = [];
     const wantResource = canWriteBoard('자료실', role);
     if (includeResource && wantResource) list.push('자료실');
-    else if (role === 'member' && wantResource) list.push('자료실');
+    else if (role !== 'admin' && wantResource) list.push('자료실');
     if (canWriteBoard('원가율 계산', role)) list.push('원가율 계산');
     orderedBoards()
       .filter((b) => b.writable && !FIXED_TABS.includes(b.name) && canWriteBoard(b.name, role))
@@ -522,6 +566,8 @@
     adminGrants: 'bossTalk.adminGrants.v1',
     autoLogin: 'bossTalk.autoLogin',
     tabLabels: 'bossTalk.tabLabels.v1',
+    // v2.30.0 고정 탭 권한 (미리보기 모드 저장소 — Supabase 모드는 public.tab_roles)
+    tabRoles: 'bossTalk.tabRoles.v1',
     memos: 'bossTalk.memos.v1',
     reviewAuto: 'bossTalk.reviewAuto.v1',
     sidebarCollapsed: 'bossTalk.sbCollapsed.v1',
@@ -655,24 +701,31 @@
     return readAdminGrants().includes(normalizeUserId(s.userId));
   }
 
-  /* ===================== 회원 등급제 (admin / vip / member / 비회원) =====================
+  /* ===================== 회원 등급제 (admin / vip / member / staff / alba / 비회원) =====================
+     · v2.30.0 서열: guest(0) < alba(알바,1) < staff(직원,2) < member(일반,3) < vip(4) < admin(5)
      · admin(관리자): 전체 메뉴 + 메인 좌 배민 / 우 쿠팡 7일 판매 그래프·정산 대시보드
-     · vip: 원가율 계산 · 식자재 · 레시피 · 자료실 4개 탭만
-     · member(일반): 자료실 탭만
+     · vip: 원가율 계산 · 식자재 · 레시피 + 권한이 열린 게시판·자료실
+     · member(일반): 게시판별 권한에 맞는 메뉴 + 권한이 열린 자료실 (자료실 기본은 관리자 전용)
+     · staff(직원) · alba(알바): 로그인 회원 중 가장 낮은 등급 — 열린 메뉴가 없으면 리뷰 자동 답글 화면으로
      · guest(비회원): 메뉴 탭 전부 숨김 + 로그인 안내 카드만 */
-  const ROLE_LABEL = { admin: '관리자', vip: 'VIP', member: '일반' };
+  const ROLE_LABEL = { admin: '관리자', vip: 'VIP', member: '일반', staff: '직원', alba: '알바' };
+  const ROLE_FULL_LABEL = { admin: '관리자', vip: 'VIP', member: '일반 회원', staff: '직원', alba: '알바' };
+  const ROLE_SEG_LIST = [['alba', '알바'], ['staff', '직원'], ['member', '일반'], ['vip', 'VIP'], ['admin', '관리자']];
   const VIP_ALLOWED_TABS = ['원가율 계산', '식자재', '레시피', '자료실'];
 
+  function roleDisplayName(role) {
+    return ROLE_FULL_LABEL[String(role || '').toLowerCase()] || '일반 회원';
+  }
+
+  // v2.30.0: 알바·직원·일반·VIP·관리자를 그대로 유지 (모르는 값만 일반으로)
   function normalizeRole(role) {
-    const r = String(role || '').toLowerCase();
-    if (r === 'admin' || r === 'vip') return r;
-    return 'member';
+    return validRole(role, false) || 'member';
   }
 
   function currentRole() {
     if (!state.session) return 'guest';
     if (isAdminUser()) return 'admin';
-    return normalizeRole(state.session.role) === 'vip' ? 'vip' : 'member';
+    return normalizeRole(state.session.role);
   }
 
   function canAccessCategory(category, roleInput) {
@@ -685,10 +738,10 @@
     if (cat === REVIEW_AUTO_TAB) return true;
     if (role === 'admin') return true;
     if (cat === '전체') return false;
-    // v2.15.0: 게시판 상세 설정의 '읽기 가능 등급'(read_role) 기준으로 접근을 정합니다.
-    //   기존 게시판은 마이그레이션에서 지금 정책과 같게 매핑해 두어(레시피·식자재 VIP / 자료실 일반 …)
-    //   예전과 같은 메뉴가 보입니다.
-    return roleRankOf(role) >= roleRankOf(boardReadRole(cat));
+    // v2.15.0: 게시판 상세 설정의 읽기 등급(read_role) 기준으로 접근을 정합니다.
+    // v2.30.0: 읽기 권한이 있거나 쓰기 권한이 있으면 접근 허용 (자료실 "읽기권한 쓰기권한 있는 사람만")
+    return roleRankOf(role) >= roleRankOf(boardReadRole(cat))
+      || roleRankOf(role) >= roleRankOf(boardWriteRole(cat));
   }
 
   function categoriesForRole(roleInput) {
@@ -698,16 +751,16 @@
     let list;
     if (role === 'admin') {
       list = all.slice();
-    } else if (role === 'member') {
-      // 일반: 자료실이 먼저, 그 뒤에 일반 회원에게 열린 게시판(read_role 이 guest/member) 순서대로
-      const allowed = all.filter((c) => canAccessCategory(c, role));
-      const ordered = allowed.includes('자료실') ? ['자료실'] : [];
-      allowed.forEach((c) => { if (!ordered.includes(c)) ordered.push(c); });
-      list = ordered;
-    } else {
+    } else if (role === 'vip') {
       // vip: 원가율 계산 · 식자재 · 레시피 · 자료실 순서 뒤에, VIP 에게 열린 다른 게시판
       const allowed = all.filter((c) => canAccessCategory(c, role));
       const ordered = VIP_ALLOWED_TABS.filter((c) => allowed.includes(c));
+      allowed.forEach((c) => { if (!ordered.includes(c)) ordered.push(c); });
+      list = ordered;
+    } else {
+      // 일반(member) · 직원(staff) · 알바(alba): 자료실이 열려 있으면 먼저, 그 뒤에 권한이 열린 게시판 순서대로
+      const allowed = all.filter((c) => canAccessCategory(c, role));
+      const ordered = allowed.includes('자료실') ? ['자료실'] : [];
       allowed.forEach((c) => { if (!ordered.includes(c)) ordered.push(c); });
       list = ordered;
     }
@@ -718,9 +771,24 @@
 
   function defaultCategoryForRole(roleInput) {
     const role = roleInput || currentRole();
-    if (role === 'member') return '자료실';
-    if (role === 'vip') return '원가율 계산';
-    return '전체';
+    if (role === 'guest') return '전체';
+    if (role === 'admin') return '전체';
+    // v2.30.0: 자료실이 관리자 전용으로 바뀌는 등 기본 탭이 사라졌을 때
+    //   → 접근 가능한 첫 탭, 없으면 리뷰 자동 답글 탭(빈 화면 없이 안내 화면 표시)
+    const preferred = role === 'vip' ? ['원가율 계산', '자료실'] : ['자료실'];
+    for (let i = 0; i < preferred.length; i++) {
+      if (canAccessCategory(preferred[i], role)) return preferred[i];
+    }
+    const cats = categoriesForRole(role).filter((c) => c !== REVIEW_AUTO_TAB);
+    if (cats.length) return cats[0];
+    return REVIEW_AUTO_TAB;
+  }
+
+  // 로그인 회원이 실제로 내용 탭(게시판·자료실 등)을 하나라도 볼 수 있는지 (리뷰 자동 답글 제외)
+  function hasContentTabsForRole(roleInput) {
+    const role = roleInput || currentRole();
+    if (role === 'guest') return false;
+    return categoriesForRole(role).some((c) => c !== REVIEW_AUTO_TAB);
   }
 
   // 글 열람 권한: 개별 글 read_role(없으면 게시판 read_role) 이상 + 게시판 접근 가능
@@ -739,8 +807,11 @@
     if (role === 'admin') return true;
     if (role === 'guest') return false;
     if (!canViewPrivatePost(post, role)) return false;
-    if (roleRankOf(role) < roleRankOf(effectiveReadRole(post))) return false;
-    return canAccessCategory(normalizeCategory(post.category || ''), role);
+    const cat = normalizeCategory(post.category || '');
+    // 개별 글 read_role 이 있으면 그 등급 이상만 (게시판 쓰기 권한으로 우회하지 않음)
+    const explicitRead = validRole(post.read_role, true);
+    if (explicitRead && roleRankOf(role) < roleRankOf(explicitRead)) return false;
+    return canAccessCategory(cat, role);
   }
 
   // 역할에 맞게 화면(탭·메인·쓰기 버튼·열린 글)을 다시 맞춥니다.
@@ -1055,8 +1126,7 @@
     const need = effectiveCommentRole(post);
     if (roleRankOf(currentRole()) >= roleRankOf(need)) return '';
     if (need === 'admin') return '🔒 관리자만 댓글을 작성할 수 있어요';
-    if (need === 'vip') return '🔒 VIP 이상만 댓글을 작성할 수 있어요';
-    return '🔒 일반 회원 이상만 댓글을 작성할 수 있어요';
+    return `🔒 ${BT_ROLE_LABEL[need] || need} 이상만 댓글을 작성할 수 있어요`;
   }
   function postPermBadges(post) {
     const out = [];
@@ -2903,7 +2973,7 @@
         const st = adminSecurityState();
         if (!st.passwordHash || st.passwordHash !== h) return { ok: false, reason: 'invalid' };
         if (st.secondHash && st.secondSalt) return issuePreviewSecondChallenge(ADMIN_ID);
-        return { ok: true, session: { userId: ADMIN_ID, nickname: ADMIN_NICKNAME, role: 'admin', token: 'local-admin' } };
+        return { ok: true, session: { userId: ADMIN_ID, nickname: previewAdminNickname(), role: 'admin', token: 'local-admin' } };
       }
       const acc = previewAccounts.read().find((a) => a.userId === userId);
       if (!acc || String(acc.passwordHash).toLowerCase() !== h) {
@@ -2915,7 +2985,7 @@
         session: {
           userId: acc.userId,
           nickname: acc.nickname,
-          role: (acc.role === 'admin' || readAdminGrants().includes(acc.userId)) ? 'admin' : 'member',
+          role: (acc.role === 'admin' || readAdminGrants().includes(acc.userId)) ? 'admin' : normalizeRole(acc.role),
           token: acc.token || `local-${acc.userId}`
         }
       };
@@ -2941,7 +3011,7 @@
         const st = adminSecurityState();
         secondSalt = st.secondSalt;
         secondHash = st.secondHash;
-        info = { userId: ADMIN_ID, nickname: ADMIN_NICKNAME, role: 'admin', token: 'local-admin' };
+        info = { userId: ADMIN_ID, nickname: previewAdminNickname(), role: 'admin', token: 'local-admin' };
       } else {
         const acc = previewAccounts.read().find((a) => a.userId === ch.userId);
         if (acc) {
@@ -2950,7 +3020,7 @@
           info = {
             userId: acc.userId,
             nickname: acc.nickname,
-            role: (acc.role === 'admin' || readAdminGrants().includes(acc.userId)) ? 'admin' : 'member',
+            role: (acc.role === 'admin' || readAdminGrants().includes(acc.userId)) ? 'admin' : normalizeRole(acc.role),
             token: acc.token || `local-${acc.userId}`
           };
         }
@@ -3523,6 +3593,72 @@
       return { ok: true, id };
     },
 
+    /* ----- v2.30.0 🔐 고정 탭 권한 (미리보기 — localStorage 'bossTalk.tabRoles.v1') ----- */
+    async listTabRoles() {
+      try {
+        const raw = localStorage.getItem(LS.tabRoles);
+        return normalizeTabRoles(raw ? JSON.parse(raw) : {});
+      } catch (e) {
+        return {};
+      }
+    },
+
+    async saveTabRoleAsAdmin(session, targetKey, readRole, writeRole, commentRole) {
+      if (!session || !isAdminUser(session)) return { ok: false, reason: 'forbidden' };
+      const key = String(targetKey || '').trim();
+      if (key !== '자료실') return { ok: false, reason: 'invalid_target' };
+      const r = validRole(readRole, true);
+      const w = validRole(writeRole, false);
+      const c = validRole(commentRole, false);
+      if (!r || !w || !c) return { ok: false, reason: 'invalid_role' };
+      let cur = {};
+      try { cur = normalizeTabRoles(JSON.parse(localStorage.getItem(LS.tabRoles) || '{}')); } catch (e) { cur = {}; }
+      const entry = { read_role: r, write_role: w, comment_role: c, updated_at: new Date().toISOString() };
+      cur[key] = entry;
+      try { localStorage.setItem(LS.tabRoles, JSON.stringify(cur)); } catch (e) { return { ok: false, reason: 'storage' }; }
+      return {
+        ok: true, target_key: key, read_role: r, write_role: w, comment_role: c, updated_at: entry.updated_at,
+        role: Object.assign({ target_key: key }, entry)
+      };
+    },
+
+    /* ----- v2.30.0 ✏️ 관리자: 회원 표시 닉네임 변경 (미리보기 — accounts + 글·댓글 스냅샷) ----- */
+    async adminSetAccountNicknameAsAdmin(session, accountId, nickname) {
+      if (!session || !isAdminUser(session)) return { ok: false, reason: 'forbidden' };
+      const id = normalizeUserId(accountId);
+      const nick = String(nickname == null ? '' : nickname).trim();
+      if (nick.length < 1 || nick.length > 20 || /[\u0000-\u001f\u007f]/.test(nick)) {
+        return { ok: false, reason: 'invalid_nickname' };
+      }
+      if (id === ADMIN_ID) {
+        // 미리보기: 최고 관리자 표시 닉네임은 별도 키에 저장
+        try { localStorage.setItem('bossTalk.adminNick.v1', nick === ADMIN_NICKNAME ? '' : nick); } catch (e) { return { ok: false, reason: 'storage' }; }
+      } else {
+        const list = previewAccounts.read();
+        const acc = list.find((a) => normalizeUserId(a.userId) === id);
+        if (!acc) return { ok: false, reason: 'not_found' };
+        acc.nickname = nick;
+        previewAccounts.write(list);
+      }
+      const db = previewDb.read();
+      let posts = 0;
+      let comments = 0;
+      (Array.isArray(db.posts) ? db.posts : []).forEach((p) => {
+        if (normalizeUserId(p.author_id) === id) { p.nickname = nick; posts += 1; }
+      });
+      (Array.isArray(db.comments) ? db.comments : []).forEach((c) => {
+        if (normalizeUserId(c.author_id) === id) { c.nickname = nick; comments += 1; }
+      });
+      previewDb.write(db);
+      return { ok: true, user_id: id, nickname: nick, updated_posts: posts, updated_comments: comments };
+    },
+
+    async getMyProfileAs(session) {
+      const sess = session || state.session;
+      if (!sess || !sess.userId) return { ok: false, reason: 'invalid_token' };
+      return { ok: true, user_id: sess.userId, nickname: sess.nickname || sess.userId, role: normalizeRole(sess.role) };
+    },
+
     /* ----- v2.24.0 👤 회원 관리자 메모·별명 (미리보기) ----- */
     async setAccountAdminNoteAsAdmin(session, accountId, note, alias) {
       if (!session || session.role !== 'admin') return { ok: false, reason: 'forbidden' };
@@ -3545,13 +3681,13 @@
     async getActiveNotice(session) {
       const sess = session || state.session;
       if (!sess || !sess.userId) return { ok: false, reason: 'invalid_token' };
-      const role = sess.role === 'admin' || readAdminGrants().includes(normalizeUserId(sess.userId)) ? 'admin' : (sess.role === 'vip' ? 'vip' : 'member');
-      const rank = { guest: 0, member: 1, vip: 2, admin: 3 };
+      const role = (sess.role === 'admin' || readAdminGrants().includes(normalizeUserId(sess.userId))) ? 'admin' : normalizeRole(sess.role);
+      const rk = (x) => roleRankOf(x);
       const nowMs = Date.now();
       const list = previewNotices.read()
         .filter((n) => n.active !== false && new Date(n.starts_at).getTime() <= nowMs
           && (!n.ends_at || new Date(n.ends_at).getTime() > nowMs)
-          && rank[n.min_role || 'member'] <= rank[role])
+          && rk(n.min_role || 'member') <= rk(role))
         .sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
       const n = list[0];
       if (!n) return { ok: true, notice: null };
@@ -3573,7 +3709,7 @@
       if (!session || session.role !== 'admin') return { ok: false, reason: 'forbidden' };
       const body = String((input && input.body) || '').trim();
       if (body.length < 1 || body.length > 1000) return { ok: false, reason: 'invalid_body' };
-      const minRole = ['member', 'vip', 'admin'].includes(input && input.minRole) ? input.minRole : 'member';
+      const minRole = BT_WRITE_ROLES.includes(input && input.minRole) ? input.minRole : 'member';
       const startsIso = (input && input.startsAt) || new Date().toISOString();
       const endsIso = (input && input.endsAt) || null;
       if (endsIso && new Date(endsIso).getTime() <= new Date(startsIso).getTime()) return { ok: false, reason: 'invalid_period' };
@@ -5060,6 +5196,59 @@
       return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
     },
 
+    /* ----- v2.30.0 🔐 고정 탭 권한 (공개 SELECT 없음 · 로그인 토큰 RPC / 관리자 토큰 RPC) ----- */
+    async getTabRoles(token) {
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      const data = await sbRequest('/rest/v1/rpc/get_tab_roles_as', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: { p_token: token }
+      });
+      return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
+    },
+
+    async saveTabRoleAsAdmin(token, targetKey, readRole, writeRole, commentRole) {
+      if (!token) return { ok: false, reason: 'forbidden' };
+      const data = await sbRequest('/rest/v1/rpc/save_tab_role_as_admin', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: {
+          p_token: token,
+          p_target_key: targetKey,
+          p_read_role: readRole,
+          p_write_role: writeRole,
+          p_comment_role: commentRole
+        }
+      });
+      return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
+    },
+
+    /* ----- v2.30.0 ✏️ 관리자: 회원 표시 닉네임 변경 (accounts + 글·댓글 닉네임 함께 갱신) ----- */
+    async adminSetAccountNicknameAsAdmin(token, targetUserId, nickname) {
+      if (!token) return { ok: false, reason: 'forbidden' };
+      const data = await sbRequest('/rest/v1/rpc/admin_set_account_nickname_as_admin', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: { p_token: token, p_user_id: targetUserId, p_nickname: nickname }
+      });
+      return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
+    },
+
+    /* ----- v2.30.0 로그인한 본인 프로필(닉네임·등급) ----- */
+    async getMyProfileAs(token) {
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/get_my_profile_as', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: { p_token: token }
+        });
+        return (data && typeof data === 'object') ? data : { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: 'network' };
+      }
+    },
+
     async deleteAccountAsAdmin(token, targetUserId) {
       if (!token) return { ok: false, reason: 'forbidden' };
       const data = await sbRequest('/rest/v1/rpc/delete_account_as_admin', {
@@ -5369,6 +5558,10 @@
     boardError: '',
     tabLabels: {},
     tabLabelsFallback: false,
+    // v2.30.0 고정 탭 권한(tab_roles) · 저장 중 상태
+    tabRoles: {},
+    tabRolesFallback: false,
+    tabRoleSaving: false,
     renamingKey: null,
     renamingBusy: false,
     boardSettingsKey: null,
@@ -5474,6 +5667,9 @@
     adminAttendanceLoading: false,
     adminAttendanceError: '',
     adminNoteEditing: null,
+    // v2.30.0 ✏️ 회원 표시 닉네임 변경 입력줄
+    adminNickEditing: null,
+    adminNickSaving: false,
     adminAttOpen: null,
     adminSessions: {},
     signupCodes: null,
@@ -5582,13 +5778,13 @@
       if (userId === ADMIN_ID) {
         const rawToken = s.token || null;
         const token = PREVIEW_MODE ? 'local-admin' : (rawToken && rawToken !== 'local-admin' ? rawToken : null);
-        return { userId: ADMIN_ID, nickname: ADMIN_NICKNAME, role: 'admin', token, expiresAt: s.expiresAt || null };
+        return { userId: ADMIN_ID, nickname: (PREVIEW_MODE ? (s.nickname || previewAdminNickname()) : (s.nickname || ADMIN_NICKNAME)), role: 'admin', token, expiresAt: s.expiresAt || null };
       }
       if (PREVIEW_MODE) {
         const acc = previewAccounts.read().find((a) => a.userId === userId);
         if (!acc) return null;
         const admin = acc.role === 'admin' || readAdminGrants().includes(acc.userId);
-        const role = admin ? 'admin' : (acc.role === 'vip' ? 'vip' : 'member');
+        const role = admin ? 'admin' : normalizeRole(acc.role);
         return { userId: acc.userId, nickname: acc.nickname, role, token: s.token || acc.token || null, expiresAt: s.expiresAt || null };
       }
       return {
@@ -5637,6 +5833,9 @@
       state.adminAllAtt = { open: attCalOpenOf('adminAll', false), ym: null, selected: null, items: [], loading: false, error: '', loaded: false, payrollByAccount: {}, byAccount: [] };
       state.attPayEdit = null;
       state.payslip = null;
+      // v2.30.0 로그아웃 시 고정 탭 권한 비움 (로그인하면 다시 불러옵니다)
+      if (!session) { state.tabRoles = {}; state.tabRolesFallback = false; }
+      if (!session) state.adminNickEditing = null;
       // v2.29.0 계정 전환 시 급여 계좌·가불 상태 비움
       state.adminBankInfo = {};
       state.bankOpen = null;
@@ -5713,7 +5912,7 @@
         : roleNow === 'vip'
         ? 'linear-gradient(140deg, #A78BFA, #60A5FA)'
         : `linear-gradient(140deg, ${avatarColor(name)}, ${avatarColor(name + 'x')})`;
-      $('userChip').setAttribute('aria-label', `${name}님 계정 열기 (${roleNow === 'admin' ? '관리자' : roleNow === 'vip' ? 'VIP' : '일반'} 등급)`);
+      $('userChip').setAttribute('aria-label', `${name}님 계정 열기 (${roleDisplayName(roleNow)} 등급)`);
     }
     if (!admin && $('roleOverlay') && !$('roleOverlay').hidden) closeOverlay($('roleOverlay'));
     if (!admin && $('boardOverlay') && !$('boardOverlay').hidden) closeOverlay($('boardOverlay'));
@@ -5868,7 +6067,7 @@
     state.pendingAction = null;
   }
 
-  function completeAuth(session, message, remember) {
+  async function completeAuth(session, message, remember) {
     const expiredNotice = $('authExpiredNotice');
     if (expiredNotice) expiredNotice.hidden = true;
     // 2차 비밀번호 확인 팝업이 열려 있으면 함께 정리
@@ -5879,6 +6078,8 @@
     resetSecondPwUi();
     const rememberOn = typeof remember === 'boolean' ? remember : true;
     const nextSession = Object.assign({}, session);
+    // v2.30.0: 로그인한 계정 토큰으로 고정 탭 권한을 먼저 불러옵니다 (자료실 등)
+    await loadTabRoles(nextSession);
     if (rememberOn) {
       // 자동 로그인 ON: 지금으로부터 24시간 뒤 만료
       nextSession.expiresAt = Date.now() + AUTO_LOGIN_TTL_MS;
@@ -6192,9 +6393,11 @@
     const roleNow = currentRole();
     $('accountAvatar').textContent = name.trim().charAt(0) || '?';
     $('accountNickname').textContent = name;
-    $('accountRole').textContent = isOwnerId(s.userId) ? '최고 관리자' : (roleNow === 'admin' ? '관리자' : roleNow === 'vip' ? 'VIP' : '일반 회원');
+    $('accountRole').textContent = isOwnerId(s.userId) ? '최고 관리자' : roleDisplayName(roleNow);
     $('accountRole').classList.toggle('admin', admin);
     $('accountRole').classList.toggle('vip', !admin && roleNow === 'vip');
+    $('accountRole').classList.toggle('staff', !admin && roleNow === 'staff');
+    $('accountRole').classList.toggle('alba', !admin && roleNow === 'alba');
     $('accountRole').classList.toggle('owner', isOwnerId(s.userId));
     $('accountUserId').textContent = `@${s.userId}`;
     const accountRoleBtn = $('accountRoleBtn');
@@ -6746,7 +6949,7 @@
     const ownerPay = previewPayroll.read()[ADMIN_ID] || {};
     rows.push({
       userId: ADMIN_ID,
-      nickname: ADMIN_NICKNAME,
+      nickname: PREVIEW_MODE ? previewAdminNickname() : ADMIN_NICKNAME,
       level: 'owner',
       registered: true,
       createdAt: null,
@@ -6772,7 +6975,7 @@
       if (!id || seen.has(id)) return;
       seen.add(id);
       const admin = acc.role === 'admin' || grants.includes(id);
-      const level = admin ? 'admin' : (acc.role === 'vip' ? 'vip' : 'member');
+      const level = admin ? 'admin' : normalizeRole(acc.role);
       const info = subscriptionInfoFor(id, acc.subscription_expires_at || null);
       const rev = reviewMap[id] || {};
       const pp = previewPayroll.read()[id] || {};
@@ -6858,7 +7061,7 @@
         row.subscriptionIsOwner = true;
       } else {
         const r = String(acc.role || 'member').toLowerCase();
-        row.level = r === 'admin' ? 'admin' : r === 'vip' ? 'vip' : 'member';
+        row.level = r === 'admin' ? 'admin' : (validRole(r, false) || 'member');
       }
       rows.push(row);
     });
@@ -6896,14 +7099,13 @@
     const box = $('roleSummary');
     if (!box) return;
     if (!Array.isArray(allRows)) {
-      box.textContent = '총 —명 · 관리자 —명 · VIP —명 · 일반 —명';
+      box.textContent = '총 —명 · 관리자 —명 · VIP —명 · 일반 —명 · 직원 —명 · 알바 —명';
       return;
     }
     const total = allRows.length;
+    const countLevel = (lv) => allRows.filter((row) => row.level === lv).length;
     const adminCount = allRows.filter((row) => row.level === 'owner' || row.level === 'admin').length;
-    const vipCount = allRows.filter((row) => row.level === 'vip').length;
-    const memberCount = allRows.filter((row) => row.level === 'member').length;
-    let text = `총 ${total}명 · 관리자 ${adminCount}명 · VIP ${vipCount}명 · 일반 ${memberCount}명`;
+    let text = `총 ${total}명 · 관리자 ${adminCount}명 · VIP ${countLevel('vip')}명 · 일반 ${countLevel('member')}명 · 직원 ${countLevel('staff')}명 · 알바 ${countLevel('alba')}명`;
     if (state.roleQuery.trim()) text += ` · 검색 ${shownRows.length}명`;
     box.textContent = text;
   }
@@ -6929,8 +7131,8 @@
       aliasBadge.title = '관리자 전용 별명 (회원 본인에게는 보이지 않아요)';
       nameRow.append(aliasBadge);
     }
-    const levelClass = row.level === 'owner' ? ' admin owner' : row.level === 'admin' ? ' admin' : row.level === 'vip' ? ' vip' : ' member';
-    const levelText = row.level === 'owner' ? '최고 관리자' : row.level === 'admin' ? '관리자' : row.level === 'vip' ? 'VIP' : '일반';
+    const levelClass = row.level === 'owner' ? ' admin owner' : ' ' + (validRole(row.level, false) || 'member');
+    const levelText = row.level === 'owner' ? '최고 관리자' : (ROLE_LABEL[row.level] || '일반');
     const badge = span('role-badge' + levelClass, levelText);
     nameRow.append(badge);
     if (!row.registered) nameRow.append(span('role-badge pre', '사전 지정'));
@@ -6952,7 +7154,7 @@
       const seg = div('role-seg');
       seg.setAttribute('role', 'group');
       seg.setAttribute('aria-label', `${row.nickname || row.userId} 등급 선택`);
-      [['member', '일반'], ['vip', 'VIP'], ['admin', '관리자']].forEach(([value, label]) => {
+      ROLE_SEG_LIST.forEach(([value, label]) => {
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'role-seg-btn role-seg-btn--' + value + (row.level === value ? ' is-active' : '');
@@ -7183,7 +7385,7 @@
     if (reason === 'owner_locked') return '최고 관리자의 등급은 바꿀 수 없어요.';
     if (reason === 'not_found') return '아직 가입하지 않은 아이디는 VIP·일반으로 바꿀 수 없어요. 가입 후 변경할 수 있어요.';
     if (reason === 'forbidden') return '관리자 등급이 있는 계정만 변경할 수 있어요.';
-    if (reason === 'invalid_role') return '서버 DB에 VIP 등급이 아직 없어요. Supabase SQL Editor에서 boss-talk-tier-migration.sql을 실행해 주세요.';
+    if (reason === 'invalid_role') return '등급을 다시 골라 주세요. (알바 · 직원 · 일반 · VIP · 관리자)';
     if (reason === 'db_setup') return '서버 DB 초기화가 아직 완료되지 않았어요. Supabase SQL Editor에서 schema.sql을 실행해 주세요.';
     return '등급을 변경하지 못했어요. 잠시 후 다시 시도해 주세요.';
   }
@@ -9516,6 +9718,98 @@
       toast('메모를 저장하지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
     }
   }
+  /* v2.30.0 ✏️ 관리자: 회원 표시 닉네임 변경 — 입력 → 현재/새 닉네임 확인 → 저장 */
+  function nickFailureMessage(reason) {
+    if (reason === 'invalid_nickname') return '닉네임은 1~20자로 입력해 주세요. (줄바꿈·제어문자 불가)';
+    if (reason === 'not_found') return '없는 회원이에요. 새로고침 후 다시 시도해 주세요.';
+    if (reason === 'forbidden') return '관리자 권한이 있는 계정만 닉네임을 바꿀 수 있어요.';
+    if (reason === 'invalid_token') return '로그인이 만료됐어요. 다시 로그인해 주세요.';
+    if (reason === 'db_setup') return '서버 DB에 닉네임 변경 기능이 아직 없어요. Supabase SQL Editor에서 boss-talk-v2300-tab-roles-migration.sql을 실행해 주세요.';
+    return '닉네임을 바꾸지 못했어요. 잠시 후 다시 시도해 주세요.';
+  }
+  function validateAdminNickname(raw) {
+    const nick = String(raw == null ? '' : raw).trim();
+    if (nick.length < 1 || nick.length > 20) return { ok: false, reason: 'invalid_nickname' };
+    if (/[\u0000-\u001f\u007f]/.test(nick)) return { ok: false, reason: 'invalid_nickname' };
+    return { ok: true, nickname: nick };
+  }
+  async function applyAdminNicknameChange(userId, nickname, prevNickname) {
+    const s = state.session;
+    if (!s) return { ok: false, reason: 'forbidden' };
+    try {
+      const res = PREVIEW_MODE
+        ? await api.adminSetAccountNicknameAsAdmin(s, userId, nickname)
+        : await api.adminSetAccountNicknameAsAdmin(s.token, userId, nickname);
+      if (!res || !res.ok) {
+        const reason = (res && res.reason) || 'unknown';
+        toast(nickFailureMessage(reason), 'error');
+        return { ok: false, reason };
+      }
+      const nextNick = res.nickname || nickname;
+      if (Array.isArray(state.roleAccounts)) {
+        state.roleAccounts = state.roleAccounts.map((a) => normalizeUserId(a.user_id) === userId
+          ? Object.assign({}, a, { nickname: nextNick }) : a);
+      }
+      state.adminNickEditing = null;
+      // 목록·상세에 이미 불러온 글·댓글 닉네임도 즉시 반영 (서버 refreshPosts 가 뒤이어 확정)
+      state.posts = (state.posts || []).map((p) => (normalizeUserId(p.author_id) === userId ? Object.assign({}, p, { nickname: nextNick }) : p));
+      if (state.detail && state.detail.post && normalizeUserId(state.detail.post.author_id) === userId) {
+        state.detail.post.nickname = nextNick;
+      }
+      if (state.detail && Array.isArray(state.detail.comments)) {
+        state.detail.comments = state.detail.comments.map((c) => (normalizeUserId(c.author_id) === userId ? Object.assign({}, c, { nickname: nextNick }) : c));
+      }
+      // 내 계정(본인) 닉네임을 바꾼 경우 세션 표시 이름도 즉시 반영
+      if (state.session && normalizeUserId(state.session.userId) === userId) {
+        setSession(Object.assign({}, state.session, { nickname: nextNick }));
+      }
+      if (PREVIEW_MODE) {
+        renderRoleList();
+      } else {
+        await loadAccountsFromServer();
+      }
+      const pp = Number(res.updated_posts) || 0;
+      const cc = Number(res.updated_comments) || 0;
+      toast(`@${userId} 닉네임을 ‘${nextNick}’(으)로 바꿨어요 (글 ${pp}개 · 댓글 ${cc}개 반영)`);
+      await refreshPosts({ silent: true });
+      if (state.currentPostId && $('detailView') && !$('detailView').hidden) {
+        try { await openDetail(state.currentPostId); } catch (e) { /* 상세 갱신 실패는 무시 */ }
+      }
+      return { ok: true, res };
+    } catch (err) {
+      console.warn('[사장님 톡] 회원 닉네임을 바꾸지 못했어요', err);
+      const reason = isSchemaMissingError(err) ? 'db_setup' : 'network';
+      toast(nickFailureMessage(reason), 'error');
+      return { ok: false, reason };
+    }
+  }
+  function submitAdminNickname(userId, prevNickname) {
+    if (!ensureActiveSession() || !isAdminUser()) {
+      toast(nickFailureMessage('forbidden'), 'error');
+      return;
+    }
+    const input = document.querySelector(`[data-admin-nick-input="${userId}"]`);
+    const raw = input ? input.value : '';
+    const v = validateAdminNickname(raw);
+    if (!v.ok) {
+      toast(nickFailureMessage(v.reason), 'error');
+      if (input) { input.classList.add('invalid'); input.focus(); }
+      return;
+    }
+    if (v.nickname === String(prevNickname || '').trim()) {
+      toast('지금 닉네임과 같아요. 새 닉네임을 입력해 주세요.', 'error');
+      if (input) input.focus();
+      return;
+    }
+    const cur = String(prevNickname || '').trim() || userId;
+    openConfirm({
+      title: `@${userId} 닉네임을 바꿀까요?`,
+      desc: `현재 ‘${cur}’ → 새 닉네임 ‘${v.nickname}’\n이 회원이 쓴 글과 댓글의 닉네임도 함께 바뀌어요.`,
+      okText: '닉네임 변경',
+      onOk: async () => { await applyAdminNicknameChange(userId, v.nickname, cur); }
+    });
+  }
+
   async function loadAdminSessions(userId) {
     if (!isAdminUser() || !state.session) return;
     const sess = state.session;
@@ -9620,13 +9914,56 @@
       b.dataset.nickname = row.nickname || '';
       return b;
     };
-    btns.append(
+    const adminBtns = [
       mk('note-edit', '📝 메모', '관리자 전용 별명·메모'),
       mk('att-toggle', (state.adminAttOpen === userId ? '⏱️ 기록 닫기' : '⏱️ 출퇴근 기록'), '이번 달 출퇴근 기록'),
       mk('sessions-toggle', (state.adminSessions[userId] ? '🛡️ 기기 닫기' : '🛡️ 기기'), '로그인한 기기·강제 로그아웃')
-    );
+    ];
+    if (row.registered) {
+      // v2.30.0 ✏️ 회원 표시 닉네임 변경 (관리자 전용 · accounts.nickname + 글·댓글 함께 반영)
+      const nickBtn = mk('nickname-edit', '✏️ 닉네임', '회원 표시 닉네임 변경');
+      nickBtn.classList.add('role-admin-nick-btn');
+      adminBtns.splice(1, 0, nickBtn);
+    }
+    btns.append.apply(btns, adminBtns);
     bar.append(btns);
     wrap.append(bar, buildRolePayrollBox(row));
+
+    if (state.adminNickEditing === userId) {
+      const form = div('admin-nick-form');
+      form.dataset.adminNickForm = userId;
+      const head = div('admin-nick-head');
+      head.append(
+        span('admin-nick-cur', `현재 닉네임: ${row.nickname || row.userId}`),
+        span('admin-nick-hint', '바꾸면 이 회원이 쓴 글·댓글의 닉네임도 함께 바뀌어요.')
+      );
+      const rowEl = div('admin-nick-row');
+      const input = document.createElement('input');
+      input.className = 'input admin-nick-input';
+      input.type = 'text';
+      input.maxLength = 20;
+      input.placeholder = '새 닉네임 (1~20자)';
+      input.value = row.nickname || '';
+      input.dataset.adminNickInput = userId;
+      input.setAttribute('aria-label', `${row.nickname} 새 닉네임 (1~20자)`);
+      input.autocomplete = 'off';
+      const save = document.createElement('button');
+      save.type = 'button';
+      save.className = 'btn btn-sm btn-primary';
+      save.textContent = '닉네임 변경';
+      save.dataset.roleAction = 'nick-save';
+      save.dataset.userId = userId;
+      save.dataset.nickname = row.nickname || '';
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'btn btn-sm btn-quiet';
+      cancel.textContent = '취소';
+      cancel.dataset.roleAction = 'nick-cancel';
+      cancel.dataset.userId = userId;
+      rowEl.append(input, save, cancel);
+      form.append(head, rowEl);
+      wrap.append(form);
+    }
 
     if (state.adminNoteEditing === userId) {
       const form = div('admin-note-form');
@@ -9635,10 +9972,11 @@
       alias.className = 'input admin-note-input admin-note-alias';
       alias.type = 'text';
       alias.maxLength = 20;
-      alias.placeholder = '별명 (관리자만 · 예: 알바생)';
+      alias.placeholder = '관리자 별명 (관리자만 보임 · 예: 알바생)';
       alias.value = row.adminAlias || '';
       alias.dataset.adminNoteAlias = userId;
-      alias.setAttribute('aria-label', `${row.nickname} 관리자 별명`);
+      alias.setAttribute('aria-label', `${row.nickname} 관리자 전용 별명 (관리자만 보임)`);
+      alias.title = '관리자 별명 — 관리자에게만 보이고 회원 닉네임은 바뀌지 않아요';
       const note = document.createElement('input');
       note.className = 'input admin-note-input admin-note-text';
       note.type = 'text';
@@ -9952,9 +10290,10 @@
     return '꺼짐';
   }
   function noticeRoleLabel(r) {
-    if (r === 'vip') return 'VIP 이상';
     if (r === 'admin') return '관리자만';
-    return '전체 회원';
+    if (r === 'alba') return '전체 회원 (알바 이상)';
+    const label = BT_ROLE_LABEL[r] || '일반 회원';
+    return r === 'member' ? '일반 회원 이상' : `${label} 이상`;
   }
   function siteNoticeFailureMessage(reason) {
     if (reason === 'invalid_body') return '공지 문구는 1~1000자로 입력해 주세요.';
@@ -11617,6 +11956,42 @@
     const cr = $('boardCommentRoleInput'); if (cr) cr.value = 'member';
   }
 
+  /* v2.30.0 🔐 고정 탭 권한(tab_roles) 불러오기 — 부팅 · 로그인 직후 한 번
+     · 미리보기: localStorage 'bossTalk.tabRoles.v1'
+     · Supabase: get_tab_roles_as(p_token) — 실패하면 빈 객체로 두고 기존 기본값으로 안전 폴백 */
+  async function loadTabRoles(sess) {
+    const s = sess === undefined ? state.session : sess;
+    if (PREVIEW_MODE) {
+      try {
+        state.tabRoles = normalizeTabRoles(await api.listTabRoles());
+      } catch (e) {
+        state.tabRoles = {};
+      }
+      state.tabRolesFallback = false;
+      return state.tabRoles;
+    }
+    if (!s || !s.token) {
+      state.tabRoles = {};
+      state.tabRolesFallback = false;
+      return state.tabRoles;
+    }
+    try {
+      const res = await api.getTabRoles(s.token);
+      if (res && res.ok && res.roles) {
+        state.tabRoles = normalizeTabRoles(res.roles);
+        state.tabRolesFallback = false;
+      } else {
+        state.tabRoles = {};
+        state.tabRolesFallback = true;
+      }
+    } catch (err) {
+      state.tabRoles = {};
+      state.tabRolesFallback = true;
+      console.warn('[사장님 톡] 고정 탭 권한을 불러오지 못해 기본값으로 동작해요', err);
+    }
+    return state.tabRoles;
+  }
+
   async function loadTabLabels() {
     if (PREVIEW_MODE) {
       try { state.tabLabels = normalizeTabLabels(await api.listTabLabels()); }
@@ -11782,6 +12157,121 @@
     return li;
   }
 
+  /* ===================== v2.30.0 📁 고정 탭 권한 (자료실) — 게시판 관리 모달 =====================
+     · boards 에 없는 고정 탭 '자료실'의 읽기/글쓰기/댓글 등급을 tab_roles 에 저장합니다.
+     · 자료실은 읽기 권한 또는 쓰기 권한이 있는 회원에게만 화면에 보입니다. */
+  function tabRoleFailureMessage(reason) {
+    if (reason === 'forbidden') return '관리자 권한이 있는 계정만 자료실 권한을 바꿀 수 있어요.';
+    if (reason === 'invalid_target') return '이 탭은 권한을 바꿀 수 없어요. (자료실만 가능)';
+    if (reason === 'invalid_role') return '등급을 다시 골라 주세요. (글쓰기·댓글은 알바 이상)';
+    if (reason === 'db_setup') return '서버 DB에 고정 탭 권한 저장소가 아직 없어요. Supabase SQL Editor에서 boss-talk-v2300-tab-roles-migration.sql을 실행해 주세요.';
+    return '자료실 권한을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.';
+  }
+
+  function buildTabRoleRow(key) {
+    const li = document.createElement('li');
+    li.className = 'board-row board-row--settings board-row--tabrole';
+    li.dataset.tabRoleKey = key;
+    const label = labelOf(key);
+    const form = document.createElement('form');
+    form.className = 'board-settings-form tab-role-form';
+    form.dataset.tabRoleForm = key;
+    form.noValidate = true;
+
+    const head = div('board-settings-head');
+    const headText = div('board-settings-head-text');
+    headText.append(span('board-row-title', `📁 ${label} (고정 탭)`));
+    headText.append(span('board-row-desc', `${FIXED_TAB_DESC[key] || ''} · 읽기 권한 또는 쓰기 권한이 있는 회원에게만 보여요.`));
+    head.append(headText);
+
+    const grid = div('board-settings-grid tab-role-grid');
+    const field = (cap, node) => {
+      const lab = document.createElement('label');
+      lab.className = 'board-field board-settings-field';
+      lab.append(span('board-field-cap', cap), node);
+      return lab;
+    };
+    const readSel = buildRoleSelect('tabRoleReadSel', boardReadRole(key), BT_READ_ROLES, `${label} 읽기 가능 등급`);
+    const writeSel = buildRoleSelect('tabRoleWriteSel', boardWriteRole(key), BT_WRITE_ROLES, `${label} 글쓰기 가능 등급`);
+    const commentSel = buildRoleSelect('tabRoleCommentSel', boardCommentRole(key), BT_WRITE_ROLES, `${label} 댓글쓰기 가능 등급`);
+    [readSel, writeSel, commentSel].forEach((el) => el.classList.add('tab-role-select'));
+    grid.append(
+      field('읽기 가능 등급', readSel),
+      field('글쓰기 가능 등급', writeSel),
+      field('댓글 가능 등급', commentSel)
+    );
+
+    const foot = div('board-settings-foot');
+    const err = document.createElement('p');
+    err.className = 'field-error';
+    err.dataset.tabRoleError = '1';
+    err.setAttribute('role', 'alert');
+    const save = document.createElement('button');
+    save.type = 'submit';
+    save.id = 'tabRoleSaveBtn';
+    save.className = 'btn btn-primary btn-sm tab-role-save';
+    save.textContent = state.tabRoleSaving ? '저장 중…' : '저장';
+    save.disabled = Boolean(state.tabRoleSaving);
+    foot.append(err, save);
+
+    form.append(head, grid, foot);
+    li.append(form);
+    return li;
+  }
+
+  async function handleTabRoleSubmit(event) {
+    const form = event.target;
+    if (!form || !form.dataset || !form.dataset.tabRoleForm) return;
+    event.preventDefault();
+    if (!ensureActiveSession()) return;
+    if (!isAdminUser()) {
+      toast(tabRoleFailureMessage('forbidden'), 'error');
+      return;
+    }
+    if (state.tabRoleSaving) return;
+    const key = form.dataset.tabRoleForm;
+    const errEl = form.querySelector('[data-tab-role-error]');
+    const fail = (msg) => { if (errEl) errEl.textContent = msg; };
+    if (errEl) errEl.textContent = '';
+    const readSel = form.querySelector('#tabRoleReadSel');
+    const writeSel = form.querySelector('#tabRoleWriteSel');
+    const commentSel = form.querySelector('#tabRoleCommentSel');
+    const readRole = validRole(readSel ? readSel.value : '', true);
+    const writeRole = validRole(writeSel ? writeSel.value : '', false);
+    const commentRole = validRole(commentSel ? commentSel.value : '', false);
+    if (!readRole || !writeRole || !commentRole) { fail(tabRoleFailureMessage('invalid_role')); return; }
+
+    const sess = state.session;
+    state.tabRoleSaving = true;
+    if ($('tabRoleSaveBtn')) { $('tabRoleSaveBtn').disabled = true; $('tabRoleSaveBtn').textContent = '저장 중…'; }
+    try {
+      const res = PREVIEW_MODE
+        ? await api.saveTabRoleAsAdmin(sess, key, readRole, writeRole, commentRole)
+        : await api.saveTabRoleAsAdmin(sess && sess.token, key, readRole, writeRole, commentRole);
+      if (!res || !res.ok) {
+        fail(tabRoleFailureMessage((res && res.reason) || 'unknown'));
+        return;
+      }
+      const entry = normalizeTabRoleEntry(Object.assign({}, res.role || {}, {
+        read_role: res.read_role || readRole,
+        write_role: res.write_role || writeRole,
+        comment_role: res.comment_role || commentRole
+      })) || { read_role: readRole, write_role: writeRole, comment_role: commentRole };
+      state.tabRoles = Object.assign({}, state.tabRoles, { [key]: entry });
+      state.tabRoleSaving = false;
+      refreshBoardViews();
+      renderFeed({ animate: false });
+      toast(`‘${labelOf(key)}’ 권한을 저장했어요 — 읽기 ${BT_ROLE_SHORT[entry.read_role] || entry.read_role} · 쓰기 ${BT_ROLE_SHORT[entry.write_role] || entry.write_role} · 댓글 ${BT_ROLE_SHORT[entry.comment_role] || entry.comment_role}`);
+    } catch (ex) {
+      console.warn('[사장님 톡] 고정 탭 권한을 저장하지 못했어요', ex);
+      fail(tabRoleFailureMessage(isSchemaMissingError(ex) ? 'db_setup' : 'network'));
+    } finally {
+      state.tabRoleSaving = false;
+      const btn = $('tabRoleSaveBtn');
+      if (btn) { btn.disabled = false; btn.textContent = '저장'; }
+    }
+  }
+
   function buildFixedBoardRow(name) {
     if (state.renamingKey === name) return buildBoardRenameRow(name, labelOf(name));
     const li = document.createElement('li');
@@ -11945,6 +12435,11 @@
     updateBoardRefreshState();
     fixedList.textContent = '';
     FIXED_TABS.forEach((name) => fixedList.append(buildFixedBoardRow(name)));
+    const tabRoleList = $('boardTabRoleList');
+    if (tabRoleList) {
+      tabRoleList.textContent = '';
+      tabRoleList.append(buildTabRoleRow('자료실'));
+    }
 
     const notice = $('boardNotice');
     if (notice) {
@@ -11954,6 +12449,9 @@
       }
       if (state.tabLabelsFallback) {
         notices.push('탭 이름 저장소(DB)가 아직 준비되지 않아 기본 이름으로 보여 주고 있어요. Supabase SQL Editor에서 boss-talk-tab-labels-migration.sql을 실행하면 이름 수정이 켜져요.');
+      }
+      if (state.tabRolesFallback) {
+        notices.push('고정 탭 권한 저장소(DB)를 불러오지 못해 기본값으로 보여 주고 있어요. Supabase SQL Editor에서 boss-talk-v2300-tab-roles-migration.sql을 실행해 주세요.');
       }
       if (state.boardError) notices.push(state.boardError);
       if (notices.length) {
@@ -12570,7 +13068,18 @@
      · 사이드바(#sbVer) · 푸터(#footerVersion) 버전 배지를 누르면 #patchNotesOverlay 모달이 열립니다. */
   const PATCH_NOTES = [
     {
-      version: '2.29.0', date: '2027-01-01', latest: true,
+      version: '2.30.0', date: '2027-01-01', latest: true,
+      title: '🔐 자료실 권한 · 🧑‍🍳 알바·직원 등급 · ✏️ 회원 닉네임 변경',
+      tags: ['권한', '등급', '회원관리'],
+      items: [
+        '🔐 자료실 접근 권한 — 자료실은 이제 읽기 권한 또는 쓰기 권한이 있는 회원에게만 보여요. 게시판 관리의 📁 자료실 (고정 탭)에서 읽기·글쓰기·댓글 등급을 고르고 저장하면 탭·배너·자료 올리기 버튼·필터 칩·글 목록이 바로 다시 계산돼요. 지금은 관리자만 볼 수 있게 저장돼 있어요.',
+        '🧑‍🍳 등급 2종 추가 — 알바 · 직원 등급이 생겼어요. 서열은 알바 < 직원 < 일반 < VIP < 관리자 순이고 회원 관리·게시판 관리·자료실 권한의 등급 선택에 모두 들어가요.',
+        '✏️ 회원 닉네임 변경 — 회원 관리의 ✏️ 닉네임 버튼으로 회원의 표시 닉네임(1~20자)을 바꿀 수 있어요. 바꾸면 그 회원이 쓴 글과 댓글의 닉네임도 함께 바뀌고, 그 회원이 새로고침하면 바로 새 닉네임으로 보여요.',
+        '📁 메모의 별명은 관리자에게만 보이는 관리자 별명으로 그대로 유지되고, 회원 표시 닉네임과는 따로예요.',
+      ],
+    },
+    {
+      version: '2.29.0', date: '2027-01-01', latest: false,
       title: '💰 급여 계좌 · 가불/선지급 · 📅 공휴일 자동 표시 · 📋 패치노트',
       tags: ['급여', '달력', '패치노트'],
       items: [
@@ -14682,6 +15191,8 @@
     listBox.hidden = platformOnly || storeOnly || reviewOnly || trashOnly;
     if (storeOnly || reviewOnly || trashOnly) {
       empty.hidden = true;
+      // v2.30.0: 패널만 있는 탭(리뷰 자동 답글 등)에서는 개수 문구를 비웁니다 (불러오는 중… 잔상 방지)
+      if (countEl) countEl.textContent = '';
       if (trashOnly) renderTrash();
       return;
     }
@@ -14997,7 +15508,21 @@
   async function refreshSessionRoleFromServer() {
     if (PREVIEW_MODE) return;
     const s = state.session;
-    if (!s || !s.token || isOwnerId(s.userId)) return;
+    if (!s || !s.token) return;
+    // v2.30.0: 로그인한 본인 프로필(닉네임·등급) — 관리자가 닉네임·등급을 바꾼 뒤 새로고침만으로 반영
+    try {
+      const prof = await api.getMyProfileAs(s.token);
+      if (!state.session || state.session.token !== s.token) return;
+      if (prof && prof.ok) {
+        const nextNick = prof.nickname || state.session.nickname;
+        const nextRole = isOwnerId(s.userId) ? 'admin' : normalizeRole(prof.role || state.session.role);
+        if (nextNick !== state.session.nickname || nextRole !== state.session.role) {
+          setSession(Object.assign({}, state.session, { nickname: nextNick, role: nextRole }));
+        }
+        return;
+      }
+    } catch (e) { /* RPC 미적용 시 아래 기존 경로 */ }
+    if (isOwnerId(s.userId)) return;
     // 1) get_my_role RPC(등급제 마이그레이션 후): 로그인 토큰의 현재 등급(admin/vip/member)을 그대로 반영
     const my = await api.getMyRole(s.token);
     if (!state.session || state.session.token !== s.token) return;
@@ -16021,7 +16546,7 @@
     const role = currentRole();
     const roleText = role === 'admin'
       ? (isOwnerId(state.session.userId) ? '최고 관리자' : '관리자')
-      : role === 'vip' ? 'VIP' : '일반 회원';
+      : roleDisplayName(role);
     const nameEl = $('sbUserName');
     const roleEl = $('sbUserRole');
     const avEl = $('sbUserAvatar');
@@ -16226,6 +16751,13 @@
       cats = filtered.filter((c) => c !== '자료실').concat(filtered.filter((c) => c === '자료실'));
     }
     const wrapEl = $('chipsWrap');
+    // v2.30.0: 칩으로 보여 줄 게시판이 하나도 없으면(예: 알바·직원 등) 빈 칩 줄을 숨깁니다
+    if (!cats.length) {
+      if (wrapEl) wrapEl.hidden = true;
+      updateWriteLabels();
+      renderNavigation();
+      return;
+    }
     if (wrapEl) wrapEl.hidden = false;
     cats.forEach((cat) => {
       const label = labelOf(cat);
@@ -22630,7 +23162,23 @@
           requestKickAccount(userId, btn.dataset.nickname || '');
         } else if (action === 'sub-save' || action === 'sub-extend' || action === 'sub-expire') {
           await handleSubscriptionAction(action, btn);
+        } else if (action === 'nickname-edit') {
+          state.adminNickEditing = state.adminNickEditing === userId ? null : userId;
+          if (state.adminNickEditing) state.adminNoteEditing = null;
+          renderRoleList();
+          if (state.adminNickEditing) {
+            setTimeout(() => {
+              const inp = document.querySelector(`[data-admin-nick-input="${userId}"]`);
+              if (inp) { inp.focus({ preventScroll: true }); try { inp.select(); } catch (e) { /* 무시 */ } }
+            }, 40);
+          }
+        } else if (action === 'nick-cancel') {
+          state.adminNickEditing = null;
+          renderRoleList();
+        } else if (action === 'nick-save') {
+          submitAdminNickname(userId, btn.dataset.nickname || '');
         } else if (action === 'note-edit') {
+          state.adminNickEditing = null;
           state.adminNoteEditing = state.adminNoteEditing === userId ? null : userId;
           renderRoleList();
         } else if (action === 'note-cancel') {
@@ -23030,6 +23578,7 @@
     if (boardOverlayEl) {
       boardOverlayEl.addEventListener('submit', handleBoardRenameSubmit);
       boardOverlayEl.addEventListener('submit', handleBoardSettingsSubmit);
+      boardOverlayEl.addEventListener('submit', handleTabRoleSubmit);
       boardOverlayEl.addEventListener('input', (event) => {
         const t = event.target;
         if (!t || !t.classList || !t.classList.contains('board-rename-input')) return;
@@ -23591,6 +24140,8 @@
     applyHomeLayout();
     const homeLayoutBtnEl = $('homeLayoutBtn');
     if (homeLayoutBtnEl) homeLayoutBtnEl.addEventListener('click', toggleHomeLayoutPanel);
+    // v2.30.0: 고정 탭 권한(자료실 등)을 먼저 불러온 뒤 역할별 화면을 맞춥니다
+    await loadTabRoles();
     applyRoleView({ resetCategory: true });
     updateCounters();
     updateResourceCounters();
@@ -23617,8 +24168,8 @@
     // 저장된 자동 로그인의 24시간이 지났으면 로그인 모달 + 안내 토스트
     if (autoExpired) setTimeout(() => handleAutoLoginExpired(), 300);
 
-    // Supabase 모드: 저장된 세션이 일반 회원이면 서버 기준으로 관리자 승격 여부 확인
-    if (state.session && state.session.role !== 'admin') {
+    // Supabase 모드: 저장된 세션의 현재 등급·닉네임을 서버 기준으로 확인 (관리자 변경·닉네임 변경 반영)
+    if (state.session) {
       refreshSessionRoleFromServer();
     }
 
@@ -23677,6 +24228,14 @@
     boardFallback: () => state.boardFallback,
     loadBoards: () => loadBoards({ spinner: true }),
     tabLabels: () => Object.assign({}, state.tabLabels),
+    tabRoles: () => Object.assign({}, state.tabRoles),
+    reloadTabRoles: () => loadTabRoles(),
+    boardReadRole: (cat) => boardReadRole(cat),
+    boardWriteRole: (cat) => boardWriteRole(cat),
+    boardCommentRole: (cat) => boardCommentRole(cat),
+    canAccessCategory: (cat) => canAccessCategory(cat),
+    defaultCategory: () => defaultCategoryForRole(currentRole()),
+    hasContentTabs: () => hasContentTabsForRole(currentRole()),
     labelOf: (key) => labelOf(key),
     tabLabelsFallback: () => state.tabLabelsFallback,
     dashboardStatus: () => state.dashboardStatus,
