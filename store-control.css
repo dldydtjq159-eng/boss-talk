@@ -1438,3 +1438,89 @@
   background: #FEE2E2; border-color: #FCA5A5; color: #B91C1C;
 }
 
+
+/* =========================================================
+   v2.33.0 — 🔎 품절 칩 이동 · 🔄 새로고침(실제 반영 확인)
+   ========================================================= */
+button.sc-sum-btn {
+  font-family: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 120ms ease, filter 120ms ease, border-color 120ms ease, background 120ms ease;
+}
+button.sc-sum-btn:hover { filter: brightness(1.12); border-color: color-mix(in srgb, var(--gold) 46%, var(--line)); }
+button.sc-sum-btn:active { transform: scale(0.96); }
+button.sc-sum-btn:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+button.sc-sum-btn.is-pending:hover { border-color: color-mix(in srgb, var(--amber) 60%, var(--line)); }
+
+.sc-mini-btn--refresh {
+  border-color: color-mix(in srgb, var(--gold) 42%, var(--line));
+  background: rgba(245, 199, 106, 0.13);
+  color: var(--gold);
+}
+:root[data-theme="light"] .sc-mini-btn--refresh { background: #FDF2DB; color: #92590A; border-color: #E7C98A; }
+.sc-mini-btn:disabled { opacity: 0.6; cursor: default; transform: none; }
+.sc-mini-btn--refresh.is-loading { opacity: 0.75; cursor: progress; }
+
+.sc-so-refresh-status {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-weight: 800;
+  line-height: 1.45;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.sc-so-refresh-status[hidden] { display: none; }
+.sc-so-refresh-status.is-done {
+  border-color: color-mix(in srgb, var(--ok) 42%, var(--line));
+  background: var(--ok-soft);
+  color: var(--ok);
+  animation: scRefreshPop 0.5s ease;
+}
+.sc-so-refresh-status.is-pending {
+  border-color: color-mix(in srgb, var(--amber) 40%, var(--line));
+  background: var(--amber-soft);
+  color: var(--amber-ink);
+}
+.sc-so-refresh-status.is-latest {
+  border-color: var(--line);
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.sc-so-refresh-status.is-error {
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--line));
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+@keyframes scRefreshPop {
+  0% { transform: scale(0.985); filter: brightness(1.25); }
+  100% { transform: scale(1); filter: none; }
+}
+
+/* 칩 클릭으로 이동한 품절 행 1.9초 강조 */
+@keyframes scJumpFlash {
+  0% { background: rgba(245, 199, 106, 0.46); box-shadow: inset 4px 0 0 var(--gold); }
+  55% { background: rgba(245, 199, 106, 0.26); box-shadow: inset 4px 0 0 var(--gold); }
+  100% { background: transparent; box-shadow: inset 4px 0 0 transparent; }
+}
+.sc-so-row.is-jump-target {
+  animation: scJumpFlash 1.8s ease-out;
+  scroll-margin-top: 90px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sc-so-row.is-jump-target {
+    animation: none;
+    background: rgba(245, 199, 106, 0.24);
+    box-shadow: inset 4px 0 0 var(--gold);
+  }
+  .sc-so-refresh-status.is-done { animation: none; }
+}
+
+/* 📢 품절 메뉴 한눈 모음 — 누르면 해당 항목으로 이동 */
+.sc-digest-item.is-jumpable { cursor: pointer; transition: border-color 120ms ease, background 120ms ease; }
+.sc-digest-item.is-jumpable:hover { border-color: color-mix(in srgb, var(--gold) 46%, var(--line)); }

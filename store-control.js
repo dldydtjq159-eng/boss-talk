@@ -45,6 +45,17 @@
        - 📢 품절 메뉴 한눈 모음(#scSoldOutDigest): soldOutMenus/soldOutOptions 의 현재 품절 항목 모음.
        - ⏳ 품절 자동 해제 시각(payload.soldOutUntil[shopId][메뉴명] = 'YYYY-MM-DDTHH:mm' 선택 필드):
          HH:MM 자동 해제·남은 시간 표시, 기한이 지나면 '기한 지남' 강조(자동으로 지우지 않음).
+   · v2.33.0 추가 (메뉴·옵션 품절 사용성)
+       - 🔎 품절 요약 칩(품절 메뉴 N · 품절 옵션 N · 적용 대기 N건)을 <button> 으로 만들어 누르면
+         해당 모드로 전환하고 그 항목 행으로 스크롤 이동 + 1.9초 강조(performSoldOutJump).
+         현재 매장 필터·검색어 때문에 안 보이면 검색어를 비우고 '전체 N곳'으로 자동 전환.
+         0개면 이동 없이 토스트('품절된 메뉴가 없어요' 등). 같은 칩을 다시 누르면 다음 항목으로 순환.
+         📢 품절 메뉴 한눈 모음(#scSoldOutDigest)의 항목을 눌러도 같은 이동 헬퍼로 이동.
+       - 🔄 새로고침(#scSoRefresh): 저장 안 된 변경(자동 저장 디바운스 포함)을 먼저 flush 한 뒤
+         get_store_controls_as_admin 을 다시 읽어 최신 soldOutMenus/Options·appliedSoldOutMenus/Options 반영.
+         결과를 #scSoRefreshStatus 한 줄 + 토스트로 안내:
+         ✅ 방금 바뀐 N건이 실제로 반영됐어요! / ⏳ 아직 반영 대기 N건 — 5분 자동 반영 후 다시 눌러 확인해 주세요 /
+         최신 상태예요 — 적용 대기 없음 / 실패 시 현재 화면 유지 + 실패 토스트.
    ========================================================= */
 (function () {
   'use strict';
@@ -133,6 +144,8 @@
     soUi: { store: 'all', mode: 'menus', query: '', expanded: {} },
     soRowRefs: null,
     soStoreRefs: null,
+    soJump: null,        // v2.33.0 칩 클릭 순환 위치 { kind, key }
+    soJumpTimer: null,
     digestSig: '',
     sched: { loaded: false, loading: false, loadedFor: null, error: '', local: false, busy: false, upcoming: [], recent: [] }, // v2.26.0 ⏰ 예약
     refs: null
@@ -150,6 +163,9 @@
     force: false,     // v2.16.1: isDirty() 가 false 여도 한 번 저장 (전체 마감 등)
     gen: 0
   };
+
+  /* v2.33.0 🔄 새로고침 상태 (실제 반영 확인) */
+  var soRefresh = { busy: false, last: null };
 
   function storeCount() { return STORES.length; }
 
@@ -2074,7 +2090,7 @@
 
   /* ===================== 품절 동작 ===================== */
   function revertSoldOut() {
-    if (!state.draft || !state.saved || state.saving) return;
+    if (!state.draft || !state.saved || state.saving || soRefresh.busy) return;
     var baseM = state.saved.appliedSoldOutMenus || {};
     var baseO = state.saved.appliedSoldOutOptions || {};
     var diff = diffSoldOut(state.draft.soldOutMenus, state.draft.soldOutOptions, baseM, baseO);
@@ -2082,6 +2098,7 @@
     state.draft.soldOutMenus = clone(baseM);
     state.draft.soldOutOptions = clone(baseO);
     pruneSoldOutUntil();
+    clearSoRefreshStatus();
     renderSoldOutPanel();
     renderStatusBits();
     renderSoldOutDigest();
@@ -2098,7 +2115,7 @@
   }
 
   function soldOutAllOn() {
-    if (!state.draft || state.saving) return;
+    if (!state.draft || state.saving || soRefresh.busy) return;
     var cat = getCatalog();
     if (!cat) return;
     var mode = state.soUi.mode;
@@ -2126,6 +2143,7 @@
     });
     if (!changed) { notify('보이는 항목이 이미 모두 판매중이에요.'); return; }
     pruneSoldOutUntil();
+    clearSoRefreshStatus();
     renderSoldOutPanel();
     renderStatusBits();
     renderSoldOutDigest();
@@ -2258,8 +2276,10 @@
                 '<div class="sc-so-actions">',
                   '<button type="button" class="sc-mini-btn sc-mini-btn--ok" id="scSoAllOn" title="지금 보이는 항목을 모두 판매중으로">전체 판매중</button>',
                   '<button type="button" class="sc-mini-btn sc-mini-btn--warn" id="scSoRevert" title="품절 변경을 마지막 반영 상태로 되돌리기">변경 되돌리기</button>',
+                  '<button type="button" class="sc-mini-btn sc-mini-btn--refresh" id="scSoRefresh" title="서버에서 최신 품절 상태를 다시 불러와 실제 반영됐는지 확인">🔄 새로고침</button>',
                 '</div>',
               '</div>',
+              '<p class="sc-so-refresh-status" id="scSoRefreshStatus" role="status" aria-live="polite" hidden></p>',
               '<div class="sc-search-wrap">',
                 '<span class="sc-search-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span>',
                 '<input id="scSoSearch" class="sc-so-search" type="search" placeholder="메뉴·옵션 이름 검색" autocomplete="off" aria-label="메뉴·옵션 이름 검색" enterkeyhint="search">',
@@ -2359,6 +2379,8 @@
       soModeOptions: q('scSoModeOptions'),
       soAllOn: q('scSoAllOn'),
       soRevert: q('scSoRevert'),
+      soRefresh: q('scSoRefresh'),
+      soRefreshStatus: q('scSoRefreshStatus'),
       soSearch: q('scSoSearch'),
       soSearchClear: q('scSoSearchClear'),
       soChips: q('scSoChips'),
@@ -2687,6 +2709,22 @@
     refs.soModeOptions.addEventListener('click', function () { setSoMode('options'); });
     refs.soAllOn.addEventListener('click', soldOutAllOn);
     refs.soRevert.addEventListener('click', revertSoldOut);
+    refs.soRefresh.addEventListener('click', function () { refreshSoldOutFromServer(); });
+    /* v2.33.0 🔎 요약 칩(품절 메뉴/품절 옵션/적용 대기) 클릭 → 해당 항목으로 이동 */
+    refs.soSummary.addEventListener('click', function (ev) {
+      var t = ev.target;
+      var btn = t && t.closest ? t.closest('[data-sc-so-jump]') : null;
+      if (!btn) return;
+      onSoldOutChipJump(btn.getAttribute('data-sc-so-jump'));
+    });
+    /* v2.33.0 📢 품절 메뉴 한눈 모음 항목 클릭 → 해당 항목으로 이동 */
+    if (refs.digestList) refs.digestList.addEventListener('click', function (ev) {
+      var t = ev.target;
+      if (t && t.closest && t.closest('input, button, select, textarea, label')) return;
+      var item = t && t.closest ? t.closest('.sc-digest-item') : null;
+      if (!item) return;
+      onDigestItemJump(item.getAttribute('data-digest-key'));
+    });
     refs.soSearch.addEventListener('input', function () {
       state.soUi.query = refs.soSearch.value || '';
       refs.soSearchClear.hidden = !state.soUi.query;
@@ -2794,21 +2832,25 @@
       Object.keys(og).forEach(function (gid) { oCount += (og[gid] || []).length; });
     });
 
-    var c1 = document.createElement('span');
-    c1.className = 'sc-sum';
-    c1.innerHTML = '품절 메뉴 <b>' + mCount + '</b>';
-    var c2 = document.createElement('span');
-    c2.className = 'sc-sum';
-    c2.innerHTML = '품절 옵션 <b>' + oCount + '</b>';
-    r.soSummary.appendChild(c1);
-    r.soSummary.appendChild(c2);
+    function jumpChip(kind, cls, html, label, title) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'sc-sum sc-sum-btn' + (cls ? ' ' + cls : '');
+      b.setAttribute('data-sc-so-jump', kind);
+      b.setAttribute('aria-label', label);
+      b.title = title;
+      b.innerHTML = html;
+      return b;
+    }
+    r.soSummary.appendChild(jumpChip('menus', '', '품절 메뉴 <b>' + mCount + '</b>',
+      '품절 메뉴 ' + mCount + '개 — 눌러서 품절 메뉴로 이동', '눌러서 첫 품절 메뉴로 이동 · 다시 누르면 다음 품절 메뉴'));
+    r.soSummary.appendChild(jumpChip('options', '', '품절 옵션 <b>' + oCount + '</b>',
+      '품절 옵션 ' + oCount + '개 — 눌러서 품절 옵션으로 이동', '눌러서 첫 품절 옵션으로 이동 · 다시 누르면 다음 품절 옵션'));
 
     var pend = pendingInfo();
     if (pend.soldOut > 0) {
-      var c3 = document.createElement('span');
-      c3.className = 'sc-sum is-pending';
-      c3.innerHTML = '적용 대기 <b>' + pend.soldOut + '</b>건';
-      r.soSummary.appendChild(c3);
+      r.soSummary.appendChild(jumpChip('pending', 'is-pending', '적용 대기 <b>' + pend.soldOut + '</b>건',
+        '적용 대기 ' + pend.soldOut + '건 — 눌러서 첫 적용 대기 항목으로 이동', '눌러서 첫 적용 대기 항목으로 이동'));
     }
     if (isDirty()) {
       var c4 = document.createElement('span');
@@ -2816,6 +2858,284 @@
       c4.textContent = dirtyLabel();
       r.soSummary.appendChild(c4);
     }
+  }
+
+  /* ===================== v2.33.0 🔎 품절 칩 클릭 → 해당 메뉴·옵션으로 이동 ===================== */
+  var SO_EMPTY_MSG = { menus: '품절된 메뉴가 없어요.', options: '품절된 옵션이 없어요.', pending: '적용 대기 중인 항목이 없어요.' };
+
+  function collectSoldOutTargets(kind) {
+    var cat = getCatalog();
+    var out = [];
+    if (!cat || !state.draft) return out;
+    cat.stores.forEach(function (st) {
+      var sid = String(st.shopId);
+      if (kind === 'menus' || kind === 'pending') {
+        (st.menus || []).forEach(function (m) {
+          var so = isMenuSoldOut(sid, m.name);
+          var ap = isMenuAppliedSoldOut(sid, m.name);
+          if (kind === 'menus' ? so : (so !== ap)) {
+            out.push({ kind: 'menu', shopId: sid, gid: '', name: m.name, key: 'menu|' + sid + '|' + m.name });
+          }
+        });
+      }
+      if (kind === 'options' || kind === 'pending') {
+        (st.optionGroups || []).forEach(function (g) {
+          (g.options || []).forEach(function (o) {
+            var so2 = isOptionSoldOut(sid, g.id, o.name);
+            var ap2 = isOptionAppliedSoldOut(sid, g.id, o.name);
+            if (kind === 'options' ? so2 : (so2 !== ap2)) {
+              out.push({ kind: 'option', shopId: sid, gid: g.id, name: o.name, key: 'option|' + sid + '|' + g.id + '|' + o.name });
+            }
+          });
+        });
+      }
+    });
+    return out;
+  }
+
+  function targetMatchesFilter(it, storeFilter, query) {
+    if (storeFilter !== 'all' && String(it.shopId) !== String(storeFilter)) return false;
+    if (!query) return true;
+    var st = catalogStore(it.shopId);
+    if (it.kind === 'menu') {
+      var grp = '';
+      if (st) {
+        for (var i = 0; i < (st.menus || []).length; i++) {
+          if (st.menus[i].name === it.name) { grp = st.menus[i].group || ''; break; }
+        }
+      }
+      return ((it.name || '') + ' ' + grp).toLowerCase().indexOf(query) !== -1;
+    }
+    if ((it.name || '').toLowerCase().indexOf(query) !== -1) return true;
+    var g = catalogOptionGroup(it.shopId, it.gid);
+    return !!(g && g.name.toLowerCase().indexOf(query) !== -1);
+  }
+
+  function highlightSoldOutRow(row) {
+    if (!row) return;
+    if (state.soJumpTimer) { clearTimeout(state.soJumpTimer); state.soJumpTimer = null; }
+    if (state.refs && state.refs.soList) {
+      var olds = state.refs.soList.querySelectorAll('.is-jump-target');
+      for (var i = 0; i < olds.length; i++) olds[i].classList.remove('is-jump-target');
+    }
+    row.classList.remove('is-jump-target');
+    void row.offsetWidth; // 애니메이션 재시작
+    row.classList.add('is-jump-target');
+    state.soJumpTimer = setTimeout(function () {
+      state.soJumpTimer = null;
+      row.classList.remove('is-jump-target');
+    }, 1900);
+  }
+
+  /* kind: 'menus' | 'options' | 'pending' · explicitKey: 특정 행 키(모음 클릭) */
+  function performSoldOutJump(kind, explicitKey) {
+    if (!state.refs || !state.draft || !state.saved) return false;
+    var all = collectSoldOutTargets(kind);
+    if (!all.length) {
+      notify(SO_EMPTY_MSG[kind] || '항목이 없어요.');
+      return false;
+    }
+    var query = String(state.soUi.query || '').trim().toLowerCase();
+    var filter = state.soUi.store;
+    var candidates = all.filter(function (it) { return targetMatchesFilter(it, filter, query); });
+    var resetFilter = false;
+    if (!candidates.length) {
+      query = ''; filter = 'all'; resetFilter = true; candidates = all;
+    }
+    var idx = 0;
+    if (explicitKey) {
+      var hit = -1;
+      for (var a = 0; a < candidates.length; a++) if (candidates[a].key === explicitKey) { hit = a; break; }
+      if (hit === -1) {
+        query = ''; filter = 'all'; resetFilter = true; candidates = all;
+        for (var b = 0; b < all.length; b++) if (all[b].key === explicitKey) { hit = b; break; }
+      }
+      if (hit === -1) { notify(SO_EMPTY_MSG[kind] || '항목이 없어요.'); return false; }
+      idx = hit;
+    } else if (state.soJump && state.soJump.kind === kind && state.soJump.key) {
+      var prev = -1;
+      for (var c = 0; c < candidates.length; c++) if (candidates[c].key === state.soJump.key) { prev = c; break; }
+      if (prev !== -1) idx = (prev + 1) % candidates.length;
+    }
+    var target = candidates[idx];
+    var wantMode = target.kind === 'option' ? 'options' : 'menus';
+    if (resetFilter) {
+      state.soUi.query = '';
+      state.soUi.store = 'all';
+      if (state.refs.soSearch) state.refs.soSearch.value = '';
+      if (state.refs.soSearchClear) state.refs.soSearchClear.hidden = true;
+    }
+    state.soUi.mode = wantMode;
+    if (target.kind === 'option') state.soUi.expanded[target.shopId + ':' + target.gid] = true;
+    renderSoldOutMode();
+    renderSoldOutPanel();
+    var ref = state.soRowRefs && state.soRowRefs[target.key];
+    if (!ref || !ref.row) {
+      notify(SO_EMPTY_MSG[kind] || '항목이 없어요.');
+      return false;
+    }
+    state.soJump = { kind: kind, key: target.key };
+    try { ref.row.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+    catch (err) { try { ref.row.scrollIntoView(); } catch (e2) { /* 무시 */ } }
+    highlightSoldOutRow(ref.row);
+    return true;
+  }
+
+  function onSoldOutChipJump(kind) {
+    if (!state.draft || !state.saved) return;
+    if (kind !== 'menus' && kind !== 'options' && kind !== 'pending') return;
+    if (state.subtab !== 'soldout') setSubtab('soldout');
+    performSoldOutJump(kind, '');
+  }
+
+  function onDigestItemJump(key) {
+    if (!state.draft || !state.saved || !key) return;
+    var parts = key.split('|');
+    var kind = parts[0] === 'option' ? 'options' : 'menus';
+    if (state.subtab !== 'soldout') setSubtab('soldout');
+    performSoldOutJump(kind, key);
+  }
+
+  /* ===================== v2.33.0 🔄 새로고침 — 실제 반영 여부 확인 ===================== */
+  function clearSoRefreshStatus() {
+    if (!state.refs || !state.refs.soRefreshStatus) return;
+    var el = state.refs.soRefreshStatus;
+    el.hidden = true;
+    el.textContent = '';
+    el.className = 'sc-so-refresh-status';
+    el.removeAttribute('data-state');
+  }
+
+  function setSoRefreshStatus(kind, message) {
+    if (!state.refs || !state.refs.soRefreshStatus) return;
+    var el = state.refs.soRefreshStatus;
+    el.hidden = false;
+    el.className = 'sc-so-refresh-status is-' + kind;
+    el.setAttribute('data-state', kind);
+    el.textContent = message;
+  }
+
+  function setSoRefreshBusy(busy) {
+    soRefresh.busy = Boolean(busy);
+    if (!state.refs || !state.refs.soRefresh) return;
+    var btn = state.refs.soRefresh;
+    btn.disabled = Boolean(busy);
+    btn.classList.toggle('is-loading', Boolean(busy));
+    btn.setAttribute('aria-busy', busy ? 'true' : 'false');
+    btn.textContent = busy ? '🔄 불러오는 중…' : '🔄 새로고침';
+  }
+
+  function waitSavingIdle() {
+    return new Promise(function (resolve) {
+      var tries = 0;
+      (function poll() {
+        if ((!state.saving && !auto.inflight) || tries++ > 240) return resolve();
+        setTimeout(poll, 50);
+      })();
+    });
+  }
+
+  /* 새로고침 전에 아직 저장 안 된 변경(자동 저장 디바운스 대기 포함)을 먼저 저장 — 변경 유실 방지 */
+  function flushBeforeSoRefresh() {
+    if (auto.timer) { clearTimeout(auto.timer); auto.timer = null; }
+    return waitSavingIdle().then(function () {
+      if (auto.timer) { clearTimeout(auto.timer); auto.timer = null; }
+      if (!isDirty() && !auto.force) return { ok: true, saved: false };
+      var invalid = validateDraft();
+      if (invalid) {
+        auto.status = 'hold';
+        auto.hold = invalid;
+        renderAutosaveBar();
+        return { ok: false, reason: 'hold', message: invalid };
+      }
+      return runAutosave().then(function () {
+        if (auto.status === 'error') return { ok: false, reason: 'error', message: auto.error || '저장하지 못했어요.' };
+        if (auto.status === 'hold') return { ok: false, reason: 'hold', message: auto.hold || '저장할 수 없는 값이 있어요.' };
+        if (isDirty()) return { ok: false, reason: 'dirty', message: '저장이 끝나지 않았어요.' };
+        return { ok: true, saved: true };
+      });
+    });
+  }
+
+  function fetchLatestControlPayload() {
+    var c = state.ctx || {};
+    var isPreview = typeof c.isPreview === 'function' && c.isPreview();
+    if (isPreview || state.storage === 'local') {
+      return new Promise(function (resolve) { resolve(normalizePayload(readLocal())); });
+    }
+    var token = sessionToken();
+    if (!token) return Promise.reject(new Error('forbidden'));
+    return rpc(RPC_GET, { p_token: token }).then(function (res) {
+      if (!res || res.ok !== true) {
+        throw new Error((res && res.reason === 'forbidden') ? 'forbidden' : 'load_failed');
+      }
+      var payload = normalizePayload(res.payload);
+      if (!payload.savedAt && res.updated_at) payload.savedAt = res.updated_at;
+      return payload;
+    });
+  }
+
+  function refreshSoldOutFromServer() {
+    if (!state.admin || !state.refs || !state.draft || !state.saved) return Promise.resolve(false);
+    if (soRefresh.busy || state.loading) return Promise.resolve(false);
+    setSoRefreshBusy(true);
+    var beforeSoldOut = 0;
+    var draftAtRequest = '';
+    return flushBeforeSoRefresh().then(function (fl) {
+      if (!fl.ok) {
+        var fm = fl.reason === 'hold'
+          ? ('저장할 수 없는 값이 있어 새로고침하지 않았어요 — ' + (fl.message || '입력값을 확인해 주세요.'))
+          : ('자동 저장에 실패해 새로고침하지 않았어요 — ' + (fl.message || '잠시 후 다시 시도해 주세요.'));
+        soRefresh.last = { ok: false, kind: 'error', before: null, after: null, message: fm, at: Date.now() };
+        setSoRefreshBusy(false);
+        setSoRefreshStatus('error', '❌ ' + fm);
+        notify(fm, 'error');
+        return false;
+      }
+      beforeSoldOut = pendingInfo().soldOut;
+      draftAtRequest = draftKey(state.draft);
+      return fetchLatestControlPayload().then(function (payload) {
+        var sameDraft = draftKey(state.draft) === draftAtRequest;
+        state.saved = payload;
+        if (sameDraft) state.draft = clone(payload);
+        state.loaded = true;
+        state.loadError = '';
+        if (sameDraft) {
+          auto.force = false;
+          if (payload.savedAt) auto.savedAt = payload.savedAt;
+          auto.status = auto.savedAt ? 'saved' : 'idle';
+        } else {
+          scheduleAutosave();
+        }
+        renderAll();
+        var afterPend = pendingInfo().soldOut;
+        var kind, msg;
+        if (afterPend === 0 && beforeSoldOut > 0) {
+          kind = 'done';
+          msg = '✅ 방금 바뀐 ' + beforeSoldOut + '건이 실제로 반영됐어요!';
+        } else if (afterPend > 0) {
+          kind = 'pending';
+          msg = '⏳ 아직 반영 대기 ' + afterPend + '건 — 5분 자동 반영 후 다시 눌러 확인해 주세요';
+        } else {
+          kind = 'latest';
+          msg = '최신 상태예요 — 적용 대기 없음';
+        }
+        soRefresh.last = { ok: true, kind: kind, before: beforeSoldOut, after: afterPend, message: msg, at: Date.now() };
+        setSoRefreshBusy(false);
+        setSoRefreshStatus(kind, msg);
+        notify(msg);
+        return true;
+      });
+    }).catch(function (err) {
+      var em = (err && err.message === 'forbidden')
+        ? '관리자 로그인이 만료돼 새로고침하지 못했어요.'
+        : '새로고침 실패 — 네트워크를 확인하고 다시 시도해 주세요.';
+      soRefresh.last = { ok: false, kind: 'error', before: null, after: null, message: em, at: Date.now() };
+      setSoRefreshBusy(false);
+      setSoRefreshStatus('error', '❌ ' + em);
+      notify(em, 'error');
+      return false;
+    });
   }
 
   function updateStoreHeadCount(shopId) {
@@ -2921,6 +3241,7 @@
   }
 
   function refreshSoldOutRow(kind, shopId, gid, name) {
+    clearSoRefreshStatus(); // v2.33.0 변경 후에는 이전 새로고침 결과 문구를 지움
     var key = kind + '|' + shopId + (kind === 'option' ? '|' + gid : '') + '|' + name;
     var ref = state.soRowRefs && state.soRowRefs[key];
     if (!ref) return;
@@ -2995,7 +3316,7 @@
         soldOut: soldOut,
         pending: pending,
         onToggle: function () {
-          if (!state.draft || state.saving) return;
+          if (!state.draft || state.saving || soRefresh.busy) return;
           setOptionSoldOut(shopId, g.id, o.name, !isOptionSoldOut(shopId, g.id, o.name));
           refreshSoldOutRow('option', shopId, g.id, o.name);
           updateOptGroupCountEl(cnt, shopId, g.id, options);
@@ -3075,7 +3396,7 @@
               soldOut: soldOut,
               pending: pending,
               onToggle: function () {
-                if (!state.draft || state.saving) return;
+                if (!state.draft || state.saving || soRefresh.busy) return;
                 setMenuSoldOut(sid, m.name, !isMenuSoldOut(sid, m.name));
                 refreshSoldOutRow('menu', sid, '', m.name);
                 renderStatusBits();
@@ -3240,6 +3561,12 @@
       row.setAttribute('data-digest-kind', it.kind);
       row.setAttribute('data-digest-shop', it.shopId);
       row.setAttribute('data-digest-name', it.name);
+      /* v2.33.0 누르면 해당 품절 항목 행으로 이동 */
+      row.setAttribute('data-digest-key', it.kind === 'option'
+        ? ('option|' + it.shopId + '|' + it.gid + '|' + it.name)
+        : ('menu|' + it.shopId + '|' + it.name));
+      row.classList.add('is-jumpable');
+      row.title = '누르면 해당 항목으로 이동해요';
       var head = document.createElement('div');
       head.className = 'sc-digest-item-head';
       var plat = document.createElement('span');
@@ -3762,7 +4089,7 @@
   }
 
   window.BOSS_STORE_CONTROL = {
-    version: '2.32.1',
+    version: '2.33.0',
     mount: mount,
     refreshAuth: refreshAuth,
     setTabActive: setTabActive,
@@ -3796,7 +4123,9 @@
         subtab: state.subtab,
         catalog: getCatalog() ? getCatalog().stores.length : 0,
         stores: storeCount(),
-        auto: autoStatus()
+        auto: autoStatus(),
+        refreshBusy: soRefresh.busy,
+        refreshLast: soRefresh.last ? clone(soRefresh.last) : null
       };
     },
     _test: {
@@ -3815,6 +4144,11 @@
       soldOutItems: function () { return currentSoldOutItems(); },
       untilInfo: function (shopId, name, ts) { return untilInfo(shopId, name, ts); },
       digestSignature: function () { return digestSignature(); },
+      soRefresh: function () { return { busy: soRefresh.busy, last: soRefresh.last ? clone(soRefresh.last) : null }; },
+      soJump: function () { return state.soJump ? clone(state.soJump) : null; },
+      soldOutTargets: function (kind) { return collectSoldOutTargets(kind || 'menus'); },
+      refresh: function () { return refreshSoldOutFromServer(); },
+      jump: function (kind, key) { return performSoldOutJump(kind, key || ''); },
       schedules: function () { return clone(state.sched); },
       nextSchedule: function () { return getNextSchedule(); },
       schedInput: function () { return defaultSchedInput(); },
