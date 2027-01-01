@@ -6928,3 +6928,130 @@ body.bt-mobile .pn-items li { font-size: 11px; }
   .role-seg-btn { padding: 0 7px; font-size: 10.5px; height: 32px; }
   .admin-nick-form .btn { flex: 1 1 auto; }
 }
+
+/* =========================================================
+   v2.31.0 ⏱️ 출퇴근 확인 팝업 · 💰 관리자 출퇴근·일당 한눈에
+   ========================================================= */
+/* ---------- ⏱️ 출퇴근 확인 팝업 (실수로 누르기 방지) ---------- */
+.att-confirm-dialog { width: min(360px, 100%); text-align: center; }
+.att-confirm-emoji {
+  display: inline-grid; place-items: center; width: 54px; height: 54px; margin-bottom: 4px;
+  border-radius: 16px; background: var(--amber-soft);
+  border: 1px solid color-mix(in srgb, var(--amber) 30%, transparent); font-size: 26px;
+}
+.att-confirm-dialog h2 { margin: 2px 0 10px; font-size: 18px; font-weight: 800; letter-spacing: -0.02em; color: var(--ink); }
+.att-confirm-time-box {
+  display: inline-flex; align-items: baseline; justify-content: center; gap: 8px;
+  padding: 7px 16px; border-radius: 12px;
+  background: var(--surface-2); border: 1px solid var(--line);
+}
+.att-confirm-time-k { font-size: 10.5px; font-weight: 800; color: var(--muted); white-space: nowrap; }
+.att-confirm-time { font-size: 22px; font-weight: 900; color: var(--ink); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; white-space: nowrap; }
+.att-confirm-memo {
+  margin: 10px auto 0; max-width: 100%; padding: 6px 10px; border-radius: 10px;
+  background: var(--surface-2); border: 1px dashed var(--line-strong);
+  font-size: 12px; font-weight: 700; color: var(--ink-2); overflow-wrap: anywhere; text-align: left;
+}
+.att-confirm-memo[hidden] { display: none !important; }
+.att-confirm-desc { margin: 10px 0 12px; font-size: 12px; line-height: 1.55; word-break: keep-all; }
+.att-confirm-dialog .dialog-actions { margin-top: 0; }
+.att-confirm-actions .btn { height: 46px; font-size: 14px; font-weight: 800; }
+#attConfirmOk.is-out { background: linear-gradient(135deg, #FBBF24, #F97316); color: #1A0B0D; }
+#attConfirmOk:disabled, #attConfirmCancel:disabled { opacity: 0.55; cursor: default; }
+
+/* ---------- 💰 관리자: 출퇴근·일당 한눈에 요약 표 ---------- */
+/* PC 에서는 요약 표가 넉넉히 보이도록 회원 관리 다이얼로그를 넓힙니다 (모바일 레이아웃은 그대로) */
+body:not(.bt-mobile) .role-dialog { width: min(900px, 100%); }
+.admin-pay-summary {
+  margin-top: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--surface-2); overflow: hidden;
+}
+.admin-pay-summary > summary {
+  display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap; padding: 11px 12px;
+  list-style: none; cursor: pointer; user-select: none;
+  font-size: 13px; font-weight: 800; color: var(--ink);
+}
+.admin-pay-summary > summary::-webkit-details-marker { display: none; }
+.admin-pay-summary-title { flex: 0 0 auto; white-space: nowrap; }
+.admin-pay-summary-sub {
+  flex: 1 1 auto; min-width: 0; text-align: right;
+  font-size: 10.5px; font-weight: 700; color: var(--muted);
+  font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+.admin-pay-summary > summary::after {
+  content: '▾'; flex: 0 0 auto; font-size: 12px; color: var(--muted); transition: transform 0.15s ease;
+}
+.admin-pay-summary[open] > summary::after { transform: rotate(180deg); }
+.admin-pay-summary-body { padding: 0 10px 10px; }
+.admin-pay-summary-nav { display: flex; align-items: center; gap: 6px; }
+.ap-sum-host { margin-top: 8px; }
+.ap-sum-state { padding: 16px 8px; text-align: center; font-size: 12px; color: var(--muted); }
+.ap-sum-state.is-error { color: var(--danger); }
+.ap-sum-scroll {
+  overflow-x: auto; -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--surface);
+}
+.ap-sum-table {
+  width: 100%; min-width: 660px; border-collapse: separate; border-spacing: 0;
+  font-size: 11.5px; font-variant-numeric: tabular-nums;
+}
+.ap-sum-table th, .ap-sum-table td {
+  padding: 7px 8px; border-bottom: 1px solid var(--line);
+  text-align: right; vertical-align: middle; white-space: nowrap;
+}
+.ap-sum-table thead th {
+  position: sticky; top: 0; z-index: 2;
+  background: var(--surface-3); font-size: 10.5px; font-weight: 800; color: var(--ink-2);
+}
+.ap-sum-table thead th:first-child { position: sticky; left: 0; z-index: 3; text-align: left; box-shadow: 1px 0 0 var(--line); }
+.ap-sum-table td { background: var(--surface); color: var(--ink-2); }
+.ap-sum-table td:first-child {
+  position: sticky; left: 0; z-index: 1; text-align: left;
+  background: var(--surface-2); box-shadow: 1px 0 0 var(--line);
+  white-space: normal; min-width: 132px; max-width: 210px;
+}
+.ap-sum-table tbody tr:last-child td { border-bottom: 0; }
+.ap-sum-row { cursor: pointer; }
+.ap-sum-row:hover td, .ap-sum-row:focus-visible td { background: var(--surface-3); }
+.ap-sum-row:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+.ap-sum-name-line { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.ap-sum-nick { font-size: 12px; font-weight: 800; color: var(--ink); overflow-wrap: anywhere; }
+.ap-sum-name-line .role-badge { height: 18px; padding: 0 6px; font-size: 9.5px; }
+.ap-sum-uid { display: block; margin-top: 1px; font-size: 10px; color: var(--muted); overflow-wrap: anywhere; }
+.ap-sum-status {
+  display: inline-flex; align-items: center; justify-content: center; gap: 3px;
+  height: 22px; padding: 0 7px; border-radius: 999px;
+  font-size: 10px; font-weight: 800; white-space: nowrap;
+  background: var(--surface-3); color: var(--muted);
+}
+.ap-sum-status.is-working { background: var(--ok-soft); color: var(--ok); }
+.ap-sum-status.is-done { background: var(--amber-soft); color: var(--amber-ink); }
+.ap-sum-status.is-before { background: var(--surface-3); color: var(--muted); }
+.ap-sum-status.is-unknown { background: transparent; color: var(--faint); border: 1px dashed var(--line-strong); }
+.ap-sum-num { font-size: 12px; font-weight: 800; color: var(--ink); }
+.ap-sum-days { font-size: 12px; font-weight: 800; color: var(--ink); }
+.ap-sum-mins { font-size: 11.5px; font-weight: 800; color: var(--amber-ink); }
+.ap-sum-adv { font-size: 11.5px; font-weight: 800; color: var(--danger); }
+.ap-sum-none { color: var(--faint); font-weight: 700; }
+.ap-sum-total-val { font-size: 12px; font-weight: 800; color: var(--ink); }
+.ap-sum-net-val { font-size: 12.5px; font-weight: 900; color: var(--ok); }
+.ap-sum-net-val.is-negative { color: var(--danger); }
+.ap-sum-sub { display: block; margin-top: 1px; font-size: 9.5px; font-weight: 700; color: var(--muted); white-space: nowrap; }
+.ap-sum-sub.is-warn { color: var(--amber-ink); }
+.ap-sum-table tfoot td {
+  border-top: 1px solid var(--line-strong); border-bottom: 0;
+  background: var(--surface-3); font-weight: 800; color: var(--ink);
+}
+.ap-sum-table tfoot td:first-child { position: sticky; left: 0; z-index: 1; background: var(--surface-2); box-shadow: 1px 0 0 var(--line); }
+.ap-sum-total-label { font-size: 12px; font-weight: 900; color: var(--ink); }
+.ap-sum-total-people { display: block; margin-top: 1px; font-size: 10px; font-weight: 700; color: var(--muted); }
+.ap-sum-note { margin: 8px 2px 0; font-size: 10.5px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
+
+body.bt-mobile .admin-pay-summary-body { padding: 0 8px 8px; }
+body.bt-mobile .admin-pay-summary-sub { flex-basis: 100%; text-align: left; order: 3; }
+body.bt-mobile .admin-pay-summary > summary::after { margin-left: auto; }
+body.bt-mobile .ap-sum-table { min-width: 520px; font-size: 11px; }
+body.bt-mobile .ap-sum-table th, body.bt-mobile .ap-sum-table td { padding: 6px 6px; }
+body.bt-mobile .ap-sum-table td:first-child { min-width: 108px; max-width: 132px; }
+body.bt-mobile .ap-sum-sub { font-size: 9px; }
+:root[data-theme="light"] .ap-sum-status.is-before { background: #EEF2F7; color: #475569; }
