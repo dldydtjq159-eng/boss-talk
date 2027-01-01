@@ -9516,3 +9516,52 @@ revoke all on function public.set_account_payroll_as_admin(text, text, integer, 
 grant execute on function public.set_account_payroll_as_admin(text, text, integer, boolean, boolean, boolean) to anon, authenticated;
 
 notify pgrst, 'reload schema';
+
+-- =========================================================
+-- v2.32.1 추가분 — 위 v2.32.1 마이그레이션 파일과 동일 (멱등)
+-- =========================================================
+create or replace function public.get_my_bank_info_as(
+  p_token text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_row public.account_bank_info%rowtype;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+
+  select * into v_row
+  from public.account_bank_info b
+  where b.account_id = v_acc.user_id
+  limit 1;
+
+  if v_row.account_id is null then
+    return jsonb_build_object('ok', true, 'registered', false, 'item', null);
+  end if;
+
+  return jsonb_build_object(
+    'ok', true,
+    'registered', true,
+    'item', jsonb_build_object(
+      'account_id', v_row.account_id,
+      'bank_name', v_row.bank_name,
+      'account_number', v_row.account_number,
+      'account_holder', v_row.account_holder,
+      'note', v_row.note,
+      'updated_at', v_row.updated_at
+    )
+  );
+end;
+$$;
+
+revoke all on function public.get_my_bank_info_as(text) from public;
+grant execute on function public.get_my_bank_info_as(text) to anon, authenticated;
+
+notify pgrst, 'reload schema';

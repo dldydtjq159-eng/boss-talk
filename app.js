@@ -57,7 +57,7 @@
 
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
   // v2.16.0 새 버전 자동 알림 배너 — 이 스크립트가 실행 중인 버전과 배포된 index.html 의 버전을 비교합니다
-  const APP_VERSION = '2.32.0';
+  const APP_VERSION = '2.32.1';
 
   /* ===================== 게시판(카테고리) =====================
      · 고정 시스템 탭: 전체 / 원가율 계산 / 매장 ON·OFF / 배민 / 쿠팡 / 자료실 (삭제 불가)
@@ -3395,6 +3395,22 @@
     },
 
     /* ----- v2.29.0 🏦 급여 계좌정보 · 💸 가불/선지급 (미리보기 = localStorage) ----- */
+    /* v2.32.1 🏦 본인 급여 계좌 1건 — 서버 get_my_bank_info_as 와 같은 모양(본인 계정 것만) */
+    async getMyBankInfo(session) {
+      const sess = session || state.session;
+      const uid = normalizeUserId(sess && sess.userId);
+      if (!uid) return { ok: false, reason: 'invalid_token' };
+      const map = previewBankInfo.read();
+      const row = map[uid] && map[uid].account_number ? map[uid] : null;
+      if (!row) return { ok: true, registered: false, item: null };
+      return {
+        ok: true, registered: true,
+        item: {
+          account_id: uid, bank_name: row.bank_name || '', account_number: row.account_number || '',
+          account_holder: row.account_holder || '', note: row.note || '', updated_at: row.updated_at || null
+        }
+      };
+    },
     async getAccountBankInfoAsAdmin(session, accountId) {
       const sess = session || state.session;
       if (!sess || (sess.role !== 'admin' && !isOwnerId(sess.userId))) return { ok: false, reason: 'forbidden' };
@@ -4843,6 +4859,16 @@
     },
 
     /* ----- v2.29.0 🏦 급여 계좌정보 · 💸 가불/선지급 (관리자/본인 RPC) ----- */
+    /* v2.32.1 🏦 본인 급여 계좌 1건 — get_my_bank_info_as(p_token) · 계좌 미등록이면 item null */
+    async getMyBankInfo(token) {
+      if (!token) return { ok: false, reason: 'invalid_token' };
+      try {
+        const data = await sbRequest('/rest/v1/rpc/get_my_bank_info_as', { method: 'POST', prefer: 'return=representation', body: { p_token: String(token) } });
+        return parseRpcObject(data) || { ok: false, reason: 'unknown' };
+      } catch (err) {
+        return { ok: false, reason: isSchemaMissingError(err) ? 'db_setup' : 'network' };
+      }
+    },
     async getAccountBankInfoAsAdmin(token, accountId) {
       if (!token) return { ok: false, reason: 'forbidden' };
       try {
@@ -5658,6 +5684,10 @@
     payslip: null,
     // v2.29.0 🏦 급여 계좌 · 💸 가불/선지급 · 📋 패치노트
     adminBankInfo: {},
+    adminBankFetched: {},
+    myBankInfo: null,
+    payslipShareBusy: false,
+    lastPayslipShare: null,
     bankOpen: null,
     bankReveal: null,
     adminAdvances: null,
@@ -5846,6 +5876,10 @@
       if (!session) state.adminNickEditing = null;
       // v2.29.0 계정 전환 시 급여 계좌·가불 상태 비움
       state.adminBankInfo = {};
+      state.adminBankFetched = {};
+      state.myBankInfo = null;
+      state.payslipShareBusy = false;
+      state.lastPayslipShare = null;
       state.bankOpen = null;
       state.bankReveal = null;
       state.adminAdvances = null;
@@ -9886,6 +9920,68 @@
     table.append(tbody);
     return table;
   }
+  /* ===================== v2.32.1 🏦 급여명세서 계좌 표시 =====================
+     · 관리자(명세서 여는 사람이 관리자): state.adminBankInfo (get_account_bank_info_as_admin · 그 회원 계좌)
+     · 본인(알바·직원 포함): state.myBankInfo (v2.32.1 get_my_bank_info_as · 본인 계좌 1건만)
+     · 등록된 계좌가 없으면 '계좌 미등록' */
+  function payslipIssueDate() { return kstTodayStr().slice(0, 10); }
+  function payslipBankViewFromInfo(info) {
+    const num = info && info.account_number ? String(info.account_number).replace(/[^0-9]/g, '') : '';
+    if (info && num) {
+      return {
+        bank: {
+          bank_name: String(info.bank_name || ''),
+          account_number: num,
+          account_holder: String(info.account_holder || '')
+        },
+        state: 'ok'
+      };
+    }
+    return { bank: null, state: 'none' };
+  }
+  function payslipBankOf(accountId) {
+    const uid = normalizeUserId(accountId);
+    const sess = state.session;
+    if (!uid || !sess) return { bank: null, state: 'none' };
+    if (isAdminUser()) {
+      return payslipBankViewFromInfo((state.adminBankInfo && state.adminBankInfo[uid]) || null);
+    }
+    if (state.myBankInfo && state.myBankInfo.userId === uid) return payslipBankViewFromInfo(state.myBankInfo.item);
+    return { bank: null, state: 'none' };
+  }
+  async function loadMyBankInfo() {
+    const sess = state.session;
+    if (!sess || !sess.userId) { state.myBankInfo = null; return null; }
+    const uid = normalizeUserId(sess.userId);
+    const token = PREVIEW_MODE ? sess : sess.token;
+    let res = null;
+    try { res = await api.getMyBankInfo(token); } catch (e) { res = null; }
+    if (!state.session || state.session.userId !== sess.userId) return state.myBankInfo;
+    if (res && res.ok) {
+      const item = (res.item && String(res.item.account_number || '').replace(/[^0-9]/g, '')) ? res.item : null;
+      state.myBankInfo = { userId: uid, item, registered: Boolean(item), loadedAt: Date.now() };
+    } else if (state.myBankInfo && state.myBankInfo.userId !== uid) {
+      state.myBankInfo = null;
+    }
+    return state.myBankInfo;
+  }
+  async function ensureAdminBankInfoFor(userId) {
+    const uid = normalizeUserId(userId);
+    if (!uid || !isAdminUser() || !state.session) return;
+    if (state.adminBankInfo && state.adminBankInfo[uid]) return;
+    if (state.adminBankFetched && state.adminBankFetched[uid]) return;
+    const sess = state.session;
+    const token = PREVIEW_MODE ? sess : sess.token;
+    try {
+      const res = await api.getAccountBankInfoAsAdmin(token, uid);
+      if (!state.session || state.session.userId !== sess.userId) return;
+      if (res && res.ok) {
+        const item = (Array.isArray(res.items) && res.items[0]) || (res.by_account && res.by_account[uid]) || null;
+        state.adminBankFetched = Object.assign({}, state.adminBankFetched || {}, { [uid]: true });
+        if (item && item.account_number) state.adminBankInfo = Object.assign({}, state.adminBankInfo || {}, { [uid]: item });
+      }
+    } catch (e) { /* 무시 — 계좌 미등록으로 표시 */ }
+  }
   function renderPayslip(info) {
     const host = $('payslipSheet');
     if (!host) return;
@@ -9958,6 +10054,26 @@
       host.append(div('ps-negative-note', `⚠️ 실수령 예상액이 0원 이하예요 · 초과 차감 ${fmtWon(pay.shortfall)}은 다음 급여에서 정산돼요.`));
     }
 
+    // v2.32.1 🏦 입금 계좌 (지급/공제 요약 아래) — 은행·전체 계좌번호·예금주 · 미등록이면 계좌 미등록
+    const bankView = info.bankView || { bank: null, state: 'none' };
+    const bankBox = div('ps-bank');
+    bankBox.id = 'payslipBank';
+    bankBox.dataset.psBank = bankView.state;
+    bankBox.append(div('ps-bank-k', '🏦 입금 계좌'));
+    if (bankView.state === 'ok' && bankView.bank) {
+      const b = bankView.bank;
+      const line = div('ps-bank-line');
+      if (b.bank_name) line.append(span('ps-bank-org', b.bank_name));
+      const numEl = span('ps-bank-num', formatBankAccountNumber(b.account_number));
+      numEl.dataset.psBankNumber = String(b.account_number).replace(/[^0-9]/g, '');
+      line.append(numEl);
+      if (b.account_holder) line.append(span('ps-bank-holder', `예금주 ${b.account_holder}`));
+      bankBox.append(line);
+    } else {
+      bankBox.append(div('ps-bank-line ps-bank-empty', '계좌 미등록'));
+    }
+    host.append(bankBox);
+
     host.append(div('ps-sec-title', '주별 내역 (월~일)'));
     const weekRows = pay.weeks.length
       ? pay.weeks.map((w) => [w.label, w.rangeLabel, fmtAttMinutes(w.minutes), w.qualified ? `${Number(w.holidayHours.toFixed(1))}시간` : '—', w.qualified ? fmtWon(w.holidayPay) : '0원 (주 15시간 미만)'])
@@ -10007,11 +10123,15 @@
       .slice()
       .sort((a, b) => String(a.advance_date || '').localeCompare(String(b.advance_date || '')) || (Number(a.id) || 0) - (Number(b.id) || 0));
     const pay = calcAttPayrollOne(items, payroll, advances);
-    state.payslip = { accountId: info.accountId, nickname: info.nickname, ym, payroll, pay, advances };
-    renderPayslip({ accountId: info.accountId, nickname: info.nickname, ym, payroll, pay, items, advances });
+    const bankView = info.bankView || payslipBankOf(info.accountId);
+    state.payslip = { accountId: info.accountId, nickname: info.nickname, ym, payroll, pay, advances, items, bankView, issuedAt: payslipIssueDate() };
+    renderPayslip({ accountId: info.accountId, nickname: info.nickname, ym, payroll, pay, items, advances, bankView });
     openOverlay($('payslipOverlay'));
   }
-  function openAdminPayslip(userId) {
+  async function openAdminPayslip(userId) {
+    if (!isAdminUser()) return;
+    // v2.32.1 🏦 그 회원의 급여 계좌를 아직 못 불러왔으면 그 회원 것만 조회 (관리자 RPC 그대로)
+    await ensureAdminBankInfoFor(userId);
     if (!isAdminUser()) return;
     const row = attRoleRowsAll().find((r) => r.userId === userId);
     if (!row) return;
@@ -10026,7 +10146,7 @@
     const items = adminAttItemsFor(userId).filter((it) => String(it.work_date || '').startsWith(ym + '-'));
     openPayslipFor({ accountId: userId, nickname: row.nickname || userId, ym, items, payroll, advances: adminAdvancesFor(userId, ym) });
   }
-  function openSelfPayslip() {
+  async function openSelfPayslip() {
     const s = state.session;
     if (!s) return;
     const att = state.attendance || {};
@@ -10035,6 +10155,9 @@
       toast('시급이 설정되어 있지 않아요.', 'error');
       return;
     }
+    // v2.32.1 🏦 본인 급여 계좌 — get_my_bank_info_as (본인 계좌 1건만 · 미등록이면 계좌 미등록)
+    await loadMyBankInfo();
+    if (!state.session || state.session.userId !== s.userId) return;
     const ym = attCalNowYm();
     const items = (att.items || []).filter((it) => String(it.work_date || '').startsWith(ym + '-'));
     const advances = (state.myAdvances && state.myAdvances.ym === ym)
@@ -10042,6 +10165,313 @@
       : ((state.attCal && state.attCal.ym === ym && Array.isArray(state.attCal.advances)) ? state.attCal.advances : []);
     openPayslipFor({ accountId: normalizeUserId(s.userId), nickname: s.nickname || s.userId, ym, items, payroll, advances });
   }
+  /* ===================== v2.32.1 📤 급여명세서 이미지 공유 (canvas PNG + Web Share files) =====================
+     · 명세서 내용을 1080px 폭 PNG 로 직접 그립니다(외부 라이브러리 없음 · 기존 이미지 공유와 같은 폰트·다크 배경·오렌지 포인트).
+     · navigator.share({ files:[File] }) 를 지원하는 기기(iOS Safari·안드로이드)는 공유 시트로,
+       미지원(데스크톱 등)·실패 시 PNG 다운로드로 대체합니다. 링크 말고 이미지만 보냅니다. */
+  function payslipImageModel(ps) {
+    const pay = ps.pay || {};
+    const pr = ps.payroll || attPayrollNormalize(ps.payroll);
+    const grid = [
+      { k: '시급', v: pr.hourly_wage > 0 ? fmtWon(pr.hourly_wage) : '미설정' },
+      { k: '주휴수당', v: pr.weekly_holiday_pay ? '적용' : '미적용' },
+      { k: '3.3% 원천징수', v: pr.tax_withhold ? '적용' : '미적용' },
+      { k: '4대보험', v: pr.insurance_4 ? '적용 (약 9.99%)' : '미적용' },
+      { k: '출근 일수', v: `${Number(pay.days) || 0}일` },
+      { k: '총 근무시간', v: fmtAttMinutes(pay.totalMinutes) },
+      { k: '근무기록', v: `${Number(pay.recordCount) || 0}건` }
+    ];
+    const amt = [];
+    amt.push({ label: '기본급', value: fmtWon(pay.basePay) });
+    amt.push({ label: '주휴수당', value: fmtWon(pay.holidayPay) });
+    amt.push({ label: '지급 합계', value: fmtWon(pay.total), cls: 'total' });
+    if (pr.tax_withhold) {
+      amt.push({ label: '공제 (3.3% 사업소득)', value: `-${fmtWon(pay.withholding)}` });
+    } else if (pr.insurance_4 && pay.insurance4) {
+      amt.push({ label: '공제 (4대보험 근로자 부담)', value: `-${fmtWon(pay.withholding)}`, cls: 'ins' });
+      amt.push({ label: '  · 국민연금 5.0%', value: `-${fmtWon(pay.insurance4.pension)}`, cls: 'sub' });
+      amt.push({ label: '  · 건강보험 3.595%', value: `-${fmtWon(pay.insurance4.health)}`, cls: 'sub' });
+      amt.push({ label: '  · 장기요양 (건강보험료×13.9%)', value: `-${fmtWon(pay.insurance4.longterm)}`, cls: 'sub' });
+      amt.push({ label: '  · 고용보험 0.9%', value: `-${fmtWon(pay.insurance4.employment)}`, cls: 'sub' });
+    } else {
+      amt.push({ label: '공제', value: '없음' });
+    }
+    if ((Number(pay.advanceTotal) || 0) > 0) amt.push({ label: '선지급·가불 차감', value: `-${fmtWon(pay.advanceTotal)}`, cls: 'adv' });
+    amt.push({ label: '실수령 예상액', value: fmtWon(pay.net), cls: 'net' + ((Number(pay.net) || 0) < 0 ? ' neg' : '') });
+
+    const bv = ps.bankView || { bank: null, state: 'none' };
+    let bankLine = '계좌 미등록';
+    if (bv.state === 'ok' && bv.bank) {
+      bankLine = [
+        bv.bank.bank_name || '',
+        formatBankAccountNumber(bv.bank.account_number),
+        bv.bank.account_holder ? `예금주 ${bv.bank.account_holder}` : ''
+      ].filter(Boolean).join('  ');
+    }
+    const advList = (Array.isArray(ps.advances) ? ps.advances : [])
+      .filter((a) => a && String(a.advance_date || '').slice(0, 7) === String(ps.ym || ''))
+      .slice()
+      .sort((a, b) => String(a.advance_date || '').localeCompare(String(b.advance_date || '')) || (Number(a.id) || 0) - (Number(b.id) || 0))
+      .map((a) => `${String(a.advance_date || '').slice(0, 10)}   -${fmtWon(a.amount)}${a.memo ? `   ${a.memo}` : ''}`);
+    return {
+      grid, amt, bankLine, bankOk: bv.state === 'ok' && Boolean(bv.bank), advList,
+      ymLabel: attCalYmLabel(ps.ym),
+      name: String(ps.nickname || ps.accountId || ''),
+      accountId: String(ps.accountId || ''),
+      issuedAt: ps.issuedAt || payslipIssueDate()
+    };
+  }
+
+  async function buildPayslipImageCanvas(ps) {
+    if (!ps || !ps.pay) return null;
+    try { if (document.fonts && document.fonts.ready) await document.fonts.ready; } catch (e) { /* 무시 */ }
+    const M = payslipImageModel(ps);
+    const W = 1080, PAD = 56, SPAD = 44, RAD = 20;
+    const sheetX = PAD, sheetW = W - PAD * 2;
+    const cx = sheetX + SPAD, cw = sheetW - SPAD * 2;
+    const measure = document.createElement('canvas').getContext('2d');
+    if (!measure) return null;
+    // 현재 ctx.font 기준으로 너비를 넘으면 …로 자릅니다
+    const fit = (c, text, maxW) => {
+      let s = String(text == null ? '' : text);
+      if (c.measureText(s).width <= maxW) return s;
+      while (s.length > 1 && c.measureText(`${s}…`).width > maxW) s = s.slice(0, -1);
+      return `${s}…`;
+    };
+
+    const HEADER_H = 64;
+    const TITLE_H = 78;
+    const GRID_COLS = 3, GRID_GAP = 12, GRID_CELL_H = 88;
+    const gridRows = Math.max(1, Math.ceil(M.grid.length / GRID_COLS));
+    const GRID_H = gridRows * GRID_CELL_H + (gridRows - 1) * GRID_GAP;
+    const ROW_H = 56, SUB_H = 46;
+    const AMT_H = M.amt.reduce((s, r) => s + (r.cls === 'sub' ? SUB_H : ROW_H), 0);
+    const BANK_H = 112;
+    const advShown = M.advList.slice(0, 5);
+    const advMore = M.advList.length - advShown.length;
+    const ADV_H = M.advList.length ? (18 + 34 + advShown.length * 34 + (advMore > 0 ? 34 : 0)) : 0;
+    const FOOT_H = 40;
+    const sheetY = PAD + HEADER_H + 24;
+    const sheetH = SPAD + TITLE_H + 16 + 3 + 24 + GRID_H + 26 + AMT_H + 24 + BANK_H + ADV_H + 26 + 14 + FOOT_H + 36;
+    const H = Math.round(sheetY + sheetH + 26 + 44 + PAD);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    const f = (w, px) => shareCardFont(w, px);
+    const txt = (text, x, y, font, color, align) => {
+      ctx.font = font; ctx.fillStyle = color; ctx.textAlign = align || 'left';
+      ctx.fillText(text, x, y);
+    };
+
+    // 배경 (기존 공유 카드와 같은 다크 그라데이션 + 오렌지 포인트)
+    const bg = ctx.createLinearGradient(0, 0, W, H);
+    bg.addColorStop(0, '#12151c');
+    bg.addColorStop(0.55, '#0c0f15');
+    bg.addColorStop(1, '#19120b');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+    const glow = ctx.createRadialGradient(W - 40, -80, 30, W - 40, -80, 640);
+    glow.addColorStop(0, 'rgba(255,138,61,0.34)');
+    glow.addColorStop(1, 'rgba(255,138,61,0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, W, 660);
+    ctx.fillStyle = '#FF8A3D';
+    ctx.fillRect(0, 0, W, 10);
+
+    ctx.textBaseline = 'middle';
+    // 헤더: 사이트 이름 + 급여명세서 배지
+    txt('김경영 요리연구소 · 사장님 톡', PAD, PAD + HEADER_H / 2, f(800, 30), '#FF8A3D', 'left');
+    ctx.font = f(800, 27);
+    const badgeW = Math.max(140, ctx.measureText('급여명세서').width + 48);
+    const badgeX = W - PAD - badgeW;
+    shareRoundRectPath(ctx, badgeX, PAD + (HEADER_H - 50) / 2, badgeW, 50, 25);
+    ctx.fillStyle = '#FF8A3D';
+    ctx.fill();
+    txt('급여명세서', badgeX + badgeW / 2, PAD + HEADER_H / 2 + 1, f(800, 27), '#1b1206', 'center');
+
+    // 흰 시트 (명세서 본문)
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.45)';
+    ctx.shadowBlur = 34;
+    ctx.shadowOffsetY = 10;
+    shareRoundRectPath(ctx, sheetX, sheetY, sheetW, sheetH, RAD);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.restore();
+
+    let y = sheetY + SPAD;
+    // 제목 · 지급월 · 성명
+    txt('급여명세서', cx, y + 26, f(900, 48), '#111827', 'left');
+    txt(`지급월  ${M.ymLabel}`, cx + cw, y + 18, f(800, 25), '#111827', 'right');
+    ctx.font = f(800, 25);
+    txt(`성명  ${fit(ctx, `${M.name} (@${M.accountId})`, cw * 0.56)}`, cx + cw, y + 52, f(800, 25), '#111827', 'right');
+    y += TITLE_H + 16;
+    ctx.fillStyle = '#111827';
+    ctx.fillRect(cx, y, cw, 3);
+    y += 3 + 24;
+
+    // 근로 조건·근무 요약 칸
+    const colW = (cw - GRID_GAP * (GRID_COLS - 1)) / GRID_COLS;
+    M.grid.forEach((c, i) => {
+      const gx = cx + (i % GRID_COLS) * (colW + GRID_GAP);
+      const gy = y + Math.floor(i / GRID_COLS) * (GRID_CELL_H + GRID_GAP);
+      ctx.save();
+      shareRoundRectPath(ctx, gx, gy, colW, GRID_CELL_H, 10);
+      ctx.fillStyle = '#F9FAFB';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#E5E7EB';
+      ctx.stroke();
+      ctx.restore();
+      txt(c.k, gx + 16, gy + 27, f(800, 20), '#6B7280', 'left');
+      ctx.font = f(800, 28);
+      txt(fit(ctx, c.v, colW - 32), gx + 16, gy + 60, f(800, 28), '#111827', 'left');
+    });
+    y += GRID_H + 26;
+
+    // 금액 표 (기본급 · 주휴수당 · 지급 합계 · 공제 · 가불 · 실수령 예상액)
+    M.amt.forEach((r) => {
+      const rh = r.cls === 'sub' ? SUB_H : ROW_H;
+      let rowBg = '#ffffff', fg = '#111827', lab = '#374151';
+      let lf = f(700, 25), vf = f(800, 27);
+      if (r.cls === 'total') {
+        rowBg = '#EEF2FF'; fg = '#1E3A8A'; lab = '#1E3A8A'; lf = f(800, 26); vf = f(900, 28);
+      } else if (r.cls === 'sub') {
+        rowBg = '#F9FAFB'; fg = '#4B5563'; lab = '#4B5563'; lf = f(500, 22); vf = f(700, 23);
+      } else if (r.cls === 'adv') {
+        rowBg = '#FFF7ED'; fg = '#9A3412'; lab = '#9A3412'; lf = f(800, 26); vf = f(800, 27);
+      } else if (r.cls === 'ins') {
+        lf = f(800, 26); vf = f(800, 27);
+      } else if (r.cls && r.cls.indexOf('net') === 0) {
+        rowBg = r.cls.indexOf('neg') >= 0 ? '#7F1D1D' : '#111827';
+        fg = '#ffffff'; lab = '#ffffff'; lf = f(900, 28); vf = f(900, 31);
+      }
+      ctx.fillStyle = rowBg;
+      ctx.fillRect(cx, y, cw, rh);
+      ctx.strokeStyle = '#D1D5DB';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(cx + 1, y + 1, cw - 2, rh - 2);
+      txt(r.label, cx + 18, y + rh / 2 + 1, lf, lab, 'left');
+      ctx.font = vf;
+      txt(fit(ctx, r.value, cw * 0.5 - 36), cx + cw - 18, y + rh / 2 + 1, vf, fg, 'right');
+      y += rh;
+    });
+    y += 24;
+
+    // 🏦 입금 계좌 박스
+    ctx.save();
+    shareRoundRectPath(ctx, cx, y, cw, BANK_H, 12);
+    ctx.fillStyle = M.bankOk ? '#FFF7ED' : '#F3F4F6';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = M.bankOk ? '#FDBA74' : '#D1D5DB';
+    ctx.stroke();
+    ctx.restore();
+    txt('🏦 입금 계좌', cx + 20, y + 30, f(800, 22), M.bankOk ? '#9A3412' : '#6B7280', 'left');
+    ctx.font = f(800, 30);
+    txt(fit(ctx, M.bankLine, cw - 40), cx + 20, y + 74, f(800, 30), M.bankOk ? '#111827' : '#6B7280', 'left');
+    y += BANK_H;
+
+    // 선지급·가불 내역 (있을 때만 · 최대 5줄)
+    if (M.advList.length) {
+      y += 18;
+      txt('선지급·가불 내역', cx, y + 17, f(800, 23), '#111827', 'left');
+      y += 34;
+      advShown.forEach((line) => {
+        ctx.font = f(600, 23);
+        txt(fit(ctx, line, cw), cx + 4, y + 15, f(600, 23), '#374151', 'left');
+        y += 34;
+      });
+      if (advMore > 0) {
+        txt(`외 ${advMore}건`, cx + 4, y + 15, f(700, 22), '#6B7280', 'left');
+        y += 34;
+      }
+    }
+    y += 26;
+
+    // 발급일 (오늘 날짜) · 사이트
+    ctx.fillStyle = '#E5E7EB';
+    ctx.fillRect(cx, y, cw, 2);
+    y += 2 + 12;
+    txt(`발급일  ${M.issuedAt}`, cx, y + FOOT_H / 2, f(700, 23), '#6B7280', 'left');
+    txt('김경영 요리연구소 · 사장님 톡', cx + cw, y + FOOT_H / 2, f(700, 23), '#6B7280', 'right');
+
+    // 시트 아래 주소 (기존 공유 카드와 같은 오렌지 포인트)
+    const fy = sheetY + sheetH + 26 + 22;
+    txt('역북점.com', PAD, fy, f(800, 28), '#ffb37d', 'left');
+    txt(`급여명세서 · ${M.ymLabel} · ${M.name}`, W - PAD, fy, f(700, 23), '#aeb8c6', 'right');
+
+    canvas.dataset.payslipAccount = String(ps.accountId || '');
+    canvas.dataset.payslipWidth = String(W);
+    canvas.dataset.payslipHeight = String(H);
+    return canvas;
+  }
+
+  async function buildPayslipImageFile(ps) {
+    const canvas = await buildPayslipImageCanvas(ps);
+    if (!canvas) return null;
+    const blob = await canvasToPngBlob(canvas);
+    const nick = String((ps && ps.nickname) || (ps && ps.accountId) || '급여').replace(/[\\/:*?"<>|\s]+/g, '').slice(0, 20) || '급여';
+    const ym = String((ps && ps.ym) || attCalNowYm());
+    return new File([blob], `급여명세서_${nick}_${ym}.png`, { type: 'image/png' });
+  }
+
+  function downloadPayslipBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => { try { URL.revokeObjectURL(url); } catch (e) { /* 무시 */ } }, 1500);
+  }
+
+  async function sharePayslipImage() {
+    const ps = state.payslip;
+    if (!ps) { toast('먼저 급여명세서를 열어 주세요.', 'error'); return { ok: false, reason: 'no_payslip' }; }
+    if (state.payslipShareBusy) return { ok: false, reason: 'busy' };
+    const btn = $('payslipShareBtn');
+    state.payslipShareBusy = true;
+    if (btn) { btn.disabled = true; btn.setAttribute('aria-busy', 'true'); }
+    try {
+      const file = await buildPayslipImageFile(ps);
+      if (!file) { toast('급여명세서 이미지를 만들지 못했어요.', 'error'); return { ok: false, reason: 'build_failed' }; }
+      state.lastPayslipShare = { name: file.name, size: file.size, type: file.type, mode: '', at: Date.now() };
+      if (typeof navigator.share === 'function' && typeof navigator.canShare === 'function') {
+        let canFileShare = false;
+        try { canFileShare = Boolean(navigator.canShare({ files: [file] })); } catch (e) { canFileShare = false; }
+        if (canFileShare) {
+          try {
+            // 이용섭님 규칙 — 링크 말고 이미지만 보냅니다 (files 외 title/text/url 없음)
+            await navigator.share({ files: [file] });
+            state.lastPayslipShare.mode = 'share';
+            toast('📤 급여명세서 이미지를 공유했어요');
+            return { ok: true, mode: 'share', name: file.name, size: file.size };
+          } catch (err) {
+            if (err && err.name === 'AbortError') { state.lastPayslipShare.mode = 'aborted'; return { ok: false, reason: 'aborted' }; }
+            console.warn('[사장님 톡] 급여명세서 이미지 공유 실패 — PNG 다운로드로 대체', err);
+          }
+        }
+      }
+      downloadPayslipBlob(file, file.name);
+      state.lastPayslipShare.mode = 'download';
+      toast('💾 급여명세서 이미지를 저장했어요');
+      return { ok: true, mode: 'download', name: file.name, size: file.size };
+    } catch (e) {
+      console.error('[사장님 톡] 급여명세서 이미지 공유 오류', e);
+      toast('급여명세서 이미지를 만들지 못했어요. 잠시 후 다시 시도해 주세요.', 'error');
+      return { ok: false, reason: 'error' };
+    } finally {
+      state.payslipShareBusy = false;
+      if (btn) { btn.disabled = false; btn.removeAttribute('aria-busy'); }
+    }
+  }
+
   function renderProfileAttPay() {
     const el = $('profileAttPay');
     const btn = $('profilePayslipBtn');
@@ -13904,7 +14334,17 @@
      · 사이드바(#sbVer) · 푸터(#footerVersion) 버전 배지를 누르면 #patchNotesOverlay 모달이 열립니다. */
   const PATCH_NOTES = [
     {
-      version: '2.32.0', date: '2027-01-01', latest: true,
+      version: '2.32.1', date: '2027-01-01', latest: true,
+      title: '🏦 급여명세서 계좌 표시 · 📤 이미지로 공유',
+      tags: ['급여', '급여계좌', '급여명세서'],
+      items: [
+        '🏦 급여명세서에 입금 계좌가 들어갔어요 — 지급·공제 요약 아래에 은행명 · 계좌번호 전체 · 예금주가 보여요. 계좌가 등록되지 않은 회원은 계좌 미등록으로 표시돼요.',
+        '📤 이미지로 공유 — 명세서 화면의 📤 이미지로 공유 버튼을 누르면 이름 · 지급월 · 출근 일수 · 근무시간 · 지급 합계 · 공제(3.3% 또는 4대보험 항목별) · 가불 · 실수령액 · 입금 계좌 · 발급일이 담긴 명세서 이미지(PNG)를 만들어 카카오톡·문자 등 공유 시트로 보내요. 공유 시트가 없는 기기(PC 등)에서는 이미지 파일로 저장돼요.',
+        '알바·직원도 본인 프로필의 급여명세서에서 자기 급여 계좌를 볼 수 있고, 다른 회원의 계좌는 보거나 불러올 수 없어요. 기존 🖨️ PDF 저장 / 인쇄 버튼은 그대로예요.'
+      ],
+    },
+    {
+      version: '2.32.0', date: '2027-01-01', latest: false,
       title: '🏦 급여 계좌·복사 · 💰 입금할 금액 · 🛡️ 4대보험 공제',
       tags: ['급여', '급여계좌', '4대보험', '관리자'],
       items: [
@@ -24340,6 +24780,8 @@
     if (payslipCloseEl) payslipCloseEl.addEventListener('click', () => closeOverlay($('payslipOverlay')));
     const payslipPrintEl = $('payslipPrintBtn');
     if (payslipPrintEl) payslipPrintEl.addEventListener('click', () => { try { window.print(); } catch (e) { /* 무시 */ } });
+    const payslipShareEl = $('payslipShareBtn');
+    if (payslipShareEl) payslipShareEl.addEventListener('click', () => { sharePayslipImage(); });
     const profilePayslipBtnEl = $('profilePayslipBtn');
     if (profilePayslipBtnEl) profilePayslipBtnEl.addEventListener('click', openSelfPayslip);
     const revokeOtherBtn = $('revokeOtherSessionsBtn');
@@ -25307,6 +25749,26 @@
     patchNotes: () => JSON.parse(JSON.stringify(PATCH_NOTES)),
     openPatchNotes: () => openPatchNotes(),
     closePatchNotes: () => closePatchNotes(),
+    // v2.32.1 🏦 급여명세서 계좌 · 📤 이미지 공유 테스트용 핸들
+    payslipState: () => {
+      const p = state.payslip;
+      if (!p) return null;
+      return { accountId: p.accountId, nickname: p.nickname, ym: p.ym, issuedAt: p.issuedAt, bankView: JSON.parse(JSON.stringify(p.bankView || null)), net: p.pay ? p.pay.net : null, total: p.pay ? p.pay.total : null };
+    },
+    myBankInfo: () => JSON.parse(JSON.stringify(state.myBankInfo || null)),
+    loadMyBankInfo: () => loadMyBankInfo(),
+    payslipImage: async () => {
+      if (!state.payslip) return null;
+      const canvas = await buildPayslipImageCanvas(state.payslip);
+      if (!canvas) return null;
+      const dataUrl = canvas.toDataURL('image/png');
+      const prefix = 'data:image/png;base64,';
+      return { width: canvas.width, height: canvas.height, dataUrl, bytes: Math.round(Math.max(0, dataUrl.length - prefix.length) * 3 / 4) };
+    },
+    sharePayslipImage: () => sharePayslipImage(),
+    lastPayslipShare: () => JSON.parse(JSON.stringify(state.lastPayslipShare || null)),
+    openSelfPayslip: () => openSelfPayslip(),
+    openAdminPayslip: (uid) => openAdminPayslip(uid),
     // v2.31.0 ⏱️ 출퇴근 확인 팝업 · 💰 출퇴근·일당 한눈에 테스트·디버그용 핸들 (민감 정보 없음)
     attConfirmState: () => (state.attConfirm ? { action: state.attConfirm.action, memo: state.attConfirm.memo, busy: Boolean(state.attConfirm.busy), from: state.attConfirm.from } : null),
     requestAttendanceToggle: () => requestAttendanceToggle($('homeAttToggleBtn')),

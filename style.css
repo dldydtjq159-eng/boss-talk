@@ -7084,3 +7084,29 @@ body.bt-mobile .ap-sum-bank-name, body.bt-mobile .ap-sum-bank-num { font-size: 9
 .ap-sum-bank-total { white-space: nowrap; }
 .ap-sum-total-bank { font-size: 10px; font-weight: 800; color: var(--ink-2); }
 :root[data-theme="light"] .ap-sum-chip { background: #F1F5F9; color: #334155; border-color: #CBD5E1; }
+
+/* ---------- v2.32.1 🏦 급여명세서 입금 계좌 · 📤 이미지로 공유 ---------- */
+.payslip-share-btn { white-space: nowrap; }
+.payslip-sheet .ps-bank {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px;
+  margin-top: 8px; padding: 8px 10px; border-radius: 8px;
+  background: #FFF7ED; border: 1px solid #FDBA74; color: #111827;
+}
+.payslip-sheet .ps-bank[data-ps-bank="none"] { background: #F3F4F6; border-color: #D1D5DB; }
+.payslip-sheet .ps-bank-k { font-size: 10.5px; font-weight: 800; color: #9A3412; white-space: nowrap; }
+.payslip-sheet .ps-bank[data-ps-bank="none"] .ps-bank-k { color: #6B7280; }
+.payslip-sheet .ps-bank-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; font-size: 12px; font-weight: 800; color: #111827; min-width: 0; }
+.payslip-sheet .ps-bank-org { font-weight: 800; }
+.payslip-sheet .ps-bank-num { font-variant-numeric: tabular-nums; letter-spacing: 0.01em; overflow-wrap: anywhere; }
+.payslip-sheet .ps-bank-holder { font-weight: 700; color: #374151; }
+.payslip-sheet .ps-bank-empty { font-weight: 700; color: #6B7280; }
+body.bt-mobile .payslip-sheet .ps-bank { padding: 6px 8px; gap: 2px 8px; }
+body.bt-mobile .payslip-sheet .ps-bank-k { font-size: 9.5px; }
+body.bt-mobile .payslip-sheet .ps-bank-line { font-size: 10.5px; }
+@media (max-width: 360px) {
+  .payslip-share-btn, .payslip-print-btn { font-size: 10.5px; padding: 0 7px; }
+}
+@media print {
+  #payslipOverlay .ps-bank { background: #ffffff !important; border-color: #9CA3AF !important; padding: 5px 8px !important; }
+  #payslipOverlay .ps-bank-k, #payslipOverlay .ps-bank-line { font-size: 9px !important; }
+}
