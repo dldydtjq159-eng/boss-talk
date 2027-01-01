@@ -6992,11 +6992,11 @@ body:not(.bt-mobile) .role-dialog { width: min(900px, 100%); }
   border: 1px solid var(--line); border-radius: 10px; background: var(--surface);
 }
 .ap-sum-table {
-  width: 100%; min-width: 740px; border-collapse: separate; border-spacing: 0;
-  font-size: 11.5px; font-variant-numeric: tabular-nums;
+  width: 100%; min-width: 820px; border-collapse: separate; border-spacing: 0;
+  font-size: 11px; font-variant-numeric: tabular-nums;
 }
 .ap-sum-table th, .ap-sum-table td {
-  padding: 7px 8px; border-bottom: 1px solid var(--line);
+  padding: 5px 5px; border-bottom: 1px solid var(--line);
   text-align: right; vertical-align: middle; white-space: nowrap;
 }
 .ap-sum-table thead th {
@@ -7008,7 +7008,7 @@ body:not(.bt-mobile) .role-dialog { width: min(900px, 100%); }
 .ap-sum-table td:first-child {
   position: sticky; left: 0; z-index: 1; text-align: left;
   background: var(--surface-2); box-shadow: 1px 0 0 var(--line);
-  white-space: normal; min-width: 132px; max-width: 210px;
+  white-space: normal; min-width: 112px; max-width: 170px;
 }
 .ap-sum-table tbody tr:last-child td { border-bottom: 0; }
 .ap-sum-row { cursor: pointer; }
@@ -7056,9 +7056,31 @@ body:not(.bt-mobile) .role-dialog { width: min(900px, 100%); }
 body.bt-mobile .admin-pay-summary-body { padding: 0 8px 8px; }
 body.bt-mobile .admin-pay-summary-sub { flex-basis: 100%; text-align: left; order: 3; }
 body.bt-mobile .admin-pay-summary > summary::after { margin-left: auto; }
-body.bt-mobile .ap-sum-table { min-width: 640px; font-size: 11px; }
-body.bt-mobile .ap-sum-table th, body.bt-mobile .ap-sum-table td { padding: 6px 6px; }
-body.bt-mobile .ap-sum-table td:first-child { min-width: 108px; max-width: 132px; }
-body.bt-mobile .ap-sum-clock { font-size: 11px; }
+body.bt-mobile .ap-sum-table { min-width: 760px; font-size: 10.5px; }
+body.bt-mobile .ap-sum-table th, body.bt-mobile .ap-sum-table td { padding: 6px 5px; }
+body.bt-mobile .ap-sum-table td:first-child { min-width: 102px; max-width: 130px; }
+body.bt-mobile .ap-sum-clock { font-size: 10.5px; }
 body.bt-mobile .ap-sum-sub { font-size: 9px; }
+body.bt-mobile .ap-sum-chip { font-size: 8.5px; padding: 0 4px; height: 19px; }
+body.bt-mobile .ap-sum-bank-name, body.bt-mobile .ap-sum-bank-num { font-size: 9.5px; }
 :root[data-theme="light"] .ap-sum-status.is-before { background: #EEF2F7; color: #475569; }
+
+/* ---------- v2.32.0 🏦 급여 계좌 · 💰 입금할 금액 · 📋 복사 버튼 ---------- */
+.ap-sum-net-cell .ap-sum-chip { display: flex; margin: 2px 0 0 auto; }
+.ap-sum-chip {
+  display: inline-flex; align-items: center; justify-content: center; gap: 2px;
+  height: 20px; padding: 0 5px; border-radius: 6px;
+  border: 1px solid var(--line-strong); background: var(--surface-2); color: var(--ink-2);
+  font-family: inherit; font-size: 9px; font-weight: 800; line-height: 1; white-space: nowrap; cursor: pointer;
+}
+.ap-sum-chip:hover { background: var(--surface-3); color: var(--ink); }
+.ap-sum-chip:active { transform: translateY(1px); }
+.ap-sum-chip:disabled { opacity: 0.45; cursor: default; transform: none; }
+.ap-sum-chip:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+.ap-sum-bank-line { display: flex; align-items: baseline; justify-content: flex-end; gap: 3px; white-space: nowrap; }
+.ap-sum-bank-name { font-size: 10px; font-weight: 800; color: var(--ink); }
+.ap-sum-bank-num { font-size: 10px; font-weight: 700; color: var(--ink-2); letter-spacing: 0; font-variant-numeric: tabular-nums; }
+.ap-sum-bank-btns { display: flex; justify-content: flex-end; gap: 3px; margin-top: 2px; }
+.ap-sum-bank-total { white-space: nowrap; }
+.ap-sum-total-bank { font-size: 10px; font-weight: 800; color: var(--ink-2); }
+:root[data-theme="light"] .ap-sum-chip { background: #F1F5F9; color: #334155; border-color: #CBD5E1; }

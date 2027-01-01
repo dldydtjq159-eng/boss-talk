@@ -9143,3 +9143,376 @@ grant execute on function public.admin_set_account_nickname_as_admin(text, text,
 grant execute on function public.get_my_profile_as(text) to anon, authenticated;
 
 notify pgrst, 'reload schema';
+
+-- =========================================================
+-- v2.32.0 추가분 — 위 v2.32.0 마이그레이션 파일과 동일 (멱등)
+-- =========================================================
+-- =========================================================
+-- boss-talk v2.32.0 마이그레이션 (멱등 · 기존 데이터 보존)
+-- ---------------------------------------------------------
+-- 🛡️ 4대보험 공제 체크박스 — accounts.insurance_4
+-- 1) public.accounts.insurance_4 boolean not null default false
+--    · 3.3% 원천징수(accounts.tax_withhold)와 상호 배타 — 한쪽만 true
+-- 2) set_account_payroll_as_admin(p_token, p_account_id, p_hourly_wage, p_weekly_holiday_pay, p_tax_withhold, p_insurance_4 default false)
+--    · 기존 5인자 함수를 지우고 6인자(마지막 기본값 false)로 재정의 → 옛 앱의 5인자 호출도 그대로 동작
+--    · p_insurance_4 = true 이면 tax_withhold 는 false 로 저장 (4대보험 우선 · 상호 배타)
+--    · 응답에 insurance_4 추가
+-- 3) 기존 조회 RPC 확장 (하위 호환 유지 · JSON 필드만 추가)
+--    · list_my_attendance_as / attendance_toggle_as → 최상위·payroll 에 insurance_4 추가
+--    · list_attendance_as → by_account 각 행에 insurance_4 추가
+--    · list_accounts_as_admin → 계정 행에 insurance_4 추가
+-- ▶ 사용법: Supabase Dashboard → SQL Editor → 전체 붙여넣고 [Run] (여러 번 실행해도 안전)
+-- ▶ public.store_controls · public.store_schedules 는 건드리지 않습니다.
+-- =========================================================
+
+-- ---------------------------------------------------------
+-- 1) 4대보험 공제 컬럼 (accounts)
+-- ---------------------------------------------------------
+alter table public.accounts add column if not exists insurance_4 boolean not null default false;
+comment on column public.accounts.insurance_4 is 'v2.32.0 4대보험 근로자 부담 공제 여부 (3.3% 원천징수와 상호 배타 · 국민연금 5.0% · 건강보험 3.595% · 장기요양 = 건강보험료×13.9% · 고용보험 0.9% · 산재보험 제외)';
+
+-- ---------------------------------------------------------
+-- 2) 내 출퇴근 목록 + 요약 + 내 급여 설정 (list_my_attendance_as) — insurance_4 추가
+-- ---------------------------------------------------------
+create or replace function public.list_my_attendance_as(
+  p_token text,
+  p_from date default null,
+  p_to date default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_today date := (now() at time zone 'Asia/Seoul')::date;
+  v_from date;
+  v_to date;
+  v_items jsonb := '[]'::jsonb;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+
+  v_to := coalesce(p_to, v_today);
+  v_from := coalesce(p_from, date_trunc('month', v_today)::date);
+  if v_from > v_to or (v_to - v_from) > 366 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_range');
+  end if;
+
+  select coalesce(jsonb_agg(public.bt_attendance_row_json(a, v_acc.nickname, v_today) order by a.clock_in desc, a.id desc), '[]'::jsonb)
+  into v_items
+  from public.attendance a
+  where a.account_id = v_acc.user_id
+    and a.work_date between v_from and v_to;
+
+  return jsonb_build_object(
+    'ok', true,
+    'from', to_char(v_from, 'YYYY-MM-DD'),
+    'to', to_char(v_to, 'YYYY-MM-DD'),
+    'items', v_items,
+    'hourly_wage', coalesce(v_acc.hourly_wage, 0),
+    'weekly_holiday_pay', coalesce(v_acc.weekly_holiday_pay, false),
+    'tax_withhold', coalesce(v_acc.tax_withhold, false),
+    'insurance_4', coalesce(v_acc.insurance_4, false),
+    'payroll', jsonb_build_object(
+      'hourly_wage', coalesce(v_acc.hourly_wage, 0),
+      'weekly_holiday_pay', coalesce(v_acc.weekly_holiday_pay, false),
+      'tax_withhold', coalesce(v_acc.tax_withhold, false),
+      'insurance_4', coalesce(v_acc.insurance_4, false)
+    )
+  ) || public.bt_attendance_summary(v_acc.user_id);
+end;
+$$;
+
+-- ---------------------------------------------------------
+-- 3) 출근/퇴근 토글 (attendance_toggle_as) — insurance_4 추가
+-- ---------------------------------------------------------
+create or replace function public.attendance_toggle_as(
+  p_token text,
+  p_memo text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_today date := (now() at time zone 'Asia/Seoul')::date;
+  v_open public.attendance%rowtype;
+  v_rec public.attendance%rowtype;
+  v_memo text := nullif(btrim(coalesce(p_memo, '')), '');
+  v_action text;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if v_memo is not null and char_length(v_memo) > 100 then
+    v_memo := left(v_memo, 100);
+  end if;
+
+  -- 이전 날짜에 퇴근을 찍지 않은 기록은 그날 24:00(KST)에 자동 마감 (밤샘 기록이 무한정 늘어나지 않게)
+  update public.attendance
+     set clock_out = (((work_date + 1)::timestamp) at time zone 'Asia/Seoul')
+   where account_id = v_acc.user_id
+     and clock_out is null
+     and work_date < v_today;
+
+  select * into v_open
+  from public.attendance
+  where account_id = v_acc.user_id
+    and work_date = v_today
+    and clock_out is null
+  order by clock_in desc, id desc
+  limit 1
+  for update;
+
+  if found then
+    update public.attendance
+       set clock_out = greatest(now(), clock_in),
+           memo = coalesce(v_memo, memo)
+     where id = v_open.id
+     returning * into v_rec;
+    v_action := 'out';
+  else
+    insert into public.attendance (account_id, work_date, clock_in, memo)
+    values (v_acc.user_id, v_today, now(), v_memo)
+    returning * into v_rec;
+    v_action := 'in';
+  end if;
+
+  return jsonb_build_object(
+    'ok', true,
+    'action', v_action,
+    'record', public.bt_attendance_row_json(v_rec, v_acc.nickname, v_today),
+    'hourly_wage', coalesce(v_acc.hourly_wage, 0),
+    'weekly_holiday_pay', coalesce(v_acc.weekly_holiday_pay, false),
+    'tax_withhold', coalesce(v_acc.tax_withhold, false),
+    'insurance_4', coalesce(v_acc.insurance_4, false)
+  ) || public.bt_attendance_summary(v_acc.user_id);
+end;
+$$;
+
+-- ---------------------------------------------------------
+-- 4) 관리자: 출퇴근 목록 + 회원별 요약 (list_attendance_as) — by_account 에 insurance_4 추가
+-- ---------------------------------------------------------
+create or replace function public.list_attendance_as(
+  p_token text,
+  p_from date default null,
+  p_to date default null,
+  p_account_id text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_today date := (now() at time zone 'Asia/Seoul')::date;
+  v_from date;
+  v_to date;
+  v_target text := nullif(lower(btrim(coalesce(p_account_id, ''))), '');
+  v_items jsonb := '[]'::jsonb;
+  v_by jsonb := '[]'::jsonb;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_token');
+  end if;
+  if v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  v_to := coalesce(p_to, v_today);
+  v_from := coalesce(p_from, date_trunc('month', v_today)::date);
+  if v_from > v_to or (v_to - v_from) > 366 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_range');
+  end if;
+
+  select coalesce(jsonb_agg(public.bt_attendance_row_json(a, acc.nickname, v_today) order by a.clock_in desc, a.id desc), '[]'::jsonb)
+  into v_items
+  from public.attendance a
+  left join public.accounts acc on acc.user_id = a.account_id
+  where a.work_date between v_from and v_to
+    and (v_target is null or a.account_id = v_target);
+
+  select coalesce(jsonb_agg(row_obj order by last_clock_in desc), '[]'::jsonb)
+  into v_by
+  from (
+    select jsonb_build_object(
+             'account_id', a.account_id,
+             'nickname', coalesce(acc.nickname, a.account_id),
+             'work_days', count(distinct a.work_date)::integer,
+             'total_minutes', coalesce(sum(public.bt_attendance_minutes(a.clock_in, a.clock_out, a.work_date, v_today))::integer, 0),
+             'working', bool_or(a.clock_out is null and a.work_date = v_today),
+             'last_clock_in', max(a.clock_in),
+             'hourly_wage', coalesce(acc.hourly_wage, 0),
+             'weekly_holiday_pay', coalesce(acc.weekly_holiday_pay, false),
+             'tax_withhold', coalesce(acc.tax_withhold, false),
+             'insurance_4', coalesce(acc.insurance_4, false)
+           ) as row_obj,
+           max(a.clock_in) as last_clock_in
+    from public.attendance a
+    left join public.accounts acc on acc.user_id = a.account_id
+    where a.work_date between v_from and v_to
+      and (v_target is null or a.account_id = v_target)
+    group by a.account_id, acc.nickname, acc.hourly_wage, acc.weekly_holiday_pay, acc.tax_withhold, acc.insurance_4
+  ) t;
+
+  return jsonb_build_object(
+    'ok', true,
+    'from', to_char(v_from, 'YYYY-MM-DD'),
+    'to', to_char(v_to, 'YYYY-MM-DD'),
+    'today', to_char(v_today, 'YYYY-MM-DD'),
+    'items', v_items,
+    'by_account', v_by
+  );
+end;
+$$;
+
+-- ---------------------------------------------------------
+-- 5) 관리자: 계정 목록 (list_accounts_as_admin) — insurance_4 추가
+-- ---------------------------------------------------------
+create or replace function public.list_accounts_as_admin(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_role text;
+  v_list jsonb;
+begin
+  select role into v_role
+  from public.resolve_account_by_token(p_token)
+  limit 1;
+
+  if v_role is null or v_role <> 'admin' then
+    return null;
+  end if;
+
+  select jsonb_agg(
+    jsonb_build_object(
+      'user_id', a.user_id,
+      'nickname', a.nickname,
+      'role', a.role,
+      'phone', coalesce(a.phone, ''),
+      'created_at', a.created_at,
+      'subscription_expires_at', a.subscription_expires_at,
+      'subscription_note', a.subscription_note,
+      'admin_note', coalesce(a.admin_note, ''),
+      'admin_alias', coalesce(a.admin_alias, ''),
+      'hourly_wage', coalesce(a.hourly_wage, 0),
+      'weekly_holiday_pay', coalesce(a.weekly_holiday_pay, false),
+      'tax_withhold', coalesce(a.tax_withhold, false),
+      'insurance_4', coalesce(a.insurance_4, false)
+    ) || public.account_subscription_info(a.user_id, a.subscription_expires_at)
+      || jsonb_build_object(
+        'review_connection_status', coalesce(ras.connection_status, 'unlinked'),
+        'review_enabled', coalesce(ras.enabled, false),
+        'review_store_names', coalesce(ras.store_names, ''),
+        'review_baemin_id', coalesce(ras.baemin_id, ''),
+        'review_coupang_id', coalesce(ras.coupang_id, ''),
+        'review_is_shop_in_shop', coalesce(ras.is_shop_in_shop, false),
+        'review_shop_in_shop_stores', coalesce(ras.shop_in_shop_stores, ''),
+        'review_linked_accounts', case
+          when ras.owner_id is null then '[]'::jsonb
+          when jsonb_typeof(ras.linked_accounts) = 'array' and jsonb_array_length(ras.linked_accounts) > 0 then ras.linked_accounts
+          else coalesce((
+            select jsonb_agg(jsonb_build_object(
+              'platform', t.platform,
+              'account_id', t.account_id,
+              'store_name', '',
+              'shop_in_shop', case when t.ord = 1 then coalesce(ras.is_shop_in_shop, false) else false end,
+              'shop_in_shop_stores', case when t.ord = 1 then coalesce(ras.shop_in_shop_stores, '') else '' end
+            ) order by t.ord)
+            from (values ('baemin', ras.baemin_id, 1), ('coupang', ras.coupang_id, 2)) as t(platform, account_id, ord)
+            where coalesce(t.account_id, '') <> ''
+          ), '[]'::jsonb)
+        end,
+        'review_consent_agreed', coalesce(ras.consent_agreed, false),
+        'review_consent_agreed_at', ras.consent_agreed_at,
+        'review_consent_version', coalesce(ras.consent_version, '2026-12-30'),
+        'review_updated_at', ras.updated_at
+      )
+    order by case when a.user_id = 'dldydtjq159' then 0 else 1 end, a.created_at asc
+  )
+  into v_list
+  from public.accounts a
+  left join public.review_auto_settings ras on ras.owner_id = a.user_id;
+
+  return coalesce(v_list, '[]'::jsonb);
+end;
+$$;
+
+-- ---------------------------------------------------------
+-- 6) 관리자: 시급 · 주휴수당 · 3.3% 원천징수 · 4대보험 설정 (set_account_payroll_as_admin)
+--    · 기존 5인자 함수 삭제 후 6인자(기본값 false)로 재정의
+-- ---------------------------------------------------------
+drop function if exists public.set_account_payroll_as_admin(text, text, integer, boolean, boolean);
+create or replace function public.set_account_payroll_as_admin(
+  p_token text,
+  p_account_id text,
+  p_hourly_wage integer,
+  p_weekly_holiday_pay boolean,
+  p_tax_withhold boolean default false,
+  p_insurance_4 boolean default false
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_acc public.accounts%rowtype;
+  v_target text := nullif(lower(btrim(coalesce(p_account_id, ''))), '');
+  v_row public.accounts%rowtype;
+begin
+  select * into v_acc from public.resolve_account_by_token(p_token) limit 1;
+  if v_acc.user_id is null or v_acc.role <> 'admin' then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  if p_hourly_wage is null or p_hourly_wage < 0 or p_hourly_wage > 1000000 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_wage');
+  end if;
+
+  if v_target is null then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  update public.accounts
+     set hourly_wage = p_hourly_wage,
+         weekly_holiday_pay = coalesce(p_weekly_holiday_pay, false),
+         insurance_4 = coalesce(p_insurance_4, false),
+         tax_withhold = (coalesce(p_tax_withhold, false) and not coalesce(p_insurance_4, false))
+   where user_id = v_target
+   returning * into v_row;
+
+  if v_row.user_id is null then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  return jsonb_build_object(
+    'ok', true,
+    'account_id', v_row.user_id,
+    'hourly_wage', v_row.hourly_wage,
+    'weekly_holiday_pay', v_row.weekly_holiday_pay,
+    'tax_withhold', v_row.tax_withhold,
+    'insurance_4', v_row.insurance_4
+  );
+end;
+$$;
+
+-- ---------------------------------------------------------
+-- 7) 실행 권한
+-- ---------------------------------------------------------
+revoke all on function public.set_account_payroll_as_admin(text, text, integer, boolean, boolean, boolean) from public;
+grant execute on function public.set_account_payroll_as_admin(text, text, integer, boolean, boolean, boolean) to anon, authenticated;
+
+notify pgrst, 'reload schema';

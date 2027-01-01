@@ -57,7 +57,7 @@
 
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
   // v2.16.0 새 버전 자동 알림 배너 — 이 스크립트가 실행 중인 버전과 배포된 index.html 의 버전을 비교합니다
-  const APP_VERSION = '2.31.1';
+  const APP_VERSION = '2.32.0';
 
   /* ===================== 게시판(카테고리) =====================
      · 고정 시스템 탭: 전체 / 원가율 계산 / 매장 ON·OFF / 배민 / 쿠팡 / 자료실 (삭제 불가)
@@ -3260,7 +3260,7 @@
       }
       previewAttendance.write(list);
       const pay = previewPayrollFor(uid);
-      return Object.assign({ ok: true, action, record: previewAttRow(rec, today), hourly_wage: pay.hourly_wage, weekly_holiday_pay: pay.weekly_holiday_pay, tax_withhold: pay.tax_withhold, payroll: pay }, previewAttSummary(uid, list));
+      return Object.assign({ ok: true, action, record: previewAttRow(rec, today), hourly_wage: pay.hourly_wage, weekly_holiday_pay: pay.weekly_holiday_pay, tax_withhold: pay.tax_withhold, insurance_4: pay.insurance_4, payroll: pay }, previewAttSummary(uid, list));
     },
     async listMyAttendance(session, from, to) {
       const sess = session || state.session;
@@ -3275,7 +3275,7 @@
         .sort((a, b) => (a.clockIn < b.clockIn ? 1 : -1))
         .map((r) => previewAttRow(r, today));
       const pay = previewPayrollFor(uid);
-      return Object.assign({ ok: true, from: f, to: t, items, hourly_wage: pay.hourly_wage, weekly_holiday_pay: pay.weekly_holiday_pay, tax_withhold: pay.tax_withhold, payroll: pay }, previewAttSummary(uid, list));
+      return Object.assign({ ok: true, from: f, to: t, items, hourly_wage: pay.hourly_wage, weekly_holiday_pay: pay.weekly_holiday_pay, tax_withhold: pay.tax_withhold, insurance_4: pay.insurance_4, payroll: pay }, previewAttSummary(uid, list));
     },
     async listAttendanceAsAdmin(session, from, to, accountId) {
       const sess = session || state.session;
@@ -3301,7 +3301,7 @@
     },
 
     /* ----- v2.28.0 💰 급여 설정 · ✏️ 출퇴근 기록 수정/추가/삭제 (미리보기) ----- */
-    async setAccountPayrollAsAdmin(session, accountId, hourlyWage, weeklyHolidayPay, taxWithhold) {
+    async setAccountPayrollAsAdmin(session, accountId, hourlyWage, weeklyHolidayPay, taxWithhold, insurance4) {
       const sess = session || state.session;
       if (!sess || (sess.role !== 'admin' && !isOwnerId(sess.userId))) return { ok: false, reason: 'forbidden' };
       const target = normalizeUserId(accountId);
@@ -3310,8 +3310,11 @@
       if (!Number.isFinite(wage) || wage < 0 || wage > 1000000 || Math.round(wage) !== wage) return { ok: false, reason: 'invalid_wage' };
       const exists = target === ADMIN_ID || previewAccounts.read().some((a) => a.userId === target);
       if (!exists) return { ok: false, reason: 'not_found' };
+      /* v2.32.0 🛡️ 3.3% 원천징수와 4대보험은 상호 배타 — 4대보험이 켜지면 3.3%는 꺼집니다 */
+      const ins = Boolean(insurance4);
+      const tax = ins ? false : Boolean(taxWithhold);
       const map = previewPayroll.read();
-      map[target] = { hourly_wage: wage, weekly_holiday_pay: Boolean(weeklyHolidayPay), tax_withhold: Boolean(taxWithhold) };
+      map[target] = { hourly_wage: wage, weekly_holiday_pay: Boolean(weeklyHolidayPay), tax_withhold: tax, insurance_4: ins };
       previewPayroll.write(map);
       const list = previewAccounts.read();
       const acc = list.find((a) => a.userId === target);
@@ -3319,6 +3322,7 @@
         acc.hourly_wage = map[target].hourly_wage;
         acc.weekly_holiday_pay = map[target].weekly_holiday_pay;
         acc.tax_withhold = map[target].tax_withhold;
+        acc.insurance_4 = map[target].insurance_4;
         previewAccounts.write(list);
       }
       return Object.assign({ ok: true, account_id: target }, map[target]);
@@ -4769,7 +4773,7 @@
       }
     },
     /* ----- v2.28.0 💰 급여 설정 · ✏️ 출퇴근 기록 수정/추가/삭제 (관리자 RPC) ----- */
-    async setAccountPayrollAsAdmin(token, accountId, hourlyWage, weeklyHolidayPay, taxWithhold) {
+    async setAccountPayrollAsAdmin(token, accountId, hourlyWage, weeklyHolidayPay, taxWithhold, insurance4) {
       if (!token) return { ok: false, reason: 'forbidden' };
       try {
         const data = await sbRequest('/rest/v1/rpc/set_account_payroll_as_admin', {
@@ -4780,7 +4784,8 @@
             p_account_id: String(accountId || ''),
             p_hourly_wage: Math.round(Number(hourlyWage) || 0),
             p_weekly_holiday_pay: Boolean(weeklyHolidayPay),
-            p_tax_withhold: Boolean(taxWithhold)
+            p_tax_withhold: Boolean(taxWithhold),
+            p_insurance_4: Boolean(insurance4)
           }
         });
         return parseRpcObject(data) || { ok: false, reason: 'unknown' };
@@ -6960,6 +6965,7 @@
       hourlyWage: Number(ownerPay.hourly_wage) || 0,
       weeklyHolidayPay: Boolean(ownerPay.weekly_holiday_pay),
       taxWithhold: Boolean(ownerPay.tax_withhold),
+      insurance4: Boolean(ownerPay.insurance_4),
       reviewConnectionStatus: ownerReview.connection_status || 'unlinked',
       reviewEnabled: Boolean(ownerReview.enabled),
       reviewBaeminId: ownerReview.baemin_id || '',
@@ -6999,6 +7005,7 @@
         hourlyWage: Number(pp.hourly_wage != null ? pp.hourly_wage : acc.hourly_wage) || 0,
         weeklyHolidayPay: Boolean(pp.weekly_holiday_pay != null ? pp.weekly_holiday_pay : acc.weekly_holiday_pay),
         taxWithhold: Boolean(pp.tax_withhold != null ? pp.tax_withhold : acc.tax_withhold),
+        insurance4: Boolean(pp.insurance_4 != null ? pp.insurance_4 : acc.insurance_4),
         reviewConnectionStatus: rev.connection_status || 'unlinked',
         reviewEnabled: Boolean(rev.enabled),
         reviewBaeminId: rev.baemin_id || '',
@@ -7015,7 +7022,7 @@
     grants.forEach((id) => {
       if (seen.has(id)) return;
       seen.add(id);
-      rows.push({ userId: id, nickname: id, level: 'admin', registered: false, createdAt: null, hourlyWage: 0, weeklyHolidayPay: false, taxWithhold: false });
+      rows.push({ userId: id, nickname: id, level: 'admin', registered: false, createdAt: null, hourlyWage: 0, weeklyHolidayPay: false, taxWithhold: false, insurance4: false });
     });
     return rows;
   }
@@ -7045,6 +7052,7 @@
         hourlyWage: Number(acc.hourly_wage) || 0,
         weeklyHolidayPay: Boolean(acc.weekly_holiday_pay),
         taxWithhold: Boolean(acc.tax_withhold),
+        insurance4: Boolean(acc.insurance_4),
         reviewConnectionStatus: acc.review_connection_status || 'unlinked',
         reviewEnabled: Boolean(acc.review_enabled),
         reviewBaeminId: acc.review_baemin_id || '',
@@ -7069,7 +7077,7 @@
       rows.push(row);
     });
     if (!seen.has(ADMIN_ID)) {
-      rows.unshift({ userId: ADMIN_ID, nickname: ADMIN_NICKNAME, level: 'owner', registered: true, createdAt: null, subscriptionIsOwner: true, hourlyWage: 0, weeklyHolidayPay: false, taxWithhold: false });
+      rows.unshift({ userId: ADMIN_ID, nickname: ADMIN_NICKNAME, level: 'owner', registered: true, createdAt: null, subscriptionIsOwner: true, hourlyWage: 0, weeklyHolidayPay: false, taxWithhold: false, insurance4: false });
     }
     return rows;
   }
@@ -7674,9 +7682,45 @@
     const o = p || {};
     const wageRaw = o.hourly_wage != null ? o.hourly_wage : o.hourlyWage;
     const weeklyRaw = o.weekly_holiday_pay != null ? o.weekly_holiday_pay : o.weeklyHolidayPay;
-    const taxRaw = o.tax_withhold != null ? o.tax_withhold : o.taxWithhold;
+    let taxRaw = o.tax_withhold != null ? o.tax_withhold : o.taxWithhold;
+    let insRaw = o.insurance_4 != null ? o.insurance_4 : (o.insurance4 != null ? o.insurance4 : o.has_insurance);
     const wage = Math.max(0, Math.min(1000000, Math.round(Number(wageRaw) || 0)));
-    return { hourly_wage: wage, weekly_holiday_pay: Boolean(weeklyRaw), tax_withhold: Boolean(taxRaw) };
+    let tax = Boolean(taxRaw);
+    const ins = Boolean(insRaw);
+    /* v2.32.0 🛡️ 3.3% 원천징수와 4대보험은 상호 배타(프리랜서 vs 근로자) — 둘 다 켜져 있으면 4대보험만 적용 */
+    if (tax && ins) tax = false;
+    return { hourly_wage: wage, weekly_holiday_pay: Boolean(weeklyRaw), tax_withhold: tax, insurance_4: ins };
+  }
+  /* v2.32.0 🛡️ 4대보험 근로자 부담 공제 — 2027년 요율 기준 참고용
+     · 국민연금 5.0% · 건강보험 3.595% · 장기요양 = 건강보험료 × 13.90% · 고용보험 0.9% (합계 급여의 약 9.99%)
+     · 산재보험은 사업주 전액 부담이라 제외 · 국민연금 기준소득월액 상·하한(41만~659만원)은 알바 급여 규모상 보통 해당 없어 적용하지 않음
+     · 지급 총액(기본급 + 주휴수당) 기준 원 단위 반올림(3.3% 원천징수와 같은 방식) · 3.3% 원천징수와 상호 배타 */
+  const INSURANCE4_RATES = { pension: 0.05, health: 0.03595, longterm: 0.139, employment: 0.009 };
+  function calcAttInsurance4(total) {
+    const t = Math.max(0, Math.round(Number(total) || 0));
+    const pension = Math.round(t * INSURANCE4_RATES.pension);
+    const health = Math.round(t * INSURANCE4_RATES.health);
+    const longterm = Math.round(health * INSURANCE4_RATES.longterm);
+    const employment = Math.round(t * INSURANCE4_RATES.employment);
+    return { pension, health, longterm, employment, total: pension + health + longterm + employment };
+  }
+  function attDeductionKind(pr) {
+    if (pr && pr.tax_withhold) return 'tax33';
+    if (pr && pr.insurance_4) return 'insurance4';
+    return 'none';
+  }
+  function attDeductionLabel(pr) {
+    const k = attDeductionKind(pr);
+    return k === 'tax33' ? '3.3% 원천징수' : (k === 'insurance4' ? '4대보험' : '공제 없음');
+  }
+  function attDeductionShort(pay) {
+    if (!pay || !(pay.withholding > 0)) return '';
+    let label = '공제';
+    if (pay.withholdingKind === 'insurance4') label = '4대보험 공제';
+    else if (pay.withholdingKind === 'tax33') label = '3.3% 공제';
+    else if (pay.insuranceCount > 0 && !(pay.tax33Count > 0)) label = '4대보험 공제';
+    else if (pay.tax33Count > 0 && !(pay.insuranceCount > 0)) label = '3.3% 공제';
+    return `${label} ${fmtWon(pay.withholding)}`;
   }
   function fmtWon(n) {
     return `${Math.round(Number(n) || 0).toLocaleString('ko-KR')}원`;
@@ -7780,7 +7824,8 @@
     if (!payroll || typeof payroll !== 'object') return map;
     const single = payroll.hourly_wage !== undefined || payroll.hourlyWage !== undefined
       || payroll.weekly_holiday_pay !== undefined || payroll.weeklyHolidayPay !== undefined
-      || payroll.tax_withhold !== undefined || payroll.taxWithhold !== undefined;
+      || payroll.tax_withhold !== undefined || payroll.taxWithhold !== undefined
+      || payroll.insurance_4 !== undefined || payroll.insurance4 !== undefined;
     if (single) {
       (Array.isArray(items) ? items : []).forEach((it) => { if (it && it.account_id) map[it.account_id] = payroll; });
     } else {
@@ -7847,9 +7892,14 @@
     const holidayPay = weeks.reduce((s, w) => s + w.holidayPay, 0);
     const holidayHours = weeks.reduce((s, w) => s + w.holidayHours, 0);
     const total = basePay + holidayPay;
-    const withholding = pr.tax_withhold ? Math.round(total * 0.033) : 0;
+    /* v2.32.0 🛡️ 공제 — 3.3% 원천징수 또는 4대보험 근로자 부담(상호 배타). 둘 다 아니면 공제 없음 */
+    const withholdingKind = attDeductionKind(pr);
+    const taxWithholding = pr.tax_withhold ? Math.round(total * 0.033) : 0;
+    const insurance4 = pr.insurance_4 ? calcAttInsurance4(total) : { pension: 0, health: 0, longterm: 0, employment: 0, total: 0 };
+    const insuranceTotal = insurance4.total;
+    const withholding = taxWithholding + insuranceTotal;
     const netBeforeAdvance = total - withholding;
-    /* v2.29.0 💸 실수령 예상액 = 지급 합계 − 공제(3.3%) − 선지급·가불 합계 (음수도 그대로 표시) */
+    /* v2.32.0 💸 실수령(입금할 금액) = 지급 합계 − 공제(3.3% 또는 4대보험) − 선지급·가불 합계 (음수도 그대로 표시) */
     const net = netBeforeAdvance - advanceTotal;
     return {
       payroll: pr,
@@ -7861,6 +7911,10 @@
       holidayHours,
       total,
       withholding,
+      withholdingKind,
+      taxWithholding,
+      insurance4,
+      insuranceTotal,
       advanceTotal,
       advances: advRows,
       netBeforeAdvance,
@@ -7901,6 +7955,11 @@
       holidayPay: 0,
       total: 0,
       withholding: 0,
+      taxWithholding: 0,
+      insuranceTotal: 0,
+      insurance4: { pension: 0, health: 0, longterm: 0, employment: 0, total: 0 },
+      tax33Count: 0,
+      insuranceCount: 0,
       advanceTotal: 0,
       netBeforeAdvance: 0,
       net: 0,
@@ -7917,6 +7976,15 @@
       res.holidayPay += p.holidayPay;
       res.total += p.total;
       res.withholding += p.withholding;
+      res.taxWithholding += p.taxWithholding;
+      res.insuranceTotal += p.insuranceTotal;
+      res.insurance4.pension += p.insurance4.pension;
+      res.insurance4.health += p.insurance4.health;
+      res.insurance4.longterm += p.insurance4.longterm;
+      res.insurance4.employment += p.insurance4.employment;
+      res.insurance4.total += p.insurance4.total;
+      if (p.total > 0 && p.withholdingKind === 'tax33') res.tax33Count += 1;
+      if (p.total > 0 && p.withholdingKind === 'insurance4') res.insuranceCount += 1;
       res.advanceTotal += p.advanceTotal;
       res.netBeforeAdvance += p.netBeforeAdvance;
       res.net += p.net;
@@ -8008,8 +8076,8 @@
     if (scope === 'adminAll') {
       let sumText = `총 ${peopleSet.size}명 · ${monthRows.length}건 · ${fmtAttMinutes(totalMins)}`
         + (payAll.total > 0 ? ` · 총 예상 급여 ${fmtWon(payAll.total)} (기본 ${fmtWon(payAll.basePay)} + 주휴 ${fmtWon(payAll.holidayPay)})` : '');
-      // v2.29.0 💸 공제(3.3%) · 가불 차감 · 실수령 예상액 (있을 때만 덧붙임)
-      if (payAll.withholding > 0) sumText += ` · 공제 ${fmtWon(payAll.withholding)}`;
+      // v2.32.0 🛡️ 공제(3.3% 원천징수 · 4대보험) · 가불 차감 · 실수령 예상액 (있을 때만 덧붙임)
+      if (payAll.withholding > 0) sumText += ` · ${attDeductionShort(payAll)}`;
       if (payAll.advanceTotal > 0) sumText += ` · 가불 -${fmtWon(payAll.advanceTotal)}`;
       if (payAll.withholding > 0 || payAll.advanceTotal > 0) sumText += ` · 실수령 ${fmtWon(payAll.net)}${payAll.net < 0 ? ' ⚠️ 0원 이하' : ''}`;
       sum.textContent = sumText;
@@ -8019,7 +8087,7 @@
       let selfText = `${daySet.size}일 출근 · 총 ${fmtAttMinutes(totalMins)}`;
       if (selfPay && selfPay.total > 0) {
         selfText += ` · 예상 급여 ${fmtWon(selfPay.total)}${selfPay.holidayPay > 0 ? ` (기본 ${fmtWon(selfPay.basePay)} + 주휴 ${fmtWon(selfPay.holidayPay)})` : ''}`;
-        if (selfPay.withholding > 0) selfText += ` · 공제 ${fmtWon(selfPay.withholding)}`;
+        if (selfPay.withholding > 0) selfText += ` · ${attDeductionShort(selfPay)}`;
       }
       if (selfPay && selfPay.advanceTotal > 0) selfText += ` · 가불 -${fmtWon(selfPay.advanceTotal)}`;
       if (selfPay && (selfPay.withholding > 0 || selfPay.advanceTotal > 0)) selfText += ` · 실수령 ${fmtWon(selfPay.net)}${selfPay.net < 0 ? ' ⚠️ 0원 이하' : ''}`;
@@ -8420,9 +8488,10 @@
     return PREVIEW_MODE ? state.session : (state.session ? state.session.token : null);
   }
   function buildRolePayrollBox(row) {
-    const pay = attPayrollNormalize({ hourly_wage: row.hourlyWage, weekly_holiday_pay: row.weeklyHolidayPay, tax_withhold: row.taxWithhold });
+    const pay = attPayrollNormalize({ hourly_wage: row.hourlyWage, weekly_holiday_pay: row.weeklyHolidayPay, tax_withhold: row.taxWithhold, insurance_4: row.insurance4 });
     const box = div('role-pay-box');
     box.dataset.payrollBox = row.userId;
+    box.title = '3.3% 원천징수(프리랜서)와 4대보험(근로자)은 한쪽만 적용됩니다';
     box.append(span('role-pay-title', '💰 시급·급여'));
     const field = document.createElement('label');
     field.className = 'role-pay-field';
@@ -8440,7 +8509,7 @@
     wageInput.setAttribute('aria-label', `${row.nickname || row.userId} 시급(원)`);
     field.append(wageInput, span('role-pay-unit', '원'));
 
-    const mkCheck = (cls, datasetKey, checked, label) => {
+    const mkCheck = (cls, datasetKey, checked, label, title) => {
       const lab = document.createElement('label');
       lab.className = 'role-pay-check';
       const cb = document.createElement('input');
@@ -8448,11 +8517,17 @@
       cb.checked = Boolean(checked);
       cb.dataset[datasetKey] = row.userId;
       cb.setAttribute('aria-label', `${row.nickname || row.userId} ${label}`);
+      if (title) { cb.title = title; lab.title = title; }
       lab.append(cb, span('', label));
       return lab;
     };
     const weeklyLab = mkCheck('role-pay-check', 'payrollWeekly', pay.weekly_holiday_pay, '주휴수당 적용');
-    const taxLab = mkCheck('role-pay-check', 'payrollTax', pay.tax_withhold, '3.3% 원천징수');
+    const taxLab = mkCheck('role-pay-check', 'payrollTax', pay.tax_withhold, '3.3% 원천징수', '3.3% 사업소득 원천징수 — 체크하면 지급 합계의 3.3%를 공제해요. 4대보험과 함께 체크할 수 없어요.');
+    /* v2.32.0 🛡️ 4대보험 근로자 부담 체크박스 — 켜면 급여에서 자동 공제(3.3%와 상호 배타) */
+    const insLab = mkCheck('role-pay-check', 'payrollIns', pay.insurance_4, '4대보험', '4대보험 근로자 부담 (2027년 요율 기준 참고용): 국민연금 5.0% · 건강보험 3.595% · 장기요양 = 건강보험료 × 13.90% · 고용보험 0.9% (합계 약 9.99%) — 산재보험은 사업주 부담이라 제외. 체크하면 급여에서 자동 공제되고 3.3% 원천징수는 자동 해제돼요.');
+    taxLab.querySelector('input').classList.add('role-pay-tax');
+    insLab.querySelector('input').classList.add('role-pay-ins');
+    insLab.classList.add('role-pay-check--ins');
 
     const saveBtn = document.createElement('button');
     saveBtn.type = 'button';
@@ -8470,7 +8545,7 @@
     slipBtn.dataset.roleAction = 'payslip';
     slipBtn.dataset.userId = row.userId;
 
-    box.append(field, weeklyLab, taxLab, saveBtn, slipBtn);
+    box.append(field, weeklyLab, taxLab, insLab, saveBtn, slipBtn);
     /* v2.29.0 🏦 급여 계좌 · 💸 가불/선지급 (접기/펼치기) */
     box.append(buildRoleBankSection(row));
     box.append(buildRoleAdvanceSection(row));
@@ -8813,7 +8888,7 @@
     const pay = attPayrollNormalize(p);
     if (Array.isArray(state.roleAccounts)) {
       state.roleAccounts = state.roleAccounts.map((a) => normalizeUserId(a.user_id) === userId
-        ? Object.assign({}, a, { hourly_wage: pay.hourly_wage, weekly_holiday_pay: pay.weekly_holiday_pay, tax_withhold: pay.tax_withhold })
+        ? Object.assign({}, a, { hourly_wage: pay.hourly_wage, weekly_holiday_pay: pay.weekly_holiday_pay, tax_withhold: pay.tax_withhold, insurance_4: pay.insurance_4 })
         : a);
     }
     if (state.adminAttendance && Array.isArray(state.adminAttendance.by_account)) {
@@ -8832,7 +8907,7 @@
     }
     if (state.session && normalizeUserId(state.session.userId) === userId && state.attendance) {
       state.attendance = Object.assign({}, state.attendance, {
-        payroll: pay, hourly_wage: pay.hourly_wage, weekly_holiday_pay: pay.weekly_holiday_pay, tax_withhold: pay.tax_withhold
+        payroll: pay, hourly_wage: pay.hourly_wage, weekly_holiday_pay: pay.weekly_holiday_pay, tax_withhold: pay.tax_withhold, insurance_4: pay.insurance_4
       });
       renderAttendanceWidgets();
     }
@@ -8842,6 +8917,7 @@
     const wEl = document.querySelector(`[data-payroll-wage="${userId}"]`);
     const wkEl = document.querySelector(`[data-payroll-weekly="${userId}"]`);
     const txEl = document.querySelector(`[data-payroll-tax="${userId}"]`);
+    const insEl = document.querySelector(`[data-payroll-ins="${userId}"]`);
     const raw = wEl ? String(wEl.value || '').replace(/[^0-9]/g, '') : '';
     const wage = raw === '' ? 0 : Number(raw);
     if (!Number.isFinite(wage) || wage < 0 || wage > 1000000) {
@@ -8850,15 +8926,17 @@
       return;
     }
     const weekly = Boolean(wkEl && wkEl.checked);
-    const tax = Boolean(txEl && txEl.checked);
+    /* v2.32.0 🛡️ 3.3% 원천징수와 4대보험은 상호 배타 — 4대보험이 켜져 있으면 3.3%는 꺼진 값으로 저장 */
+    const insurance4 = Boolean(insEl && insEl.checked);
+    const tax = insurance4 ? false : Boolean(txEl && txEl.checked);
     if (btn) btn.disabled = true;
     try {
-      const res = await api.setAccountPayrollAsAdmin(btalkApiArg(), userId, wage, weekly, tax);
+      const res = await api.setAccountPayrollAsAdmin(btalkApiArg(), userId, wage, weekly, tax, insurance4);
       if (res && res.ok) {
-        applyPayrollLocally(userId, { hourly_wage: wage, weekly_holiday_pay: weekly, tax_withhold: tax });
+        applyPayrollLocally(userId, { hourly_wage: wage, weekly_holiday_pay: weekly, tax_withhold: tax, insurance_4: insurance4 });
         renderRoleList();
         if (state.adminAllAtt && state.adminAllAtt.loaded) renderAdminAllCalendar();
-        toast(`@${userId} 시급 설정을 저장했어요${wage > 0 ? ` · ${fmtWon(wage)}` : ''}`);
+        toast(`@${userId} 시급 설정을 저장했어요${wage > 0 ? ` · ${fmtWon(wage)}` : ''}${insurance4 ? ' · 4대보험 공제' : (tax ? ' · 3.3% 원천징수' : '')}`);
       } else if (res && res.reason === 'invalid_token') {
         handleExpiredSession();
       } else if (res && res.reason === 'invalid_wage') {
@@ -8898,7 +8976,7 @@
     const monthAdv = adminAdvancesFor('', curYm);
     const advTotal = advanceTotalOf(monthAdv);
     let summary = `총 ${people.size}명 · 이번 달 ${fmtAttMinutes(totalMinutes)}${payAll.total > 0 ? ` · 예상 급여 ${fmtWon(payAll.total)}` : ''}`;
-    if (payAll.withholding > 0) summary += ` · 공제 ${fmtWon(payAll.withholding)}`;
+    if (payAll.withholding > 0) summary += ` · ${attDeductionShort(payAll)}`;
     if (advTotal > 0) summary += ` · 가불 -${fmtWon(advTotal)}`;
     if (payAll.withholding > 0 || advTotal > 0) summary += ` · 실수령 ${fmtWon(payAll.net - advTotal)}`;
     el.textContent = summary;
@@ -8938,6 +9016,10 @@
     const curYm = attCalNowYm();
     const today = kstTodayStr();
     const targetYm = ym || curYm;
+    /* v2.32.0 — 관리자가 아니면 요약 계산 자체를 하지 않습니다(급여 계좌·급여 데이터 미노출) */
+    if (!isAdminUser()) {
+      return { ym: targetYm, rows: [], totals: { people: 0, worked: 0, working: 0, todayIn: 0, todayOut: 0, days: 0, totalMinutes: 0, basePay: 0, holidayPay: 0, total: 0, withholding: 0, taxWithholding: 0, insuranceTotal: 0, tax33Count: 0, insuranceCount: 0, bankCount: 0, insurance4: { pension: 0, health: 0, longterm: 0, employment: 0, total: 0 }, advanceTotal: 0, net: 0 } };
+    }
     const monthItems = (Array.isArray(items) ? items : []).filter((it) => it && it.work_date && String(it.work_date).slice(0, 7) === targetYm);
     const byMap = {};
     (Array.isArray(byAccount) ? byAccount : []).forEach((b) => {
@@ -8947,6 +9029,8 @@
     const roleRows = attRoleRowsAll();
     const roleMap = {};
     roleRows.forEach((r) => { if (r && r.userId) roleMap[r.userId] = r; });
+    /* v2.32.0 🏦 급여 계좌 — 관리자에게만 (state.adminBankInfo 는 관리자 RPC 로만 채워집니다) */
+    const bankMap = (isAdminUser() && state.adminBankInfo && typeof state.adminBankInfo === 'object') ? state.adminBankInfo : {};
     const advBy = {};
     (Array.isArray(state.adminAdvances) ? state.adminAdvances : []).forEach((a) => {
       if (!a || String(a.advance_date || '').slice(0, 7) !== targetYm) return;
@@ -8994,9 +9078,15 @@
       const payroll = attPayrollNormalize({
         hourly_wage: (role && role.hourlyWage != null) ? role.hourlyWage : (b ? b.hourly_wage : 0),
         weekly_holiday_pay: (role && role.weeklyHolidayPay != null) ? role.weeklyHolidayPay : (b ? b.weekly_holiday_pay : false),
-        tax_withhold: (role && role.taxWithhold != null) ? role.taxWithhold : (b ? b.tax_withhold : false)
+        tax_withhold: (role && role.taxWithhold != null) ? role.taxWithhold : (b ? b.tax_withhold : false),
+        insurance_4: (role && role.insurance4 != null) ? role.insurance4 : (b ? b.insurance_4 : false)
       });
       const p = calcAttPayrollOne(itemsBy[id] || [], payroll, advBy[id] || []);
+      /* v2.32.0 🏦 급여 계좌 (마스킹 표시에만 사용 · 복사는 state.adminBankInfo 에서 숫자만) */
+      const bankRaw = bankMap[id] || null;
+      const bankNumber = bankRaw && bankRaw.account_number ? String(bankRaw.account_number).replace(/[^0-9]/g, '') : '';
+      const bankName = bankRaw && bankRaw.bank_name ? String(bankRaw.bank_name) : '';
+      const bank = (bankName && bankNumber) ? { bank_name: bankName, account_number: bankNumber, account_holder: bankRaw.account_holder || '' } : null;
       let status = 'unknown';
       /* v2.31.1 ⏰ 오늘 출근·퇴근 시각 (KST HH:MM · 오늘 기록 기준 · 오늘 상태와 같은 출처) */
       let todayState = 'none';
@@ -9038,14 +9128,19 @@
         holidayPay: p.holidayPay,
         total: p.total,
         withholding: p.withholding,
+        withholdingKind: p.withholdingKind,
+        taxWithholding: p.taxWithholding,
+        insurance4: p.insurance4,
+        insuranceTotal: p.insuranceTotal,
         advanceTotal: p.advanceTotal,
         net: p.net,
-        negative: p.negative
+        negative: p.negative,
+        bank
       });
     });
     const rank = { working: 0, done: 1, before: 2, unknown: 3 };
     rows.sort((a, b) => (rank[a.status] - rank[b.status]) || (b.total - a.total) || (b.totalMinutes - a.totalMinutes) || String(a.nickname).localeCompare(String(b.nickname)));
-    const totals = { people: rows.length, worked: 0, working: 0, todayIn: 0, todayOut: 0, days: 0, totalMinutes: 0, basePay: 0, holidayPay: 0, total: 0, withholding: 0, advanceTotal: 0, net: 0 };
+    const totals = { people: rows.length, worked: 0, working: 0, todayIn: 0, todayOut: 0, days: 0, totalMinutes: 0, basePay: 0, holidayPay: 0, total: 0, withholding: 0, taxWithholding: 0, insuranceTotal: 0, tax33Count: 0, insuranceCount: 0, bankCount: 0, insurance4: { pension: 0, health: 0, longterm: 0, employment: 0, total: 0 }, advanceTotal: 0, net: 0 };
     rows.forEach((r) => {
       if (r.days > 0) totals.worked += 1;
       if (r.status === 'working') totals.working += 1;
@@ -9057,6 +9152,16 @@
       totals.holidayPay += r.holidayPay;
       totals.total += r.total;
       totals.withholding += r.withholding;
+      totals.taxWithholding += r.taxWithholding;
+      totals.insuranceTotal += r.insuranceTotal;
+      totals.insurance4.pension += r.insurance4.pension;
+      totals.insurance4.health += r.insurance4.health;
+      totals.insurance4.longterm += r.insurance4.longterm;
+      totals.insurance4.employment += r.insurance4.employment;
+      totals.insurance4.total += r.insurance4.total;
+      if (r.total > 0 && r.withholdingKind === 'tax33') totals.tax33Count += 1;
+      if (r.total > 0 && r.withholdingKind === 'insurance4') totals.insuranceCount += 1;
+      if (r.bank) totals.bankCount += 1;
       totals.advanceTotal += r.advanceTotal;
       totals.net += r.net;
     });
@@ -9066,7 +9171,7 @@
     if (!rows.length) return '이 달에 출퇴근 기록·시급 설정 회원이 없어요';
     let t = `${totals.people}명 · 총 ${totals.days}일 · ${fmtAttMinutes(totals.totalMinutes)}`;
     if (totals.working > 0) t += ` · 근무 중 ${totals.working}명`;
-    t += ` · 총 예상 급여 ${fmtWon(totals.total)} · 총 실수령 ${fmtWon(totals.net)}${totals.net < 0 ? ' ⚠️' : ''}`;
+    t += ` · 총 예상 급여 ${fmtWon(totals.total)} · 총 입금할 금액 ${fmtWon(totals.net)}${totals.net < 0 ? ' ⚠️' : ''}`;
     return t;
   }
   function buildAdminPaySummaryRow(r, ym) {
@@ -9085,9 +9190,23 @@
     tr.dataset.apSumClockIn = r.todayClockIn || '';
     tr.dataset.apSumClockOut = r.todayClockOut || '';
     tr.dataset.apSumClockState = r.todayState || 'none';
+    /* v2.32.0 🛡️ 공제 종류·금액 · 🏦 급여 계좌 등록 여부 */
+    tr.dataset.apSumWithholdingKind = r.withholdingKind || 'none';
+    tr.dataset.apSumTaxWithholding = String(r.taxWithholding || 0);
+    tr.dataset.apSumInsuranceTotal = String(r.insuranceTotal || 0);
+    tr.dataset.apSumInsPension = String(r.insurance4 ? r.insurance4.pension : 0);
+    tr.dataset.apSumInsHealth = String(r.insurance4 ? r.insurance4.health : 0);
+    tr.dataset.apSumInsLongterm = String(r.insurance4 ? r.insurance4.longterm : 0);
+    tr.dataset.apSumInsEmployment = String(r.insurance4 ? r.insurance4.employment : 0);
+    tr.dataset.apSumBank = r.bank ? '1' : '0';
+    const bank = r.bank || null;
+    const bankLabel = bank ? `${bank.bank_name} ${maskBankAccountNumber(bank.account_number)}` : '계좌 없음';
+    const deductLabel = r.withholding > 0
+      ? (r.withholdingKind === 'insurance4' ? `4대보험 공제 ${fmtWon(r.withholding)}` : `3.3% 원천징수 공제 ${fmtWon(r.withholding)}`)
+      : '공제 없음';
     const clockInLabel = r.todayClockIn || '—';
     const clockOutLabel = r.todayState === 'working' ? '근무 중' : (r.todayClockOut || '—');
-    tr.setAttribute('aria-label', `${r.nickname} · ${st.label} · 오늘 출근 ${clockInLabel} · 퇴근 ${clockOutLabel} · ${r.days}일 · ${fmtAttMinutes(r.totalMinutes)} · 예상 급여 ${fmtWon(r.total)} · 실수령 ${fmtWon(r.net)} — 누르면 출퇴근 달력`);
+    tr.setAttribute('aria-label', `${r.nickname} · ${st.label} · 오늘 출근 ${clockInLabel} · 퇴근 ${clockOutLabel} · ${r.days}일 · ${fmtAttMinutes(r.totalMinutes)} · 예상 급여 ${fmtWon(r.total)} · ${deductLabel} · 입금할 금액 ${fmtWon(r.net)}${r.negative ? ' (0원 이하)' : ''} · 급여 계좌 ${bankLabel} — 누르면 출퇴근 달력`);
     tr.title = `${r.nickname}의 ${attCalYmLabel(ym)} 출퇴근 달력 보기`;
 
     // 회원 (이름 · 등급 배지 · @아이디)
@@ -9145,7 +9264,7 @@
     tdMins.textContent = fmtAttMinutes(r.totalMinutes);
     tr.append(tdMins);
 
-    // 예상 급여 (시급 · 주휴수당 반영 · 3.3% 원천징수 공제 안내)
+    // 예상 급여 (시급 · 주휴수당 반영 · 3.3% 원천징수 / 4대보험 공제 안내)
     const tdPay = document.createElement('td');
     tdPay.className = 'ap-sum-pay';
     const wage = r.payroll.hourly_wage;
@@ -9155,11 +9274,12 @@
       tdPay.append(val, span('ap-sum-sub', `시급 ${fmtWon(wage)}`));
       const parts = [];
       if (r.holidayPay > 0) parts.push(`주휴 +${fmtWon(r.holidayPay)}`);
-      if (r.withholding > 0) parts.push(`공제 -${fmtWon(r.withholding)}`);
+      if (r.withholding > 0) parts.push(r.withholdingKind === 'insurance4' ? `4대보험 -${fmtWon(r.withholding)}` : `3.3% 공제 -${fmtWon(r.withholding)}`);
       if (parts.length) tdPay.append(span('ap-sum-sub', parts.join(' · ')));
       const detail = [`시급 ${fmtWon(wage)}`];
       if (r.holidayPay > 0) detail.push(`주휴수당 ${fmtWon(r.holidayPay)}`);
-      if (r.withholding > 0) detail.push(`3.3% 원천징수 공제 ${fmtWon(r.withholding)}`);
+      if (r.withholdingKind === 'insurance4' && r.withholding > 0) detail.push(`4대보험 공제 ${fmtWon(r.withholding)} (국민연금 5.0% ${fmtWon(r.insurance4.pension)} · 건강보험 3.595% ${fmtWon(r.insurance4.health)} · 장기요양 13.9% ${fmtWon(r.insurance4.longterm)} · 고용보험 0.9% ${fmtWon(r.insurance4.employment)})`);
+      else if (r.withholding > 0) detail.push(`3.3% 원천징수 공제 ${fmtWon(r.withholding)}`);
       tdPay.title = `${r.nickname} 예상 급여 — ${detail.join(' · ')} → 지급 합계 ${fmtWon(r.total)}`;
     } else {
       tdPay.append(span('ap-sum-none', '—'));
@@ -9180,13 +9300,68 @@
     }
     tr.append(tdAdv);
 
-    // 실수령 예상액 = 예상 급여 − 공제(3.3%) − 가불 합계
+    // v2.32.0 💰 입금할 금액 = 실수령 예상액 = 예상 급여 − 공제(3.3% 원천징수 또는 4대보험) − 가불 합계
     const tdNet = document.createElement('td');
+    tdNet.className = 'ap-sum-net-cell';
     const netEl = span('ap-sum-net-val' + (r.negative ? ' is-negative' : ''), `${fmtWon(r.net)}${r.negative ? ' ⚠️' : ''}`);
     netEl.dataset.apSumNetValue = String(r.net);
     tdNet.append(netEl);
-    tdNet.title = `실수령 예상액 = 예상 급여 ${fmtWon(r.total)} − 공제 ${fmtWon(r.withholding)} − 가불 ${fmtWon(r.advanceTotal)} = ${fmtWon(r.net)}${r.negative ? ' (0원 이하)' : ''}`;
+    const canSend = r.net > 0;
+    const amtBtn = document.createElement('button');
+    amtBtn.type = 'button';
+    amtBtn.className = 'ap-sum-chip';
+    amtBtn.dataset.apSumCopy = 'amount';
+    amtBtn.textContent = '📋 금액';
+    amtBtn.disabled = !canSend;
+    amtBtn.title = canSend ? `입금할 금액 ${fmtWon(r.net)}을 숫자만 복사` : '0원 이하라 입금할 금액이 없어요';
+    amtBtn.setAttribute('aria-label', `${r.nickname} 입금할 금액 ${fmtWon(r.net)} 복사`);
+    tdNet.append(amtBtn);
+    const deductTitle = r.withholding > 0
+      ? (r.withholdingKind === 'insurance4'
+        ? `4대보험 ${fmtWon(r.withholding)} (국민연금 ${fmtWon(r.insurance4.pension)} · 건강보험 ${fmtWon(r.insurance4.health)} · 장기요양 ${fmtWon(r.insurance4.longterm)} · 고용보험 ${fmtWon(r.insurance4.employment)})`
+        : `3.3% 원천징수 ${fmtWon(r.withholding)}`)
+      : '0원';
+    tdNet.title = `입금할 금액(실수령 예상액) = 예상 급여 ${fmtWon(r.total)} − 공제 ${deductTitle} − 가불 ${fmtWon(r.advanceTotal)} = ${fmtWon(r.net)}${r.negative ? ' (0원 이하)' : ''}`;
     tr.append(tdNet);
+
+    // v2.32.0 🏦 급여 계좌 (은행 + 끝 4자리 마스킹 · 📋 계좌번호 복사 · 📋 계좌+금액 복사)
+    const tdB = document.createElement('td');
+    tdB.className = 'ap-sum-bank' + (bank ? '' : ' is-empty');
+    tdB.dataset.apSumBankCell = bank ? '1' : '0';
+    if (bank) {
+      const bl = div('ap-sum-bank-line');
+      bl.append(span('ap-sum-bank-name', bank.bank_name));
+      const numEl = span('ap-sum-bank-num', maskBankAccountNumber(bank.account_number));
+      numEl.dataset.bankMasked = '1';
+      numEl.dataset.bankLast4 = bank.account_number.slice(-4);
+      bl.append(numEl);
+      if (bank.account_holder) bl.title = `예금주 ${bank.account_holder}`;
+      tdB.append(bl);
+      const btns = div('ap-sum-bank-btns');
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'ap-sum-chip';
+      copyBtn.dataset.apSumCopy = 'account';
+      copyBtn.textContent = '📋 계좌';
+      copyBtn.title = `계좌번호 전체를 숫자만 복사 (${bank.bank_name} ${maskBankAccountNumber(bank.account_number)})`;
+      copyBtn.setAttribute('aria-label', `${r.nickname} 급여 계좌번호 복사 (${bank.bank_name} ${maskBankAccountNumber(bank.account_number)})`);
+      const bothBtn = document.createElement('button');
+      bothBtn.type = 'button';
+      bothBtn.className = 'ap-sum-chip ap-sum-chip--both';
+      bothBtn.dataset.apSumCopy = 'both';
+      bothBtn.textContent = '📋 계좌+금액';
+      bothBtn.disabled = !canSend;
+      bothBtn.title = canSend
+        ? `급여 계좌와 입금할 금액을 두 줄로 복사 (${bank.bank_name} ${maskBankAccountNumber(bank.account_number)} / ${fmtWon(r.net)})`
+        : '0원 이하라 입금할 금액이 없어요 — 계좌번호만 복사하세요';
+      bothBtn.setAttribute('aria-label', `${r.nickname} 급여 계좌와 입금할 금액 복사`);
+      btns.append(copyBtn, bothBtn);
+      tdB.append(btns);
+    } else {
+      tdB.append(span('ap-sum-none', '계좌 없음'));
+      tdB.title = '등록된 급여 계좌가 없어요. 회원 행 🏦 급여 계좌에서 등록하세요.';
+    }
+    tr.append(tdB);
     return tr;
   }
   function renderAdminPaySummary() {
@@ -9237,7 +9412,7 @@
     table.setAttribute('aria-label', `${attCalYmLabel(ym)} 출퇴근·일당 한눈에 요약`);
     const thead = document.createElement('thead');
     const htr = document.createElement('tr');
-    [['회원', '회원 이름 · 등급'], ['오늘', '오늘 상태 (근무 중 / 퇴근 / 출근 전)'], ['출근', '오늘 출근 시각 (KST 24시간제 HH:MM · 출근 전이면 —)'], ['퇴근', '오늘 퇴근 시각 (KST 24시간제 HH:MM · 근무 중이면 근무 중 · 출근 전이면 —)'], ['출근 일수', '이 달 출근 일수'], ['근무시간', '이 달 총 근무시간'], ['예상 급여', '시급·주휴수당 반영 예상 급여 (3.3% 원천징수 공제 안내 포함)'], ['가불', '이 달 가불 합계'], ['실수령 예상', '실수령 예상액 = 예상 급여 − 공제 − 가불']].forEach(([text, label]) => {
+    [['회원', '회원 이름 · 등급'], ['오늘', '오늘 상태 (근무 중 / 퇴근 / 출근 전)'], ['출근', '오늘 출근 시각 (KST 24시간제 HH:MM · 출근 전이면 —)'], ['퇴근', '오늘 퇴근 시각 (KST 24시간제 HH:MM · 근무 중이면 근무 중 · 출근 전이면 —)'], ['출근 일수', '이 달 출근 일수'], ['근무시간', '이 달 총 근무시간'], ['예상 급여', '시급·주휴수당 반영 예상 급여 (3.3% 원천징수 · 4대보험 공제 안내 포함)'], ['가불', '이 달 가불 합계'], ['입금할 금액', '입금할 금액 = 실수령 예상액 = 예상 급여 − 공제(3.3% 원천징수 또는 4대보험 근로자 부담) − 가불 (0원 이하면 ⚠️ · 📋 금액 버튼은 숫자만 복사)'], ['급여 계좌', '급여 계좌 — 은행·계좌번호(기본 끝 4자리 마스킹) · 📋 계좌 = 계좌번호 전체 숫자만 복사 · 📋 계좌+금액 = 은행 계좌번호 / 입금할 금액 두 줄 복사']].forEach(([text, label]) => {
       const th = document.createElement('th');
       th.scope = 'col';
       th.textContent = text;
@@ -9260,6 +9435,9 @@
     ttr.dataset.apSumTotal = String(totals.total);
     ttr.dataset.apSumAdvance = String(totals.advanceTotal);
     ttr.dataset.apSumNet = String(totals.net);
+    ttr.dataset.apSumBankCount = String(totals.bankCount);
+    ttr.dataset.apSumTaxWithholding = String(totals.taxWithholding);
+    ttr.dataset.apSumInsuranceTotal = String(totals.insuranceTotal);
     const mkTotalTd = (cls, text) => {
       const td = document.createElement('td');
       td.className = cls;
@@ -9284,28 +9462,79 @@
     // 3) 총 일수 · 4) 총 시간
     ttr.append(mkTotalTd('ap-sum-days', `총 ${totals.days}일`));
     ttr.append(mkTotalTd('ap-sum-mins', `총 ${fmtAttMinutes(totals.totalMinutes)}`));
-    // 5) 총 예상 급여 (+ 공제 · 주휴 안내)
+    // 5) 총 예상 급여 (+ 공제 · 주휴 안내) — v2.32.0 공제 종류(3.3% 원천징수 / 4대보험) 내역은 title 에
     const td4 = document.createElement('td');
     td4.append(span('ap-sum-total-val', `총 ${fmtWon(totals.total)}`));
     if (totals.holidayPay > 0) td4.append(span('ap-sum-sub', `주휴 ${fmtWon(totals.holidayPay)} 포함`));
-    if (totals.withholding > 0) td4.append(span('ap-sum-sub', `공제 -${fmtWon(totals.withholding)}`));
+    if (totals.withholding > 0) {
+      td4.append(span('ap-sum-sub', `공제 -${fmtWon(totals.withholding)}`));
+      const bits = [];
+      if (totals.tax33Count > 0) bits.push(`3.3% 원천징수 ${totals.tax33Count}명 ${fmtWon(totals.taxWithholding)}`);
+      if (totals.insuranceCount > 0) bits.push(`4대보험 ${totals.insuranceCount}명 ${fmtWon(totals.insuranceTotal)} (국민연금 ${fmtWon(totals.insurance4.pension)} · 건강보험 ${fmtWon(totals.insurance4.health)} · 장기요양 ${fmtWon(totals.insurance4.longterm)} · 고용보험 ${fmtWon(totals.insurance4.employment)})`);
+      td4.title = `총 공제 ${fmtWon(totals.withholding)} — ${bits.join(' · ')}`;
+    }
     ttr.append(td4);
     // 6) 총 가불
     const td5 = document.createElement('td');
     if (totals.advanceTotal > 0) td5.append(span('ap-sum-adv', `-${fmtWon(totals.advanceTotal)}`));
     else td5.append(span('ap-sum-none', '—'));
     ttr.append(td5);
-    // 7) 총 실수령 예상액
+    // 7) 총 입금할 금액 (실수령 예상액)
     const td6 = document.createElement('td');
+    td6.className = 'ap-sum-net-cell';
     const netEl = span('ap-sum-net-val' + (totals.net < 0 ? ' is-negative' : ''), `${fmtWon(totals.net)}${totals.net < 0 ? ' ⚠️' : ''}`);
     netEl.dataset.apSumNetValue = String(totals.net);
     td6.append(netEl);
     ttr.append(td6);
+    // 8) v2.32.0 🏦 급여 계좌 등록 인원
+    const tdB = document.createElement('td');
+    tdB.className = 'ap-sum-bank-total';
+    if (totals.bankCount > 0) {
+      tdB.append(span('ap-sum-total-bank', `계좌 ${totals.bankCount}/${totals.people}명`));
+      tdB.title = `이 달 급여 계좌가 등록된 회원 ${totals.bankCount}명 (전체 ${totals.people}명)`;
+    } else {
+      tdB.append(span('ap-sum-none', '—'));
+      tdB.title = '등록된 급여 계좌가 없어요. 회원 행 🏦 급여 계좌에서 등록하세요.';
+    }
+    ttr.append(tdB);
     tfoot.append(ttr);
     table.append(tfoot);
 
     scroll.append(table);
     host.append(scroll);
+  }
+  /* v2.32.0 📋 요약 표 복사 — 계좌번호(숫자만) · 입금할 금액(숫자만) · 계좌+금액(두 줄: 은행 계좌번호 / 금액)
+     · 계좌번호는 화면에 마스킹 표시만 하고 복사는 state.adminBankInfo 에서 숫자만 꺼내 씁니다(기존 bank-copy 와 동일)
+     · 클립보드 실패 시 fallbackCopyText 대체 처리와 토스트 문구도 기존 bank-copy 와 통일 */
+  async function copyAdminPaySummaryField(kind, userId) {
+    if (!isAdminUser() || !ensureActiveSession()) return;
+    const host = $('adminPaySummaryTable');
+    const tr = host ? host.querySelector(`tr.ap-sum-row[data-ap-sum-user="${userId}"]`) : null;
+    const nickEl = tr ? tr.querySelector('.ap-sum-nick') : null;
+    const who = (nickEl && nickEl.textContent) || userId;
+    const info = (state.adminBankInfo && state.adminBankInfo[userId]) || null;
+    const digits = info && info.account_number ? String(info.account_number).replace(/[^0-9]/g, '') : '';
+    const bankName = info && info.bank_name ? String(info.bank_name) : '';
+    const net = tr ? Number(tr.dataset.apSumNet) : NaN;
+    const hasAmount = Number.isFinite(net) && net > 0;
+    if (kind === 'account') {
+      if (!digits) { toast('복사할 계좌번호가 없어요.', 'error'); return; }
+      const ok = await copyTextToClipboard(digits);
+      toast(ok ? '📋 계좌번호를 복사했어요' : '복사하지 못했어요. 계좌번호를 길게 눌러 복사해 주세요.', ok ? '' : 'error');
+      return;
+    }
+    if (kind === 'amount') {
+      if (!hasAmount) { toast('0원 이하라 입금할 금액이 없어요.', 'error'); return; }
+      const ok = await copyTextToClipboard(String(net));
+      toast(ok ? `📋 입금할 금액을 복사했어요 · ${who} ${fmtWon(net)}` : '복사하지 못했어요. 금액을 길게 눌러 복사해 주세요.', ok ? '' : 'error');
+      return;
+    }
+    if (kind === 'both') {
+      if (!digits) { toast('복사할 계좌번호가 없어요. 먼저 급여 계좌를 등록해 주세요.', 'error'); return; }
+      if (!hasAmount) { toast('0원 이하라 입금할 금액이 없어요.', 'error'); return; }
+      const ok = await copyTextToClipboard(`${bankName} ${digits}\n${net}`);
+      toast(ok ? `📋 계좌와 입금할 금액을 복사했어요 · ${who} ${fmtWon(net)}` : '복사하지 못했어요. 계좌·금액을 길게 눌러 복사해 주세요.', ok ? '' : 'error');
+    }
   }
   async function ensureAdminAdvancesLoaded() {
     if (!isAdminUser() || !state.session) return;
@@ -9603,12 +9832,12 @@
       ].map(csvEscapeCell);
       lines.push(row.join(','));
     });
-    // v2.29.0 💸 월 합계 요약 — 공제(3.3%)·가불 차감·실수령 예상액 반영
+    // v2.29.0 💸 월 합계 요약 — 공제(3.3% · 4대보험)·가불 차감·실수령 예상액 반영
     lines.push('');
     lines.push(csvEscapeCell(`[${ym} 월 합계 요약 · 공제·가불 반영]`));
-    lines.push(['이름', '지급 합계', '공제(3.3%)', '가불 차감', '실수령 예상액'].join(','));
+    lines.push(['이름', '지급 합계', '공제(3.3%)', '공제(4대보험)', '가불 차감', '실수령 예상액'].join(','));
     payAll.people.forEach((p) => {
-      lines.push([p.nickname, p.total, p.withholding, p.advanceTotal, p.net].map(csvEscapeCell).join(','));
+      lines.push([p.nickname, p.total, p.taxWithholding, p.insuranceTotal, p.advanceTotal, p.net].map(csvEscapeCell).join(','));
     });
     if (advRows.length) {
       lines.push('');
@@ -9688,6 +9917,7 @@
       cell('시급', pr.hourly_wage > 0 ? fmtWon(pr.hourly_wage) : '미설정'),
       cell('주휴수당', pr.weekly_holiday_pay ? '적용' : '미적용'),
       cell('3.3% 원천징수', pr.tax_withhold ? '적용' : '미적용'),
+      cell('4대보험', pr.insurance_4 ? '적용 (약 9.99%)' : '미적용'),
       cell('근무일수', `${pay.days}일`),
       cell('총 근무시간', `${fmtAttMinutes(pay.totalMinutes)} (총 ${pay.totalMinutes}분)`),
       cell('근무기록', `${pay.recordCount}건`)
@@ -9711,7 +9941,14 @@
     addAmt('주휴수당', fmtWon(pay.holidayPay));
     addAmt('지급 합계', fmtWon(pay.total), 'is-total');
     if (pr.tax_withhold) addAmt('공제 (3.3% 사업소득)', `-${fmtWon(pay.withholding)}`);
-    else addAmt('공제', '없음 (3.3% 원천징수 미적용)');
+    else if (pr.insurance_4) {
+      /* v2.32.0 🛡️ 4대보험 근로자 부담 — 지급 합계 기준 국민연금 5% · 건강보험 3.595% · 장기요양(건강보험료×13.9%) · 고용보험 0.9% */
+      addAmt('공제 (4대보험 근로자 부담)', `-${fmtWon(pay.withholding)}`, 'is-insurance');
+      addAmt('  · 국민연금 5.0%', `-${fmtWon(pay.insurance4.pension)}`, 'is-ins-sub');
+      addAmt('  · 건강보험 3.595%', `-${fmtWon(pay.insurance4.health)}`, 'is-ins-sub');
+      addAmt('  · 장기요양 (건강보험료×13.9%)', `-${fmtWon(pay.insurance4.longterm)}`, 'is-ins-sub');
+      addAmt('  · 고용보험 0.9%', `-${fmtWon(pay.insurance4.employment)}`, 'is-ins-sub');
+    } else addAmt('공제', '없음 (3.3% 원천징수 · 4대보험 미적용)');
     // v2.29.0 💸 선지급·가불 차감 (있을 때만 행 표시) · 실수령 예상액 = 지급 합계 − 공제 − 가불 합계
     if (pay.advanceTotal > 0) addAmt('선지급·가불 차감', `-${fmtWon(pay.advanceTotal)}`, 'is-advance');
     addAmt('실수령 예상액', fmtWon(pay.net), 'is-net' + (pay.net < 0 ? ' is-negative' : ''));
@@ -9757,7 +9994,7 @@
       host.append(psTable(['일자', '금액', '메모'], advRows, 'ps-advances'));
     }
 
-    host.append(div('ps-note', '* 기본급 = 근무 분 ÷ 60 × 시급 (원 단위 반올림). 주휴수당은 월~일 주 단위로 주 15시간 이상 근무 시 min(주간시간, 40) ÷ 40 × 8시간 × 시급이며, 월 경계에 걸친 주는 이 달에 포함된 기록만 합산합니다. * 3.3% 공제는 사업소득 원천징수 미리보기 예상액입니다. * 선지급·가불 차감은 위 내역 합계를 지급 합계에서 뺀 금액이며, 실수령 예상액이 0원보다 작으면 마이너스 금액 그대로 표시합니다.'));
+    host.append(div('ps-note', '* 기본급 = 근무 분 ÷ 60 × 시급 (원 단위 반올림). 주휴수당은 월~일 주 단위로 주 15시간 이상 근무 시 min(주간시간, 40) ÷ 40 × 8시간 × 시급이며, 월 경계에 걸친 주는 이 달에 포함된 기록만 합산합니다. * 3.3% 공제는 사업소득 원천징수 미리보기 예상액입니다. * 4대보험 공제는 2027년 요율 기준 참고용 근로자 부담액(국민연금 5.0% · 건강보험 3.595% · 장기요양 = 건강보험료 × 13.90% · 고용보험 0.9%, 합계 약 9.99% · 산재보험 제외 · 국민연금 기준소득월액 상·하한 미적용)이며 3.3% 원천징수와는 상호 배타로 한쪽만 적용됩니다. * 선지급·가불 차감은 위 내역 합계를 지급 합계에서 뺀 금액이며, 실수령 예상액이 0원보다 작으면 마이너스 금액 그대로 표시합니다.'));
   }
   function openPayslipFor(info) {
     if (!info) return;
@@ -9782,7 +10019,8 @@
     const payroll = attPayrollNormalize({
       hourly_wage: row.hourlyWage || (att && att.hourly_wage) || 0,
       weekly_holiday_pay: row.weeklyHolidayPay != null ? row.weeklyHolidayPay : (att && att.weekly_holiday_pay),
-      tax_withhold: row.taxWithhold != null ? row.taxWithhold : (att && att.tax_withhold)
+      tax_withhold: row.taxWithhold != null ? row.taxWithhold : (att && att.tax_withhold),
+      insurance_4: row.insurance4 != null ? row.insurance4 : (att && att.insurance_4)
     });
     const ym = attCalNowYm();
     const items = adminAttItemsFor(userId).filter((it) => String(it.work_date || '').startsWith(ym + '-'));
@@ -9818,7 +10056,7 @@
       const myAdv = (state.myAdvances && state.myAdvances.ym === ym) ? (state.myAdvances.items || []) : [];
       const pay = calcAttPayrollOne(items, payroll, myAdv);
       text = `💰 이번 달 예상 급여 ${fmtWon(pay.total)}${pay.holidayPay > 0 ? ` (기본 ${fmtWon(pay.basePay)} + 주휴 ${fmtWon(pay.holidayPay)})` : ''}`
-        + `${pay.withholding > 0 ? ` · 공제 ${fmtWon(pay.withholding)}` : ''}`
+        + `${pay.withholding > 0 ? ` · ${attDeductionShort(pay)}` : ''}`
         + `${pay.advanceTotal > 0 ? ` · 가불 -${fmtWon(pay.advanceTotal)}` : ''}`
         + `${(pay.withholding > 0 || pay.advanceTotal > 0) ? ` · 실수령 ${fmtWon(pay.net)}${pay.net < 0 ? ' ⚠️ 0원 이하' : ''}` : ''}`;
     }
@@ -9883,7 +10121,7 @@
     if (res && res.ok) {
       const items = Array.isArray(res.items) ? res.items : [];
       const payNow = attPayrollNormalize(res.payroll || res);
-      state.attendance = { today: res.today || null, month: res.month || null, items, from: res.from, to: res.to, payroll: payNow, hourly_wage: payNow.hourly_wage, weekly_holiday_pay: payNow.weekly_holiday_pay, tax_withhold: payNow.tax_withhold };
+      state.attendance = { today: res.today || null, month: res.month || null, items, from: res.from, to: res.to, payroll: payNow, hourly_wage: payNow.hourly_wage, weekly_holiday_pay: payNow.weekly_holiday_pay, tax_withhold: payNow.tax_withhold, insurance_4: payNow.insurance_4 };
       // v2.29.0 💸 이번 달 본인 가불·선지급 (프로필 예상 급여·급여명세서 자동 차감)
       let advRes = null;
       try { advRes = await api.listMyPayrollAdvancesAs(PREVIEW_MODE ? sess : sess.token, attCalNowYm()); }
@@ -10028,7 +10266,7 @@
         const rec = res.record;
         const items = [rec].concat(prevItems.filter((it) => it.id !== rec.id));
         const payNow = attPayrollNormalize(res.payroll || res);
-        state.attendance = { today: res.today || null, month: res.month || null, items, payroll: payNow, hourly_wage: payNow.hourly_wage, weekly_holiday_pay: payNow.weekly_holiday_pay, tax_withhold: payNow.tax_withhold };
+        state.attendance = { today: res.today || null, month: res.month || null, items, payroll: payNow, hourly_wage: payNow.hourly_wage, weekly_holiday_pay: payNow.weekly_holiday_pay, tax_withhold: payNow.tax_withhold, insurance_4: payNow.insurance_4 };
         // v2.27.0 📅 달력에 방금 기록을 바로 반영
         const recYm = String((rec && rec.work_date) || '').slice(0, 7);
         const curCal = state.attCal || {};
@@ -10470,7 +10708,7 @@
     const userId = row.userId;
     const bar = div('role-admin-row');
     const att = adminAttSummaryFor(userId);
-    const payInfo = attPayrollNormalize({ hourly_wage: row.hourlyWage, weekly_holiday_pay: row.weeklyHolidayPay, tax_withhold: row.taxWithhold });
+    const payInfo = attPayrollNormalize({ hourly_wage: row.hourlyWage, weekly_holiday_pay: row.weeklyHolidayPay, tax_withhold: row.taxWithhold, insurance_4: row.insurance4 });
     let payText = '';
     if (payInfo.hourly_wage > 0) {
       const curYm = attCalNowYm();
@@ -10478,7 +10716,7 @@
       // v2.29.0 💸 이번 달 가불·선지급 차감 반영
       const pay = calcAttPayrollOne(payItems, payInfo, adminAdvancesFor(userId, curYm));
       payText = ` · 예상 급여 ${fmtWon(pay.total)}${pay.holidayPay > 0 ? ` (기본 ${fmtWon(pay.basePay)} + 주휴 ${fmtWon(pay.holidayPay)})` : ''}`
-        + `${pay.withholding > 0 ? ` · 공제 ${fmtWon(pay.withholding)}` : ''}`
+        + `${pay.withholding > 0 ? ` · ${attDeductionShort(pay)}` : ''}`
         + `${pay.advanceTotal > 0 ? ` · 가불 -${fmtWon(pay.advanceTotal)}` : ''}`
         + `${(pay.withholding > 0 || pay.advanceTotal > 0) ? ` · 실수령 ${fmtWon(pay.net)}${pay.net < 0 ? ' ⚠️ 0원 이하' : ''}` : ''}`;
     } else {
@@ -10601,7 +10839,7 @@
         scope: 'adminMember', userId, ym: calYm, today: kstTodayStr(),
         selected: calState.selected || null,
         items: calState.items || [],
-        payroll: calState.payroll || { hourly_wage: row.hourlyWage, weekly_holiday_pay: row.weeklyHolidayPay, tax_withhold: row.taxWithhold },
+        payroll: calState.payroll || { hourly_wage: row.hourlyWage, weekly_holiday_pay: row.weeklyHolidayPay, tax_withhold: row.taxWithhold, insurance_4: row.insurance4 },
         advances: adminAdvancesFor(userId, null),
         loading: Boolean(calState.loading),
         error: calState.error || ''
@@ -13666,7 +13904,18 @@
      · 사이드바(#sbVer) · 푸터(#footerVersion) 버전 배지를 누르면 #patchNotesOverlay 모달이 열립니다. */
   const PATCH_NOTES = [
     {
-      version: '2.31.1', date: '2027-01-01', latest: true,
+      version: '2.32.0', date: '2027-01-01', latest: true,
+      title: '🏦 급여 계좌·복사 · 💰 입금할 금액 · 🛡️ 4대보험 공제',
+      tags: ['급여', '급여계좌', '4대보험', '관리자'],
+      items: [
+        '🏦 급여 계좌 · 💰 입금할 금액 — 회원 관리 맨 위 출퇴근·일당 한눈에 표에 급여 계좌 열과 입금할 금액 열이 붙었어요. 계좌는 은행과 끝 4자리만 보이고(예: 국민 ****-**-**6789), 📋 계좌로 계좌번호 전체를, 📋 계좌+금액으로 은행 계좌번호와 입금할 금액을 두 줄로, 📋 금액으로 입금할 금액만 숫자로 복사할 수 있어요.',
+        '실수령 예상 열은 입금할 금액으로 바꿨어요 — 입금할 금액 = 예상 급여 − 공제(3.3% 원천징수 또는 4대보험) − 가불 합계이고 0원 이하면 ⚠️ 로 표시돼요.',
+        '🛡️ 4대보험 공제 — 회원별 💰 시급·급여에서 4대보험을 체크하면 급여에서 근로자 부담분이 자동으로 빠져요(2027년 요율 기준 참고용: 국민연금 5.0% · 건강보험 3.595% · 장기요양 = 건강보험료 × 13.90% · 고용보험 0.9%, 합계 약 9.99% · 산재보험 제외). 3.3% 원천징수와는 한쪽만 체크할 수 있고, 한쪽을 체크하면 다른 쪽은 자동으로 풀려요.',
+        '공제 내역(국민연금·건강보험·장기요양·고용보험)은 이 표·급여명세서·CSV·프로필 본인 예상 급여에 모두 똑같이 반영돼요.'
+      ],
+    },
+    {
+      version: '2.31.1', date: '2027-01-01', latest: false,
       title: '⏰ 출퇴근·일당 한눈에 — 오늘 출근·퇴근 시간 추가',
       tags: ['출퇴근', '급여', '관리자'],
       items: [
@@ -23858,6 +24107,20 @@
         btn.disabled = false;
       }
     });
+    /* v2.32.0 🛡️ 3.3% 원천징수 ↔ 4대보험 상호 배타 — 한쪽을 체크하면 다른 쪽은 자동으로 해제 */
+    $('roleList').addEventListener('change', (event) => {
+      const t = event.target;
+      if (!t || t.type !== 'checkbox' || !t.dataset) return;
+      const uid = t.dataset.payrollTax || t.dataset.payrollIns;
+      if (!uid || !t.checked) return;
+      if (t.dataset.payrollTax) {
+        const ins = document.querySelector(`[data-payroll-ins="${uid}"]`);
+        if (ins) ins.checked = false;
+      } else if (t.dataset.payrollIns) {
+        const tax = document.querySelector(`[data-payroll-tax="${uid}"]`);
+        if (tax) tax.checked = false;
+      }
+    });
     /* v2.24.0 ⏱️ 출퇴근 · 🛡️ 로그인 기기 · 🎟️ 가입코드 · 📣 전체 공지 */
     document.querySelectorAll('[data-att-toggle]').forEach((b) => b.addEventListener('click', () => requestAttendanceToggle(b)));
     /* v2.31.0 ⏱️ 출퇴근 확인 팝업 버튼 (확인을 눌러야만 기록 · 취소하면 아무것도 찍지 않음) */
@@ -23947,11 +24210,25 @@
           loadAdminPaySummary(nextYm);
           return;
         }
+        /* v2.32.0 📋 복사 버튼은 행 클릭(회원별 달력 열기)보다 먼저 처리하고 전파를 끊습니다 */
+        const copyEl = target.closest('[data-ap-sum-copy]');
+        if (copyEl) {
+          event.stopPropagation();
+          if (copyEl.disabled) return;
+          if (!state.session || !isAdminUser()) return;
+          const copyRow = copyEl.closest('[data-ap-sum-user]');
+          const copyUid = copyRow ? copyRow.dataset.apSumUser : '';
+          if (!copyUid) return;
+          copyAdminPaySummaryField(copyEl.dataset.apSumCopy || '', copyUid);
+          return;
+        }
         const rowEl = target.closest('[data-ap-sum-user]');
         if (rowEl) openMemberAttFromSummary(rowEl.dataset.apSumUser, rowEl.dataset.apSumYm || '');
       });
       paySumSec.addEventListener('keydown', (event) => {
         if (event.key !== 'Enter' && event.key !== ' ') return;
+        /* v2.32.0 복사 버튼에서 누른 Enter/Space 는 버튼 자체 동작(복사)만 — 행 클릭으로 달력을 열지 않음 */
+        if (event.target && event.target.closest && event.target.closest('[data-ap-sum-copy]')) return;
         const rowEl = event.target && event.target.closest ? event.target.closest('[data-ap-sum-user]') : null;
         if (!rowEl) return;
         event.preventDefault();
@@ -25015,6 +25292,10 @@
     // v2.28.0 💰 급여 계산·접기 상태 테스트·디버그용 핸들 (민감 정보 없음)
     calcAttPayrollOne: (items, payroll, advances) => calcAttPayrollOne(items, payroll, advances),
     calcAttPayrollByAccount: (items, payrollMap, ym, advances) => calcAttPayrollByAccount(items, payrollMap, ym, advances),
+    // v2.32.0 🛡️ 4대보험 공제 계산·요율 테스트용 핸들
+    calcAttInsurance4: (total) => calcAttInsurance4(total),
+    insurance4Rates: () => Object.assign({}, INSURANCE4_RATES),
+    attPayrollNormalize: (p) => attPayrollNormalize(p),
     attCalOpenPrefs: () => readAttCalOpenPrefs(),
     buildAttCsvText: (ym, items, payrollMap, advances) => buildAttCsvText(ym, items, payrollMap, advances),
     // v2.29.0 🏦 급여 계좌 · 💸 가불/선지급 · 📅 공휴일 · 📋 패치노트 테스트·디버그용 핸들 (민감 정보 없음)
