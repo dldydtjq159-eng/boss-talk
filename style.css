@@ -1284,19 +1284,153 @@ a { color: inherit; }
   text-overflow: ellipsis;
 }
 
-.author-badge {
+/* ===================== v2.33.5 등급별 움직이는 알약 마크 =====================
+   · 👑 관리자(황금 왕관 + 반짝이는 골드 빛 스윕) = 사장님 본인(dldydtjq159) 글에만!
+   · VIP · 직원 · 일반 · 알바 = 왕관 없이 각 등급 색의 움직이는 글씨 알약 마크
+   · 2.6~3.2초 주기 · 움직임 줄이기(prefers-reduced-motion) 설정이면 모두 멈춤 */
+.grade-badge {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  height: 18px;
-  padding: 0 6px;
+  justify-content: center;
+  gap: 3px;
+  height: 19px;
+  padding: 0 7px;
   border-radius: 999px;
+  border: 1px solid transparent;
   font-size: 10px;
   font-weight: 800;
+  line-height: 1;
   letter-spacing: 0.01em;
-  background: var(--amber-soft);
-  color: var(--amber-ink);
-  flex: 0 0 auto;
+  white-space: nowrap;
+  flex-shrink: 0;
+  flex-grow: 0;
+  overflow: hidden;
+  isolation: isolate;
+  vertical-align: middle;
+  will-change: transform, filter;
 }
+.grade-badge .grade-badge-label { display: inline-block; white-space: nowrap; line-height: 1; }
+.grade-badge .grade-badge-ic { width: 13px; height: 13px; display: block; flex: 0 0 auto; overflow: visible; }
+
+/* 👑 관리자 — 사장님 본인(dldydtjq159) 전용: 황금 왕관 + 글씨 + 빛 스윕 + 살짝 뜨고 빛남 */
+.grade-badge--owner {
+  padding: 0 7px 0 4px;
+  gap: 3px;
+  color: #FFE48A;
+  border-color: rgba(255, 205, 80, 0.55);
+  background: linear-gradient(135deg, rgba(255, 216, 79, 0.24) 0%, rgba(184, 106, 0, 0.22) 100%);
+  animation: ownerCrownFloat 2.8s ease-in-out infinite;
+}
+.grade-badge--owner .owner-crown-spark { fill: #FFFBE0; opacity: 0; animation: ownerCrownSpark 2.8s ease-in-out infinite; }
+.grade-badge--owner .owner-crown-spark--r { animation-delay: 0.9s; }
+.grade-badge--owner::after {
+  content: '';
+  position: absolute;
+  top: -35%;
+  bottom: -35%;
+  left: -130%;
+  width: 62%;
+  background: linear-gradient(105deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, 0.92) 50%, rgba(255, 255, 255, 0) 100%);
+  transform: skewX(-18deg);
+  mix-blend-mode: screen;
+  pointer-events: none;
+  animation: ownerCrownShine 2.8s ease-in-out infinite;
+}
+@keyframes ownerCrownFloat {
+  0%, 100% { transform: translateY(0) scale(1); filter: drop-shadow(0 0 2px rgba(255, 208, 70, 0.45)); }
+  50% { transform: translateY(-2px) scale(1.06); filter: drop-shadow(0 0 6px rgba(255, 222, 110, 0.95)); }
+}
+@keyframes ownerCrownShine {
+  0%, 52% { left: -130%; opacity: 0; }
+  58% { opacity: 1; }
+  86% { left: 135%; opacity: 0.95; }
+  100% { left: 135%; opacity: 0; }
+}
+@keyframes ownerCrownSpark {
+  0%, 100% { opacity: 0; }
+  45% { opacity: 0.95; }
+  70% { opacity: 0.2; }
+}
+
+/* 💎 VIP — 블루·퍼플 글씨 알약 (다른 admin 계정도 이 마크) */
+.grade-badge--vip {
+  color: #D5DCFF;
+  border-color: rgba(139, 148, 255, 0.6);
+  background: linear-gradient(110deg, rgba(56, 132, 255, 0.30) 0%, rgba(126, 72, 240, 0.36) 50%, rgba(56, 132, 255, 0.30) 100%);
+  background-size: 220% 100%;
+  animation: gradeBadgeFlow 3s linear infinite, gradeBadgeGlowVip 3s ease-in-out infinite;
+}
+
+/* ⭐ 일반 — 에메랄드 글씨 알약 */
+.grade-badge--member {
+  color: #A7F3D0;
+  border-color: rgba(52, 211, 153, 0.55);
+  background: linear-gradient(110deg, rgba(5, 150, 105, 0.26) 0%, rgba(52, 211, 153, 0.32) 50%, rgba(5, 150, 105, 0.26) 100%);
+  background-size: 220% 100%;
+  animation: gradeBadgeFlow 3.4s linear infinite, gradeBadgeTwinkle 3.2s ease-in-out infinite;
+}
+
+/* 🛡️ 직원 — 틸 글씨 알약 (부드러운 펄스) */
+.grade-badge--staff {
+  color: #99F6E4;
+  border-color: rgba(45, 212, 191, 0.6);
+  background: linear-gradient(110deg, rgba(13, 148, 136, 0.30) 0%, rgba(45, 212, 191, 0.34) 50%, rgba(13, 148, 136, 0.30) 100%);
+  background-size: 220% 100%;
+  animation: gradeBadgeFlow 2.9s linear infinite, gradeBadgePulse 2.9s ease-in-out infinite;
+}
+
+/* ✨ 알바 — 앰버 글씨 알약 (가벼운 톡 반짝임) */
+.grade-badge--alba {
+  color: #FDE68A;
+  border-color: rgba(251, 191, 36, 0.6);
+  background: linear-gradient(110deg, rgba(217, 119, 6, 0.30) 0%, rgba(251, 191, 36, 0.34) 50%, rgba(217, 119, 6, 0.30) 100%);
+  background-size: 220% 100%;
+  animation: gradeBadgeFlow 2.6s linear infinite, gradeBadgeBounce 2.6s ease-in-out infinite;
+}
+
+@keyframes gradeBadgeFlow {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 200% 50%; }
+}
+@keyframes gradeBadgeGlowVip {
+  0%, 100% { box-shadow: 0 0 0 rgba(124, 108, 255, 0); }
+  50% { box-shadow: 0 0 7px rgba(139, 148, 255, 0.75); }
+}
+@keyframes gradeBadgeTwinkle {
+  0%, 100% { filter: brightness(1); }
+  50% { filter: brightness(1.3); }
+}
+@keyframes gradeBadgePulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(45, 212, 191, 0.0); }
+  50% { box-shadow: 0 0 0 2px rgba(45, 212, 191, 0.32), 0 0 6px rgba(45, 212, 191, 0.55); }
+}
+@keyframes gradeBadgeBounce {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-1.5px); }
+}
+
+/* 밝은 테마에서도 글씨가 또렷하게 */
+:root[data-theme="light"] .grade-badge--owner { color: #7A4700; border-color: #E0A800; background: linear-gradient(135deg, #FFF3C4, #FFE08A); }
+:root[data-theme="light"] .grade-badge--vip { color: #3B2F9E; border-color: #7C6CF0; background: linear-gradient(110deg, #E6E9FF, #DDD6FE, #E6E9FF); background-size: 220% 100%; }
+:root[data-theme="light"] .grade-badge--member { color: #0B5C43; border-color: #17A673; background: linear-gradient(110deg, #D9F7EA, #B7F0D8, #D9F7EA); background-size: 220% 100%; }
+:root[data-theme="light"] .grade-badge--staff { color: #0B5B54; border-color: #0D9488; background: linear-gradient(110deg, #D5F5F0, #B8EFE8, #D5F5F0); background-size: 220% 100%; }
+:root[data-theme="light"] .grade-badge--alba { color: #7A4B05; border-color: #D9930B; background: linear-gradient(110deg, #FEF0C7, #FDE3A0, #FEF0C7); background-size: 220% 100%; }
+
+@media (prefers-reduced-motion: reduce) {
+  .grade-badge { animation: none; }
+  .grade-badge--owner { animation: none; filter: drop-shadow(0 0 2px rgba(255, 208, 70, 0.5)); }
+  .grade-badge--owner::after { display: none; animation: none; }
+  .grade-badge--owner .owner-crown-spark { animation: none; opacity: 0.85; }
+}
+
+/* 위치별 크기 */
+.bt-row .cell-author .grade-badge { height: 17px; font-size: 9.5px; padding: 0 6px; }
+.bt-row .cell-author .grade-badge--owner { padding: 0 6px 0 3px; }
+.bt-row .cell-author .grade-badge .grade-badge-ic { width: 11px; height: 11px; }
+.comment-head .grade-badge { height: 18px; font-size: 10px; }
+.post-author-btn .grade-badge { height: 20px; font-size: 10.5px; }
+.post-author-btn .grade-badge .grade-badge-ic { width: 14px; height: 14px; }
 
 .avatar {
   width: 24px;

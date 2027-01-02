@@ -57,7 +57,7 @@
 
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
   // v2.16.0 새 버전 자동 알림 배너 — 이 스크립트가 실행 중인 버전과 배포된 index.html 의 버전을 비교합니다
-  const APP_VERSION = '2.33.4';
+  const APP_VERSION = '2.33.5';
 
   /* ===================== 게시판(카테고리) =====================
      · 고정 시스템 탭: 전체 / 원가율 계산 / 매장 ON·OFF / 배민 / 쿠팡 / 자료실 (삭제 불가)
@@ -701,6 +701,21 @@
   /* ===================== 유틸 ===================== */
   function normalizeUserId(value) {
     return String(value || '').trim().toLowerCase();
+  }
+
+  /* ===================== v2.33.5 작성자 표시 이름 (닉네임만 · 아이디 숨김) =====================
+     · 글 목록·상세·댓글·대댓글·글쓰기/수정 어디에도 로그인 아이디(author_id)는 보여 주지 않습니다.
+     · 닉네임이 비어 있으면 아이디로 대신하지 않고 '회원' 으로 표시합니다. */
+  const AUTHOR_NAME_FALLBACK = '회원';
+  function authorDisplayName(author) {
+    const raw = (author && typeof author === 'object') ? author.nickname : author;
+    const nick = String(raw == null ? '' : raw).trim();
+    return nick || AUTHOR_NAME_FALLBACK;
+  }
+  /* v2.33.5 👑 '관리자' 왕관 마크는 최고 관리자(사장님 본인 · dldydtjq159) 글에만 붙입니다.
+     다른 계정이 admin 권한을 받아도 실제 기능 권한(role === 'admin')은 그대로이고 화면 마크만 안 붙습니다. */
+  function isOwnerAuthor(authorId) {
+    return normalizeUserId(authorId) === ADMIN_ID;
   }
 
   /* ===================== 관리자 권한(role) =====================
@@ -1453,6 +1468,101 @@
     node.textContent = '🔗 연동';
     node.title = '새 커뮤니티 사이트에서 연동 체크한 글';
     return node;
+  }
+
+  /* ===================== v2.33.5 등급별 움직이는 알약 마크 =====================
+     · 👑 관리자(황금 왕관 + 반짝이는 빛 스윕) = 사장님 본인(dldydtjq159) 글에만!
+     · VIP · 직원 · 일반 · 알바 = 왕관 없이 각 등급 색의 움직이는 글씨 알약 마크
+     · 다른 admin 계정은 관리자·왕관 없이 VIP 글씨 마크로 표시합니다 (실제 기능 권한 role === 'admin' 은 그대로)
+     · 움직임(빛 스윕·글로우·펄스)은 style.css 의 .grade-badge / .owner-crown-badge 에서 담당 */
+  const OWNER_CROWN_GRADIENT_ID = 'ownerCrownGoldGrad';
+  const GRADE_BADGE_DEFS = {
+    owner: { label: '관리자', aria: '관리자', title: '관리자 — 사장님 본인 계정' },
+    vip: { label: 'VIP', aria: 'VIP 등급', title: 'VIP 등급' },
+    member: { label: '일반', aria: '일반 등급', title: '일반 회원 등급' },
+    staff: { label: '직원', aria: '직원 등급', title: '직원 등급' },
+    alba: { label: '알바', aria: '알바 등급', title: '알바 등급' }
+  };
+  function ensureOwnerCrownDefs() {
+    if (document.getElementById('ownerCrownDefs')) return;
+    const holder = document.createElement('div');
+    holder.id = 'ownerCrownDefs';
+    holder.setAttribute('aria-hidden', 'true');
+    holder.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden;pointer-events:none';
+    // 정적 상수 마크업만 사용합니다 (외부 입력 없음)
+    holder.innerHTML = '<svg width="0" height="0" focusable="false" aria-hidden="true"><defs>'
+      + '<linearGradient id="' + OWNER_CROWN_GRADIENT_ID + '" x1="0" y1="0" x2="0" y2="1">'
+      + '<stop offset="0" stop-color="#FFF7C7"/><stop offset="0.4" stop-color="#FFD84F"/>'
+      + '<stop offset="0.76" stop-color="#F2A41C"/><stop offset="1" stop-color="#B86A00"/>'
+      + '</linearGradient></defs></svg>';
+    (document.body || document.documentElement).appendChild(holder);
+  }
+  // 계정 등급 → 배지 종류 (dldydtjq159 가 아닌 admin 계정은 VIP 글씨 마크로)
+  function gradeKindOfRole(role) {
+    const r = String(role || '').trim().toLowerCase();
+    if (r === 'admin' || r === 'vip') return 'vip';
+    if (r === 'staff' || r === 'alba' || r === 'member') return r;
+    return '';
+  }
+  // 작성자 아이디 → 등급. 미리보기 모드는 계정 목록, Supabase 모드는 관리자가 불러온 계정 목록(state.roleAccounts) + 내 세션 기준
+  function authorRoleMap() {
+    const map = {};
+    try {
+      if (PREVIEW_MODE) {
+        previewAccounts.read().forEach((a) => {
+          const id = normalizeUserId(a && (a.userId || a.account_id || a.user_id));
+          if (id) map[id] = String((a && a.role) || 'member').toLowerCase();
+        });
+        readAdminGrants().forEach((id) => { map[id] = 'admin'; });
+      } else if (Array.isArray(state.roleAccounts)) {
+        state.roleAccounts.forEach((a) => {
+          const id = normalizeUserId(a && (a.user_id || a.userId));
+          if (id) map[id] = String((a && a.role) || 'member').toLowerCase();
+        });
+      }
+    } catch (e) { /* 무시 */ }
+    return map;
+  }
+  function authorGrade(authorId) {
+    const id = normalizeUserId(authorId);
+    if (!id) return '';
+    if (id === ADMIN_ID) return 'owner';
+    const map = authorRoleMap();
+    if (map[id]) return gradeKindOfRole(map[id]);
+    if (state.session && normalizeUserId(state.session.userId) === id) return gradeKindOfRole(currentRole());
+    return '';
+  }
+  function gradeBadgeEl(kind) {
+    const def = GRADE_BADGE_DEFS[kind];
+    if (!def) return null;
+    const node = document.createElement('span');
+    node.className = 'grade-badge grade-badge--' + kind + (kind === 'owner' ? ' owner-crown-badge' : '');
+    node.dataset.grade = kind;
+    node.setAttribute('role', 'img');
+    node.setAttribute('aria-label', def.aria);
+    node.title = def.title;
+    if (kind === 'owner') {
+      // 👑 사장님 본인 전용 — 황금 왕관 SVG + 글씨 (빛 스윕·float/glow 애니메이션은 CSS)
+      ensureOwnerCrownDefs();
+      node.dataset.ownerBadge = '1';
+      // 정적 SVG 마크업 (사용자 입력이 섞이지 않음)
+      node.innerHTML = '<svg class="grade-badge-ic owner-crown-svg" viewBox="0 0 24 24" width="13" height="13" aria-hidden="true" focusable="false">'
+        + '<circle class="owner-crown-spark owner-crown-spark--l" cx="4.6" cy="3.8" r="1"/>'
+        + '<circle class="owner-crown-spark owner-crown-spark--r" cx="19.6" cy="4.4" r=".85"/>'
+        + '<path class="owner-crown-body" d="M3.7 8.7 8.3 11.8 12 5.1l3.7 6.7 4.6-3.1-1.2 9.8H4.9L3.7 8.7Z" fill="url(#' + OWNER_CROWN_GRADIENT_ID + ')"/>'
+        + '<circle cx="3.4" cy="7.7" r="1.5" fill="#FFE98F"/><circle cx="12" cy="4.1" r="1.75" fill="#FFF5B8"/><circle cx="20.6" cy="7.7" r="1.5" fill="#FFE98F"/>'
+        + '<path class="owner-crown-shine" d="M7.4 10.4 9.4 15.6" stroke="#FFFBE0" stroke-width="1.1" stroke-linecap="round" opacity=".85"/>'
+        + '<rect x="4.9" y="18.3" width="14.2" height="2.5" rx="1.25" fill="url(#' + OWNER_CROWN_GRADIENT_ID + ')"/>'
+        + '</svg>'
+        + '<span class="grade-badge-label">' + def.label + '</span>';
+    } else {
+      // 다른 등급은 왕관 없이 등급 색 움직이는 글씨 알약만
+      node.append(span('grade-badge-label', def.label));
+    }
+    return node;
+  }
+  function authorGradeBadge(authorId) {
+    return gradeBadgeEl(authorGrade(authorId));
   }
 
   function toast(message, variant, action) {
@@ -5983,6 +6093,8 @@
       state.detail = null;
       refreshPosts({ silent: true });
     }
+    // v2.33.5: 관리자(사장님)로 로그인하면 등급 알약용 회원 등급 목록을 바로 받아 둡니다 (Supabase 모드)
+    if (session && !PREVIEW_MODE && isAdminUser()) loadAuthorRoleAccounts();
   }
 
   // 주요 보호 액션 진입 시 24시간 만료를 한 번 더 확인합니다.
@@ -7494,7 +7606,34 @@
     } finally {
       state.roleLoading = false;
       renderRoleList();
+      // v2.33.5: 회원 등급이 바뀌면 목록·상세의 등급 알약 마크도 바로 다시 그립니다
+      if (state.initDone) {
+        try { renderFeed({ animate: false }); } catch (e) { /* 무시 */ }
+        if (state.detail && $('detailView') && !$('detailView').hidden) {
+          try { renderDetail({ keepScroll: true, keepDraft: true }); } catch (e) { /* 무시 */ }
+        }
+      }
     }
+  }
+
+  /* v2.33.5: 등급 알약 마크용 회원 등급 목록 — Supabase 모드에서 관리자(사장님)는 전체 회원 등급을 미리 받아 둡니다.
+     (accounts 테이블은 잠겨 있어 관리자 토큰의 list_accounts_as_admin 으로만 다른 회원 등급을 알 수 있음) */
+  async function loadAuthorRoleAccounts() {
+    if (PREVIEW_MODE) return;
+    const s = state.session;
+    if (!s || !s.token || !isAdminUser()) return;
+    try {
+      const accounts = await api.listAccountsAsAdmin(s.token);
+      if (!state.session || state.session.token !== s.token) return;
+      if (!Array.isArray(accounts)) return;
+      state.roleAccounts = accounts;
+      if (state.initDone) {
+        try { renderFeed({ animate: false }); } catch (e) { /* 무시 */ }
+        if (state.detail && $('detailView') && !$('detailView').hidden) {
+          try { renderDetail({ keepScroll: true, keepDraft: true }); } catch (e) { /* 무시 */ }
+        }
+      }
+    } catch (e) { /* 무시 */ }
   }
 
   function applyRoleToPreviewAccount(userId, role) {
@@ -14415,7 +14554,18 @@
      · 문구는 개발 용어 없이 누구나 3초 만에 읽고 이해하는 쉬운 한국어로만 씁니다. */
   const PATCH_NOTES = [
     {
-      version: '2.33.4', date: '2027-01-02', latest: true,
+      version: '2.33.5', date: '2027-01-02', latest: true,
+      title: '👑 닉네임 옆 등급 마크 · 글쓸 때도 닉네임만 보여요',
+      tags: ['닉네임', '등급', '표시'],
+      items: [
+        '글 목록·글 상세·댓글·답글 어디에서도 로그인 아이디가 보이지 않고 닉네임만 보여요. 글을 쓰거나 고칠 때도 닉네임만 표시돼요.',
+        '닉네임 옆에 등급 마크가 붙어요. 사장님 본인 계정 글에는 반짝이며 살짝 떠오르는 황금 왕관 관리자 마크가, 다른 회원 글에는 VIP·직원·일반·알바 글씨 마크가 각 등급 색으로 살짝 움직이며 보여요.',
+        '닉네임이 비어 있으면 아이디 대신 회원 이라고 표시해요.',
+        '휴대폰에서 움직임 줄이기를 켜 두면 마크들은 반짝이지 않고 가만히 있어요.'
+      ],
+    },
+    {
+      version: '2.33.4', date: '2027-01-02', latest: false,
       title: '🧹 자유·갤러리 게시판을 화면에서 숨겼어요',
       tags: ['게시판', '정리'],
       items: [
@@ -15532,8 +15682,8 @@
 
     updateRecipeCounters();
     $('recipeWriter').textContent = editingPost
-      ? `${state.session.nickname}(${state.session.userId}) 님으로 수정돼요.`
-      : `${state.session.nickname}(${state.session.userId}) 님으로 작성돼요.`;
+      ? `${authorDisplayName(state.session)} 님으로 수정돼요.`
+      : `${authorDisplayName(state.session)} 님으로 작성돼요.`;
     openOverlay($('recipeOverlay'));
     setTimeout(() => {
       if (!$('recipeOverlay').hidden) $('recipeTitle').focus({ preventScroll: true });
@@ -18167,13 +18317,17 @@
     if (shortcut) main.append(shortcut);
 
     // v2.17.0 작성자 닉네임 클릭 → 그 작성자 글만 모아보기
+    // v2.33.5: 로그인 아이디는 숨기고 닉네임만 (비어 있으면 '회원') · 왕관 마크는 사장님 본인 글에만
+    const rowAuthorName = authorDisplayName(post);
     const author = document.createElement('button');
     author.type = 'button';
     author.className = 'cell-author author-link';
     author.dataset.authorFilter = String(post.author_id || post.nickname || '');
-    author.setAttribute('aria-label', `${post.nickname || '작성자'}님 글만 모아보기`);
-    author.title = `${post.nickname || '작성자'}님 글만 모아보기`;
-    author.append(miniAv(post.nickname), span('author-name', post.nickname));
+    author.setAttribute('aria-label', `${rowAuthorName}님 글만 모아보기`);
+    author.title = `${rowAuthorName}님 글만 모아보기`;
+    author.append(miniAv(rowAuthorName), span('author-name', rowAuthorName));
+    const rowGradeBadge = authorGradeBadge(post.author_id);
+    if (rowGradeBadge) author.append(rowGradeBadge);
     author.addEventListener('click', (event) => {
       event.stopPropagation();
       event.preventDefault();
@@ -18315,7 +18469,7 @@
     const afId = af.authorId ? normalizeUserId(af.authorId) : '';
     const pId = normalizeUserId(post.author_id || '');
     if (afId && pId) return afId === pId;
-    return String(post.nickname || '') === String(af.nickname || '');
+    return authorDisplayName(post) === authorDisplayName(af.nickname);
   }
   function authorFilterSameAsPost(post) {
     const af = state.authorFilter;
@@ -18323,7 +18477,7 @@
     const afId = af.authorId ? normalizeUserId(af.authorId) : '';
     const pId = normalizeUserId(post.author_id || '');
     if (afId && pId) return afId === pId;
-    return String(post.nickname || '') === String(af.nickname || '');
+    return authorDisplayName(post) === authorDisplayName(af.nickname);
   }
   function updateAuthorFilterBar(count) {
     const bar = $('authorFilterBar');
@@ -18332,7 +18486,7 @@
     bar.hidden = !show;
     if (!show) return;
     const nameEl = $('authorFilterName');
-    if (nameEl) nameEl.textContent = state.authorFilter.nickname || '알 수 없음';
+    if (nameEl) nameEl.textContent = state.authorFilter.nickname || AUTHOR_NAME_FALLBACK;
     const countEl = $('authorFilterCount');
     if (countEl) countEl.textContent = count == null ? '' : `글 ${count}개`;
   }
@@ -18350,7 +18504,7 @@
       return;
     }
     state.authorFilter = {
-      nickname: String(post.nickname || '알 수 없음'),
+      nickname: authorDisplayName(post),
       authorId: post.author_id ? String(post.author_id) : ''
     };
     state.category = '전체';
@@ -18383,10 +18537,13 @@
     btn.type = 'button';
     btn.className = 'author-link' + (cls ? ' ' + cls : '');
     btn.dataset.authorFilter = String(post.author_id || post.nickname || '');
-    btn.setAttribute('aria-label', `${post.nickname || '작성자'}님 글만 모아보기`);
-    btn.title = `${post.nickname || '작성자'}님 글만 모아보기`;
-    btn.append(avatarEl(post.nickname, avatarSize || 24), span('author-name', post.nickname));
-    if (post.author_id === ADMIN_ID) btn.append(span('author-badge', '관리자'));
+    // v2.33.5: 아이디 대신 닉네임만 · 왕관 마크는 dldydtjq159 본인 글에만
+    const authorName = authorDisplayName(post);
+    btn.setAttribute('aria-label', `${authorName}님 글만 모아보기`);
+    btn.title = `${authorName}님 글만 모아보기`;
+    btn.append(avatarEl(authorName, avatarSize || 24), span('author-name', authorName));
+    const authorGradeEl = authorGradeBadge(post.author_id);
+    if (authorGradeEl) btn.append(authorGradeEl);
     btn.addEventListener('click', (event) => {
       event.stopPropagation();
       event.preventDefault();
@@ -19847,7 +20004,7 @@
       if (c.mention) item.dataset.notifMention = '1';
       const top = div('notif-item-top');
       if (!seen) top.append(span('notif-dot'));
-      top.append(span('notif-item-author', c.nickname || '회원'));
+      top.append(span('notif-item-author', authorDisplayName(c)));
       if (c.mention) top.append(span('notif-mention-tag', '@멘션'));
       if (c.reply) top.append(span('notif-reply-tag', '↳ 답글'));
       top.append(timeEl(c.created_at));
@@ -20637,7 +20794,7 @@
     const writerEl = span('comment-writer', '');
     if (state.session) {
       const strong = document.createElement('strong');
-      strong.textContent = state.session.nickname;
+      strong.textContent = authorDisplayName(state.session);
       writerEl.append(strong, document.createTextNode(' 님으로 작성돼요'));
     }
     const submit = document.createElement('button');
@@ -20685,7 +20842,7 @@
   }
 
   function buildCommentImages(comment, images) {
-    const title = comment && comment.nickname ? `${comment.nickname}님 댓글 사진` : '댓글 사진';
+    const title = comment && String(comment.nickname || '').trim() ? `${authorDisplayName(comment)}님 댓글 사진` : '댓글 사진';
     const wrap = div('comment-images' + (images.length === 1 ? ' comment-images--one' : ''));
     wrap.setAttribute('role', 'group');
     wrap.setAttribute('aria-label', `댓글 사진 ${images.length}장`);
@@ -20726,15 +20883,18 @@
       + (editing ? ' comment--editing' : ''));
     item.dataset.commentId = String(comment.id);
     if (comment.parent_id) item.dataset.commentParent = String(comment.parent_id);
-    item.append(avatarEl(masked ? '🔒' : (deleted ? '삭제' : comment.nickname), isReply ? 26 : 30));
+    const commentAuthorName = authorDisplayName(comment);
+    item.append(avatarEl(masked ? '🔒' : (deleted ? '삭제' : commentAuthorName), isReply ? 26 : 30));
 
     const main = div('comment-main');
     const head = div('comment-head');
     if (masked) {
       head.append(span('comment-author comment-author--masked', '비밀 댓글'));
     } else if (!deleted) {
-      head.append(span('comment-author', comment.nickname));
-      if (comment.author_id === ADMIN_ID) head.append(span('author-badge', '관리자'));
+      head.append(span('comment-author', commentAuthorName));
+      // v2.33.5: 👑 왕관 '관리자' 는 사장님 본인(dldydtjq159) 댓글·대댓글에만 · 다른 등급은 등급 색 글씨 알약
+      const commentGradeBadge = authorGradeBadge(comment.author_id);
+      if (commentGradeBadge) head.append(commentGradeBadge);
       if (privVisible) {
         const pb = span('comment-private-badge', '🔒 비밀 댓글');
         pb.title = '비밀 댓글 — 댓글 작성자 본인 · 원글 작성자 · 관리자만 볼 수 있어요';
@@ -20756,7 +20916,7 @@
         edBtn.className = 'comment-edit-btn';
         edBtn.dataset.commentEdit = String(comment.id);
         edBtn.textContent = '수정';
-        edBtn.setAttribute('aria-label', `${comment.nickname}님의 댓글 수정`);
+        edBtn.setAttribute('aria-label', `${commentAuthorName}님의 댓글 수정`);
         edBtn.addEventListener('click', () => openCommentEdit(comment));
         head.append(edBtn);
       }
@@ -20765,7 +20925,7 @@
         del.type = 'button';
         del.className = 'comment-delete';
         del.textContent = '삭제';
-        del.setAttribute('aria-label', `${comment.nickname}님의 댓글 삭제`);
+        del.setAttribute('aria-label', `${commentAuthorName}님의 댓글 삭제`);
         del.addEventListener('click', () => requestDeleteComment(comment));
         head.append(del);
       }
@@ -20793,7 +20953,7 @@
       likeBtn.className = 'comment-like' + (comment.liked ? ' liked' : '');
       likeBtn.dataset.commentLike = String(comment.id);
       likeBtn.setAttribute('aria-pressed', String(Boolean(comment.liked)));
-      likeBtn.setAttribute('aria-label', `${comment.nickname}님 댓글 좋아요`);
+      likeBtn.setAttribute('aria-label', `${commentAuthorName}님 댓글 좋아요`);
       likeBtn.title = comment.liked ? '좋아요 취소' : '좋아요';
       likeBtn.append(span('comment-like-ic', '👍'), span('comment-like-count', String(Number(comment.likeCount) || 0)));
       likeBtn.addEventListener('click', () => toggleCommentLike(comment));
@@ -20802,7 +20962,7 @@
       replyBtn.className = 'comment-reply-btn';
       replyBtn.dataset.commentReply = String(comment.id);
       replyBtn.textContent = '답글';
-      replyBtn.setAttribute('aria-label', `${comment.nickname}님 댓글에 답글 달기`);
+      replyBtn.setAttribute('aria-label', `${commentAuthorName}님 댓글에 답글 달기`);
       replyBtn.addEventListener('click', () => openReplyForm(comment));
       actions.append(likeBtn, replyBtn);
       main.append(actions);
@@ -20833,11 +20993,11 @@
     ta.className = 'input textarea comment-textarea comment-reply-textarea';
     ta.rows = 2;
     ta.maxLength = 500;
-    ta.placeholder = `${comment.nickname}님에게 답글을 남겨보세요.`;
+    ta.placeholder = `${authorDisplayName(comment)}님에게 답글을 남겨보세요.`;
     const tools = div('comment-tools');
     tools.append(buildCommentAttachBox(rDraft, 'reply'), buildCommentPrivateCheck(rDraft, 'reply'));
     const foot = div('comment-form-foot');
-    const writer = span('comment-writer', `${state.session ? state.session.nickname : ''} 님으로 작성돼요`);
+    const writer = span('comment-writer', `${state.session ? authorDisplayName(state.session) : ''} 님으로 작성돼요`);
     const submit = document.createElement('button');
     submit.type = 'submit';
     submit.className = 'btn btn-primary btn-sm comment-reply-submit';
@@ -20897,7 +21057,7 @@
     const tools = div('comment-tools');
     tools.append(buildCommentAttachBox(draft, 'edit'), buildCommentPrivateCheck(draft, 'edit'));
     const foot = div('comment-form-foot');
-    const writer = span('comment-writer', `${state.session ? state.session.nickname : ''} 님으로 수정돼요`);
+    const writer = span('comment-writer', `${state.session ? authorDisplayName(state.session) : ''} 님으로 수정돼요`);
     const save = document.createElement('button');
     save.type = 'submit';
     save.className = 'btn btn-primary btn-sm comment-edit-submit';
@@ -21203,7 +21363,7 @@
       const item = div('post-edit-item');
       const head = div('post-edit-head');
       head.append(span('post-edit-time', formatEditDate(e.created_at)));
-      head.append(span('post-edit-by', `${e.edited_by_nickname || e.edited_by || '작성자'} 님이 수정`));
+      head.append(span('post-edit-by', `${String(e.edited_by_nickname || '').trim() || AUTHOR_NAME_FALLBACK} 님이 수정`));
       const t = div('post-edit-title', e.title || '(제목 없음)');
       const flat = String(e.body || '').replace(/\s+/g, ' ').trim();
       const b = div('post-edit-body', flat.length > 160 ? `${flat.slice(0, 160)}…` : flat);
@@ -21275,7 +21435,7 @@
     if (target) {
       row.dataset.navPostId = String(target.id);
       fullTitle = noticeInfoOf(target).title;
-      const meta = [target.nickname, formatRelative(target.created_at)].filter(Boolean).join(' · ');
+      const meta = [String(target.nickname || '').trim() ? authorDisplayName(target) : '', formatRelative(target.created_at)].filter(Boolean).join(' · ');
       if (meta) head.append(span('post-nav-meta', meta));
     }
     const title = span('post-nav-title', fullTitle);
@@ -23297,8 +23457,8 @@
       pinBox.checked = false;
     }
     $('composeWriter').textContent = editPost
-      ? `${state.session.nickname}(${state.session.userId}) 님의 글을 수정해요.`
-      : `${state.session.nickname}(${state.session.userId}) 님으로 작성돼요.`;
+      ? `${authorDisplayName(state.session)} 님의 글을 수정해요.`
+      : `${authorDisplayName(state.session)} 님으로 작성돼요.`;
     openOverlay($('composeOverlay'));
     setTimeout(() => {
       if (!$('composeOverlay').hidden) {
@@ -23610,7 +23770,7 @@
     state.resourceCategory = writeCategories(true).includes(state.category) ? state.category : defaultWriteCategory();
     renderResourceCategories();
     updateResourceCounters();
-    $('resourceWriter').textContent = `${state.session.nickname}(${state.session.userId}) 님으로 올라가요.`;
+    $('resourceWriter').textContent = `${authorDisplayName(state.session)} 님으로 올라가요.`;
     openOverlay($('resourceOverlay'));
   }
 
@@ -25703,6 +25863,8 @@
     if (homeLayoutBtnEl) homeLayoutBtnEl.addEventListener('click', toggleHomeLayoutPanel);
     // v2.30.0: 고정 탭 권한(자료실 등)을 먼저 불러온 뒤 역할별 화면을 맞춥니다
     await loadTabRoles();
+    // v2.33.5: 관리자(사장님)는 등급 알약 마크용 회원 등급을 미리 불러 둔 뒤 첫 화면을 그립니다 (Supabase 모드)
+    if (state.session && !PREVIEW_MODE && isAdminUser()) await loadAuthorRoleAccounts();
     applyRoleView({ resetCategory: true });
     updateCounters();
     updateResourceCounters();

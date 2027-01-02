@@ -417,8 +417,9 @@ body.bt-mobile .feed-toolbar[hidden] { display: none !important; }
 .bt-feed-cols,
 .bt-row {
   display: grid;
-  /* v2.17.0: 조회 컬럼 추가 (게시판 · 제목 · 작성자 · 작성일 · 조회 · 좋아요 · 댓글) */
-  grid-template-columns: 104px minmax(0, 1fr) 108px 86px 44px 44px 46px;
+  /* v2.17.0: 조회 컬럼 추가 (게시판 · 제목 · 작성자 · 작성일 · 조회 · 좋아요 · 댓글)
+     v2.33.5: 작성자 칸을 넓혀 닉네임 옆 등급 알약 마크(.grade-badge)까지 들어가게 함 */
+  grid-template-columns: 104px minmax(0, 1fr) 136px 86px 44px 44px 46px;
   align-items: center;
   column-gap: 10px;
   padding: 0 16px;
@@ -1754,7 +1755,9 @@ body.bt-mobile .post-card--slim .card-foot {
 body.bt-mobile .post-card--slim .author { gap: 4px; }
 body.bt-mobile .post-card--slim .author .avatar { width: 18px !important; height: 18px !important; font-size: 9px !important; }
 body.bt-mobile .post-card--slim .author-name { font-size: 10.5px; max-width: 64px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-body.bt-mobile .post-card--slim .author-badge { display: none; }
+body.bt-mobile .post-card--slim .grade-badge { height: 16px; font-size: 9px; padding: 0 5px; }
+body.bt-mobile .post-card--slim .grade-badge--owner { padding: 0 5px 0 3px; }
+body.bt-mobile .post-card--slim .grade-badge .grade-badge-ic { width: 10px; height: 10px; }
 body.bt-mobile .post-card--slim .card-actions { gap: 4px; }
 body.bt-mobile .post-card--slim .like-btn { height: 24px; padding: 0 6px; font-size: 10.5px; gap: 3px; }
 body.bt-mobile .post-card--slim .like-btn svg { width: 12px; height: 12px; }
