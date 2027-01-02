@@ -1526,7 +1526,7 @@
   function authorGrade(authorId) {
     const id = normalizeUserId(authorId);
     if (!id) return '';
-    if (id === ADMIN_ID) return 'owner';
+    if (isOwnerAuthor(id)) return 'owner';
     const map = authorRoleMap();
     if (map[id]) return gradeKindOfRole(map[id]);
     if (state.session && normalizeUserId(state.session.userId) === id) return gradeKindOfRole(currentRole());
