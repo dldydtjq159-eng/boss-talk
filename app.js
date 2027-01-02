@@ -57,7 +57,7 @@
 
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
   // v2.16.0 새 버전 자동 알림 배너 — 이 스크립트가 실행 중인 버전과 배포된 index.html 의 버전을 비교합니다
-  const APP_VERSION = '2.33.6';
+  const APP_VERSION = '2.33.7';
 
   /* ===================== 게시판(카테고리) =====================
      · 고정 시스템 탭: 전체 / 원가율 계산 / 매장 ON·OFF / 배민 / 쿠팡 / 자료실 (삭제 불가)
@@ -5843,6 +5843,9 @@
     compAutoHandled: false,
     siteSettings: Object.assign({}, DEFAULT_SITE_SETTINGS),
     lightbox: null,
+    // v2.33.7 📥 사진 저장 — 전체 저장 진행 중 중복 클릭 방지 · 마지막으로 저장한 사진 정보(테스트·디버그용)
+    imageSaving: false,
+    lastImageSave: null,
     chatSending: false,
     trash: [],
     trashCount: 0,
@@ -14562,7 +14565,16 @@
      · 문구는 개발 용어 없이 누구나 3초 만에 읽고 이해하는 쉬운 한국어로만 씁니다. */
   const PATCH_NOTES = [
     {
-      version: '2.33.6', date: '2027-01-02', latest: true,
+      version: '2.33.7', date: '2027-01-02', latest: true,
+      title: '📥 올라온 사진을 저장할 수 있어요 — 한 장씩도, 한 번에 전부도',
+      tags: ['사진', '저장', '편의'],
+      items: [
+        '글에 올라온 사진을 눌러 크게 보면 아래쪽에 📥 저장 버튼이 생겼어요. 지금 보고 있는 사진 한 장을 원본 화질 그대로 휴대폰이나 컴퓨터에 저장할 수 있어요.',
+        '글에 사진이 2장 이상 있으면 사진 아래의 📥 전체 저장 (N장) 버튼을 누르면 한 장씩 차례로 전부 저장돼요. 한 장만 저장하고 싶을 때는 사진을 눌러 크게 본 뒤 📥 저장 을 누르세요.'
+      ],
+    },
+    {
+      version: '2.33.6', date: '2027-01-02', latest: false,
       title: '💬 새 커뮤니티 바로가기 버튼이 생겼어요',
       tags: ['커뮤니티', '바로가기', '편의'],
       items: [
@@ -21519,8 +21531,164 @@
     return card;
   }
 
+  /* ===================== v2.33.7 📥 사진 저장 — 1장 저장 · 전체 저장(일괄) =====================
+     · 라이트박스: 지금 보고 있는 사진 한 장을 원본 화질(imageFullOf → dataUrl) 그대로 저장합니다.
+     · 글 상세 사진 영역: 사진 1장이면 `📥 사진 저장`, 2장 이상이면 `📥 전체 저장 (N장)` —
+       250ms(0.25초) 간격으로 한 장씩 차례로 저장하고 진행 상황을 진행 토스트·버튼 글자로 보여 줍니다.
+     · 파일 이름은 `{글 제목 또는 photo}-{번호}.jpg` (번호는 1부터) — 글 제목에 쓸 수 없는 문자는 공백으로 바꿉니다.
+     · dataUrl 을 Blob 주소로 바꿔 내려받아 큰 사진도 안정적으로 저장되고(iOS Safari 포함) 원본 화질이 유지됩니다. */
+  const IMAGE_SAVE_GAP_MS = 250;
+  const LIGHTBOX_SAVE_LABEL = '📥 저장';
+  let lightboxSaveTimer = 0;
+
+  function imageSaveTitleOf(title) {
+    let s = String(title || '');
+    s = s.replace(NOTICE_PREFIX_RE, '');
+    s = s.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+    s = s.replace(/^\.+|\.+$/g, '').trim();
+    const chars = Array.from(s);
+    if (chars.length > 40) s = chars.slice(0, 40).join('').trim();
+    s = s.replace(/^\.+|\.+$/g, '').trim();
+    return s || 'photo';
+  }
+  function imageSaveName(title, index) {
+    const n = Math.max(0, Math.floor(Number(index) || 0)) + 1;
+    return `${imageSaveTitleOf(title)}-${n}.jpg`;
+  }
+  function imageDataUrlToBlob(dataUrl) {
+    const m = /^data:(image\/[a-z0-9.+-]+);base64,([\s\S]+)$/i.exec(String(dataUrl || ''));
+    if (!m) return null;
+    try {
+      const bin = atob(m[2].replace(/\s+/g, ''));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      return new Blob([bytes], { type: m[1] });
+    } catch (e) { return null; }
+  }
+  // 사진 한 장을 파일로 내려받습니다 — 성공하면 저장한 파일 이름, 실패하면 ''
+  function triggerImageSave(im, title, index) {
+    const dataUrl = imageFullOf(im);
+    if (!dataUrl || !/^data:image\//i.test(dataUrl)) return '';
+    const name = imageSaveName(title, index);
+    const blob = imageDataUrlToBlob(dataUrl);
+    let href = dataUrl;
+    let objectUrl = '';
+    if (blob && window.URL && typeof window.URL.createObjectURL === 'function') {
+      objectUrl = window.URL.createObjectURL(blob);
+      href = objectUrl;
+    }
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = name;
+    a.rel = 'noopener';
+    a.style.display = 'none';
+    a.setAttribute('aria-hidden', 'true');
+    document.body.append(a);
+    try { a.click(); } catch (e) { /* 무시 */ }
+    a.remove();
+    if (objectUrl) setTimeout(() => { try { window.URL.revokeObjectURL(objectUrl); } catch (e) { /* 무시 */ } }, 20000);
+    state.lastImageSave = {
+      name,
+      index: Math.max(0, Math.floor(Number(index) || 0)),
+      bytes: blob ? blob.size : 0,
+      at: Date.now()
+    };
+    return name;
+  }
+  function waitMs(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+  // 진행 토스트 — 하나만 만들어 문구만 갱신합니다(text 가 비면 제거). 매번 새 토스트가 쌓이지 않게.
+  function setImageSaveProgress(text) {
+    const region = $('toastRegion');
+    if (!region) return null;
+    let node = region.querySelector('[data-image-save-progress]');
+    if (!text) { if (node) node.remove(); return null; }
+    if (!node) {
+      node = document.createElement('div');
+      node.className = 'toast image-save-progress';
+      node.setAttribute('data-image-save-progress', '1');
+      node.setAttribute('role', 'status');
+      region.append(node);
+    }
+    node.textContent = text;
+    while (region.children.length > 3) region.firstElementChild.remove();
+    return node;
+  }
+  // 글 상세 사진 영역의 📥 사진 저장 / 📥 전체 저장 (N장) 버튼
+  async function saveDetailImages(btn, images, title) {
+    const list = (Array.isArray(images) ? images : []).filter((im) => Boolean(imageFullOf(im)));
+    const total = list.length;
+    if (!total) { toast('저장할 사진이 없어요.', 'error'); return 0; }
+    if (state.imageSaving) return 0;
+    state.imageSaving = true;
+    const idleLabel = (btn && btn.dataset.idleLabel) || (total > 1 ? `📥 전체 저장 (${total}장)` : '📥 사진 저장');
+    if (btn) {
+      btn.disabled = true;
+      btn.classList.add('is-saving');
+      btn.setAttribute('aria-busy', 'true');
+    }
+    if (total === 1) {
+      const name = triggerImageSave(list[0], title, 0);
+      if (btn && btn.isConnected) {
+        btn.disabled = false;
+        btn.classList.remove('is-saving');
+        btn.removeAttribute('aria-busy');
+        btn.textContent = idleLabel;
+      }
+      state.imageSaving = false;
+      if (name) toast('📥 사진을 저장했어요');
+      else toast('사진을 저장하지 못했어요. 사진을 눌러 크게 본 뒤 저장해 보세요.', 'error');
+      return name ? 1 : 0;
+    }
+    let saved = 0;
+    for (let i = 0; i < total; i += 1) {
+      const name = triggerImageSave(list[i], title, i);
+      if (name) saved += 1;
+      setImageSaveProgress(`📥 사진 저장 중 (${i + 1}/${total})`);
+      if (btn && btn.isConnected) btn.textContent = `📥 저장 중… (${i + 1}/${total})`;
+      if (i < total - 1) await waitMs(IMAGE_SAVE_GAP_MS);
+    }
+    setImageSaveProgress('');
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.classList.remove('is-saving');
+      btn.removeAttribute('aria-busy');
+      btn.textContent = idleLabel;
+    }
+    state.imageSaving = false;
+    if (saved === total) toast(`✅ 사진 ${total}장 저장 완료`);
+    else if (saved > 0) toast(`사진 ${saved}장만 저장했어요. 나머지는 사진을 눌러 한 장씩 저장해 주세요.`, 'error');
+    else toast('사진을 저장하지 못했어요. 사진을 눌러 한 장씩 저장해 주세요.', 'error');
+    return saved;
+  }
+  // 라이트박스에서 지금 보고 있는 사진 한 장 저장 — 버튼 글자로 바로 알려 줍니다(토스트는 라이트박스 뒤에 가려짐)
+  function saveLightboxImage() {
+    const lb = state.lightbox;
+    if (!lb || !lb.images || !lb.images.length) return '';
+    const idx = lb.index;
+    const name = triggerImageSave(lb.images[idx], lb.title, idx);
+    const btn = $('lightboxSave');
+    if (btn) {
+      btn.classList.toggle('is-saved', Boolean(name));
+      btn.classList.toggle('is-failed', !name);
+      btn.textContent = name ? '✅ 저장됨' : '저장 실패';
+      if (lightboxSaveTimer) clearTimeout(lightboxSaveTimer);
+      lightboxSaveTimer = setTimeout(() => {
+        lightboxSaveTimer = 0;
+        const b = $('lightboxSave');
+        if (!b) return;
+        b.classList.remove('is-saved', 'is-failed');
+        b.textContent = b.dataset.idleLabel || LIGHTBOX_SAVE_LABEL;
+      }, 1500);
+    }
+    if (!name) toast('사진을 저장하지 못했어요.', 'error');
+    return name;
+  }
+
   function buildDetailImages(post, images) {
     const title = noticeInfoOf(post).title || '글';
+    const box = div('detail-images-box');
     const wrap = div('detail-images' + (images.length === 1 ? ' detail-images--one' : ''));
     images.forEach((im, idx) => {
       const btn = document.createElement('button');
@@ -21536,7 +21704,26 @@
       btn.addEventListener('click', () => openLightbox(images, idx, title));
       wrap.append(btn);
     });
-    return wrap;
+    box.append(wrap);
+    // v2.33.7 📥 사진 저장 버튼 — 1장이면 한 장 저장, 2장 이상이면 전체 일괄 저장(250ms 간격)
+    const total = images.length;
+    const bar = div('detail-save-bar');
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.id = 'detailSaveImages';
+    saveBtn.className = 'detail-save-btn' + (total > 1 ? ' detail-save-btn--all' : ' detail-save-btn--one');
+    saveBtn.dataset.saveCount = String(total);
+    saveBtn.dataset.idleLabel = total > 1 ? `📥 전체 저장 (${total}장)` : '📥 사진 저장';
+    saveBtn.textContent = saveBtn.dataset.idleLabel;
+    saveBtn.setAttribute('aria-label', total > 1 ? `${title} 사진 ${total}장 전체 저장` : `${title} 사진 저장`);
+    saveBtn.title = total > 1
+      ? `${total}장을 0.25초 간격으로 차례로 저장해요. 한 장만 저장하려면 사진을 눌러 크게 본 뒤 📥 저장 을 누르세요.`
+      : `${imageSaveName(title, 0)} 로 저장해요`;
+    saveBtn.addEventListener('click', () => { saveDetailImages(saveBtn, images, title); });
+    bar.append(saveBtn);
+    if (total > 1) bar.append(span('detail-save-hint', '사진을 누르면 크게 보고 한 장씩도 저장할 수 있어요'));
+    box.append(bar);
+    return box;
   }
 
   function renderLightbox() {
@@ -21544,7 +21731,7 @@
     const img = $('lightboxImg');
     if (!lb || !img) return;
     const cur = lb.images[lb.index] || {};
-    img.src = cur.dataUrl || '';
+    img.src = imageFullOf(cur) || '';
     img.alt = `${lb.title || '이미지'} ${lb.index + 1}`;
     const count = $('lightboxCount');
     if (count) count.textContent = `${lb.index + 1} / ${lb.images.length}`;
@@ -21555,6 +21742,16 @@
     const next = $('lightboxNext');
     if (prev) prev.hidden = !multi;
     if (next) next.hidden = !multi;
+    // v2.33.7 📥 지금 보고 있는 사진 한 장 저장 버튼 — 사진을 넘기면 파일 이름·설명도 함께 바뀝니다
+    const save = $('lightboxSave');
+    if (save) {
+      if (lightboxSaveTimer) { clearTimeout(lightboxSaveTimer); lightboxSaveTimer = 0; }
+      save.classList.remove('is-saved', 'is-failed');
+      save.textContent = save.dataset.idleLabel || LIGHTBOX_SAVE_LABEL;
+      save.setAttribute('aria-label', `${lb.title || '사진'} ${lb.index + 1}번째 사진 저장 (${lb.index + 1}/${lb.images.length})`);
+      save.title = `${imageSaveName(lb.title, lb.index)} 로 저장`;
+      save.dataset.fileName = imageSaveName(lb.title, lb.index);
+    }
   }
 
   function openLightbox(images, index, title) {
@@ -25478,6 +25675,9 @@
       $('lightboxClose').addEventListener('click', closeLightbox);
       $('lightboxPrev').addEventListener('click', (event) => { event.stopPropagation(); stepLightbox(-1); });
       $('lightboxNext').addEventListener('click', (event) => { event.stopPropagation(); stepLightbox(1); });
+      // v2.33.7 📥 라이트박스에서 보고 있는 사진 한 장 저장
+      const lightboxSaveBtn = $('lightboxSave');
+      if (lightboxSaveBtn) lightboxSaveBtn.addEventListener('click', (event) => { event.stopPropagation(); saveLightboxImage(); });
       lightboxEl.addEventListener('click', (event) => {
         if (event.target === lightboxEl) closeLightbox();
       });
@@ -26166,6 +26366,12 @@
     recentSearch: () => readRecentSearch(),
     openRecentSearch,
     closeRecentSearch,
+    // v2.33.7 📥 사진 저장(1장 · 전체 저장) 테스트·디버그용 핸들 (민감 정보 없음)
+    imageSaveName: (title, index) => imageSaveName(title, index),
+    saveImageFile: (im, title, index) => triggerImageSave(im, title, index),
+    saveLightboxImage: () => saveLightboxImage(),
+    lastImageSave: () => (state.lastImageSave ? Object.assign({}, state.lastImageSave) : null),
+    imageSaving: () => Boolean(state.imageSaving),
     version: APP_VERSION
   };
 
