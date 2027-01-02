@@ -57,14 +57,29 @@
 
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
   // v2.16.0 새 버전 자동 알림 배너 — 이 스크립트가 실행 중인 버전과 배포된 index.html 의 버전을 비교합니다
-  const APP_VERSION = '2.33.3';
+  const APP_VERSION = '2.33.4';
 
   /* ===================== 게시판(카테고리) =====================
      · 고정 시스템 탭: 전체 / 원가율 계산 / 매장 ON·OFF / 배민 / 쿠팡 / 자료실 (삭제 불가)
      · 일반 게시판: public.boards (미리보기 모드에서는 localStorage)에서 읽고
        관리자 '게시판 관리' 모달에서 추가·삭제합니다.
      · boards 테이블이 아직 없으면(PGRST205) 기본 게시판으로 안전 폴백 */
-  const FIXED_TABS = ['전체', '원가율 계산', '매장 ON·OFF', '배민', '쿠팡', '자료실'];
+  /* ===================== v2.33.4 🔗 커뮤니티 연동 (관리자 전용 · DB 스키마 무변경) =====================
+     · 새 커뮤니티 사이트(kky-community)에서 글을 쓸 때 '연동'을 체크하면 posts.body 끝에
+       <!--OPS_SYNC:1--> 마커를 붙여 저장합니다(새 사이트와 약속한 표시 · DB 컬럼 변경 없음).
+     · boss-talk 의 '커뮤니티 연동' 탭은 그 마커가 붙은 글만 한 번에 모아 보여 줍니다.
+       원래 게시판이 자유·갤러리여도 이 탭에서만 관리자에게 보이고, 관리자가 아니면 메뉴도 글도 보이지 않습니다.
+     · 화면(목록 미리보기·본문·공유)에는 마커가 보이지 않게 지워서 보여 줍니다. */
+  const OPS_SYNC_TAB = '커뮤니티 연동';
+  const OPS_SYNC_MARKER = '<!--OPS_SYNC:1-->';
+  function hasOpsSyncMarker(body) { return String(body || '').indexOf(OPS_SYNC_MARKER) >= 0; }
+  function stripOpsSyncMarker(body) {
+    return String(body || '').replace(/\r\n/g, '\n').replace(/\n?<!--OPS_SYNC:1-->/g, '').replace(/\s+$/, '');
+  }
+  function addOpsSyncMarker(body) {
+    return stripOpsSyncMarker(body) + '\n' + OPS_SYNC_MARKER;
+  }
+  const FIXED_TABS = ['전체', '원가율 계산', '매장 ON·OFF', '배민', '쿠팡', '자료실', OPS_SYNC_TAB];
   const FIXED_TAB_DESC = {
     '전체': '모든 게시판 글 모아보기',
     '원가율 계산': '원가율 계산기 · 계산 결과 글',
@@ -72,6 +87,7 @@
     '배민': '배민 정산·매출·리뷰 전용 탭',
     '쿠팡': '쿠팡이츠 정산·매출·리뷰 전용 탭',
     '자료실': '파일 자료 모음',
+    [OPS_SYNC_TAB]: '새 커뮤니티에서 연동 체크한 글 모아보기 (관리자)',
     '휴지통': '삭제된 글 7일 보관 · 복원 · 영구삭제 (최고 관리자 전용)'
   };
   // boards 에 넣을 수 없는 이름 (고정 탭 + 예전 통합 카테고리)
@@ -95,7 +111,7 @@
   const TRASH_RETENTION_DAYS = 7;
   LOCKED_BOARD_NAMES.push(TRASH_TAB);
   // 배민·쿠팡 등 전용 탭, 매장 ON·OFF·리뷰 자동 답글·휴지통은 관리/기능 화면이라 글쓰기를 막습니다
-  const FIXED_READONLY_TABS = ['배민', '쿠팡', '매장 ON·OFF', REVIEW_AUTO_TAB, TRASH_TAB];
+  const FIXED_READONLY_TABS = ['배민', '쿠팡', '매장 ON·OFF', REVIEW_AUTO_TAB, TRASH_TAB, OPS_SYNC_TAB];
   // 일반 게시판이지만 관리자에게는 배민+쿠팡 통합 매출·정산 대시보드 탭으로 보이는 게시판(내부 키 고정)
   const COMBINED_TAB = '매출·정산';
   const DEFAULT_BOARDS = [
@@ -106,6 +122,27 @@
     { name: '매출·정산', description: '매출·정산 이야기 (읽기 전용)', sort_order: 50, writable: false, parent_name: null, board_type: 'general', max_images: 5, allow_files: true, read_role: 'admin', write_role: 'admin', comment_role: 'admin' },
     { name: '레시피', description: '소스·재료 그램수 레시피', sort_order: 35, writable: true, parent_name: null, board_type: 'recipe', max_images: 5, allow_files: true, read_role: 'vip', write_role: 'vip', comment_role: 'vip' }
   ];
+
+  /* ===================== v2.33.4 자유·갤러리 게시판 화면에서 숨김 =====================
+     · DB(public.boards · posts)의 자유·갤러리 게시판과 글은 그대로 남겨 둡니다(새 커뮤니티 사이트와 같은 DB를 씁니다).
+     · boss-talk 화면(사이드바·모바일 그룹 탭·게시판 필터 칩·글쓰기 카테고리 선택지·전체 글 목록)에서만 보이지 않게 걸러냅니다.
+     · 이름에 '자유'·'갤러리'가 들어가거나 유형이 이미지 갤러리(image)인 게시판이 대상이고,
+       레시피·식자재·자료실 등 나머지 게시판은 그대로 보입니다. */
+  const HIDDEN_BOARDS_IN_OPS = ['자유', '갤러리'];
+  function isHiddenBoardInOps(boardOrName) {
+    if (!boardOrName) return false;
+    const isName = typeof boardOrName === 'string';
+    const name = isName ? boardOrName : String(boardOrName.name || '');
+    if (!name) return false;
+    if (HIDDEN_BOARDS_IN_OPS.includes(name)) return true;
+    if (name.includes('자유') || name.includes('갤러리')) return true;
+    if (!isName && boardOrName.board_type === 'image') return true;
+    if (isName) {
+      const b = boardByName(name);
+      if (b && b.board_type === 'image') return true;
+    }
+    return false;
+  }
   /* ===================== v2.15.0 게시판 상세 설정 · 이미지 · 링크 · 등급 권한 =====================
      · 게시판마다 유형(board_type) · 최대 이미지 개수(max_images) · 파일 첨부(allow_files)
        · 읽기/글쓰기/댓글쓰기 등급(read_role/write_role/comment_role)을 정할 수 있습니다.
@@ -483,7 +520,7 @@
 
   // 상단 탭 전체 목록: 고정 탭 + 최상위 일반 게시판(sort_order 순) — 하위 메뉴는 드롭다운에 보입니다
   function allCategories() {
-    return FIXED_TABS.concat(topLevelBoards().map((b) => b.name));
+    return FIXED_TABS.concat(topLevelBoards().filter((b) => !isHiddenBoardInOps(b)).map((b) => b.name));
   }
 
   // 글쓰기에서 고를 수 있는 카테고리: 게시판 write_role 기준 (기존 등급 정책은 마이그레이션 매핑으로 유지)
@@ -496,7 +533,7 @@
     else if (role !== 'admin' && wantResource) list.push('자료실');
     if (canWriteBoard('원가율 계산', role)) list.push('원가율 계산');
     orderedBoards()
-      .filter((b) => b.writable && !FIXED_TABS.includes(b.name) && canWriteBoard(b.name, role))
+      .filter((b) => b.writable && !FIXED_TABS.includes(b.name) && !isHiddenBoardInOps(b) && canWriteBoard(b.name, role))
       .forEach((b) => { if (!list.includes(b.name)) list.push(b.name); });
     return list;
   }
@@ -512,8 +549,8 @@
   }
 
   function defaultWriteCategory() {
-    const list = writeCategories();
-    if (list.includes('자유')) return '자유';
+    // v2.33.4: 숨긴 게시판(자유)을 기본값으로 고르지 않고, 남아 있는 첫 접근 가능 탭으로 폴백합니다
+    const list = writeCategories().filter((cat) => !isHiddenBoardInOps(cat));
     return list[0] || '원가율 계산';
   }
 
@@ -732,6 +769,10 @@
     const role = roleInput || currentRole();
     const cat = String(category || '');
     if (!cat || role === 'guest') return false;
+    // v2.33.4: 화면에서 숨긴 게시판(자유·갤러리)은 관리자에게도 메뉴·목록에 보이지 않습니다
+    if (isHiddenBoardInOps(cat)) return false;
+    // v2.33.4: 커뮤니티 연동 탭은 관리자(role === 'admin') 전용 — 일반·VIP·비회원은 메뉴도 글도 볼 수 없습니다
+    if (cat === OPS_SYNC_TAB) return role === 'admin';
     // v2.14.3 휴지통은 최고 관리자(dldydtjq159)만 접근할 수 있습니다
     if (cat === TRASH_TAB) return role === 'admin' && Boolean(state.session && isOwnerId(state.session.userId));
     // '리뷰 자동 답글' 은 로그인한 모든 등급(admin·vip·member)에게 맨 끝 탭으로 보입니다
@@ -804,10 +845,19 @@
   function canViewPost(post, roleInput) {
     if (!post) return false;
     const role = roleInput || currentRole();
+    const cat = normalizeCategory(post.category || '');
+    const opsSynced = hasOpsSyncMarker(post.body);
+    // v2.33.4: 커뮤니티 연동(🔗) 글은 관리자만 볼 수 있습니다 — 관리자가 아니면 목록·상세 어디에도 보이지 않음
+    if (opsSynced && role !== 'admin') return false;
+    // v2.33.4: 화면에서 숨긴 게시판(자유·갤러리)의 글은 관리자에게도 목록·상세에 보이지 않습니다 (DB 행은 그대로).
+    //   단, 관리자가 '커뮤니티 연동' 탭에서 보는 연동 마커 글은 예외로 허용합니다.
+    if (isHiddenBoardInOps(cat)) {
+      if (!(role === 'admin' && opsSynced)) return false;
+      return canViewPrivatePost(post, role);
+    }
     if (role === 'admin') return true;
     if (role === 'guest') return false;
     if (!canViewPrivatePost(post, role)) return false;
-    const cat = normalizeCategory(post.category || '');
     // 개별 글 read_role 이 있으면 그 등급 이상만 (게시판 쓰기 권한으로 우회하지 않음)
     const explicitRead = validRole(post.read_role, true);
     if (explicitRead && roleRankOf(role) < roleRankOf(explicitRead)) return false;
@@ -1393,6 +1443,15 @@
     const node = document.createElement('span');
     node.className = `cat-badge ${CATEGORY_CLASS[category] || 'cat-free'}`;
     node.textContent = labelOf(category);
+    return node;
+  }
+
+  // v2.33.4 🔗 커뮤니티 연동 배지 — 새 커뮤니티에서 연동 체크한 글 표시
+  function opsSyncBadge() {
+    const node = document.createElement('span');
+    node.className = 'ops-sync-badge';
+    node.textContent = '🔗 연동';
+    node.title = '새 커뮤니티 사이트에서 연동 체크한 글';
     return node;
   }
 
@@ -5634,8 +5693,9 @@
     editingComment: null,
     commentEditBusy: false,
     homeLayoutOpen: false,
-    composeCategory: '자유',
-    resourceCategory: '자유',
+    composeCategory: '',
+    resourceCategory: '',
+    composeOpsSync: false,
     composeImages: [],
     composeReadRole: '',
     composeCommentRole: '',
@@ -14355,7 +14415,18 @@
      · 문구는 개발 용어 없이 누구나 3초 만에 읽고 이해하는 쉬운 한국어로만 씁니다. */
   const PATCH_NOTES = [
     {
-      version: '2.33.3', date: '2027-01-02', latest: true,
+      version: '2.33.4', date: '2027-01-02', latest: true,
+      title: '🧹 자유·갤러리 게시판을 화면에서 숨겼어요',
+      tags: ['게시판', '정리'],
+      items: [
+        '사이트 메뉴와 글쓰기 선택지에서 자유·갤러리 게시판이 더 이상 보이지 않아요. 예전에 쓰신 글은 지우지 않고 그대로 보관해 두었어요.',
+        '관리자 메뉴에 🔗 커뮤니티 연동이 새로 생겼어요. 새 커뮤니티 사이트에서 글을 쓸 때 연동을 체크하면 그 글만 이곳에 한 번에 모여 보여요.',
+        '커뮤니티 연동 메뉴와 그 글은 관리자만 볼 수 있고, 각 글에는 원래 게시판과 🔗 연동 표시가 함께 붙어요.',
+        '레시피·식자재·자료실 등 나머지 게시판은 지금 그대로예요.'
+      ],
+    },
+    {
+      version: '2.33.3', date: '2027-01-02', latest: false,
       title: '✨ 어디서든 업데이트 내역을 쉽게 볼 수 있어요',
       tags: ['업데이트', '편의'],
       items: [
@@ -15767,7 +15838,7 @@
 
     const previewText = parsed
       ? recipeItemText(parsed.recipe.items[0], 1) + (parsed.recipe.items.length > 1 ? ` 외 ${parsed.recipe.items.length - 1}개` : '')
-      : String(item.body || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+      : stripOpsSyncMarker(item.body).replace(/\s+/g, ' ').trim().slice(0, 120);
     if (previewText) card.append(div('trash-item-excerpt', previewText));
 
     const actions = div('trash-item-actions');
@@ -15904,15 +15975,23 @@
     const q = state.query.trim().toLowerCase();
     const groupSet = groupKey ? new Set(groupCategoryList(groupKey, role)) : null;
     const myId = state.session ? normalizeUserId(state.session.userId) : '';
+    // v2.33.4 🔗 커뮤니티 연동 탭 — 관리자만, posts.body 에 <!--OPS_SYNC:1--> 가 있는 글만 (원래 게시판이 자유·갤러리여도 포함)
+    const opsTab = state.category === OPS_SYNC_TAB;
+    if (opsTab && role !== 'admin') return [];
     const list = state.posts.filter((p) => {
       if (!canViewPost(p, role)) return false;
+      const pcat = normalizeCategory(p.category || '');
+      // v2.33.4: 전체·묶음·게시판 목록에서는 숨긴 게시판(자유·갤러리) 글을 거릅니다 (연동 탭에서만 모아 봄)
+      if (!opsTab && isHiddenBoardInOps(pcat)) return false;
       // v2.17.0 작성자 글 모아보기 필터
       if (state.authorFilter && !authorFilterMatches(p)) return false;
       // v2.16.0 '내 글만' 토글 — 로그인한 내가 쓴 글만
       if (state.mineOnly && (!myId || normalizeUserId(p.author_id) !== myId)) return false;
-      if (groupSet) {
+      if (opsTab) {
+        if (!hasOpsSyncMarker(p.body)) return false;
+      } else if (groupSet) {
         // v2.14.1 묶음 전체 보기 — 그 묶음에 속한 게시판 글만
-        if (!groupSet.has(normalizeCategory(p.category || ''))) return false;
+        if (!groupSet.has(pcat)) return false;
       } else if (state.category === '자료실') {
         if (!p.file) return false;
       } else if (state.category !== '전체' && p.category !== state.category) {
@@ -16292,6 +16371,7 @@
     const top = div('card-top');
     const topLeft = div('card-top-left');
     topLeft.append(catBadge(post.category));
+    if (hasOpsSyncMarker(post.body)) topLeft.append(opsSyncBadge());
     if (noticeInfo.pinned) topLeft.append(span('pin-line', '📌 상단 고정'));
     const privateBadge = buildPrivateBadge(post);
     if (privateBadge) topLeft.append(privateBadge);
@@ -16310,8 +16390,10 @@
 
     const body = document.createElement('p');
     body.className = 'card-body' + (isChat ? ' card-body--one' : '');
-    body.textContent = post.body;
-    const longBody = !isChat && Boolean(String(post.body || '').trim()) && isLongPostBody(post.body);
+    // v2.33.4: 커뮤니티 연동 마커(<!--OPS_SYNC:1-->)는 화면에 보이지 않게 지우고 보여 줍니다
+    const cleanBody = stripOpsSyncMarker(post.body);
+    body.textContent = cleanBody;
+    const longBody = !isChat && Boolean(cleanBody.trim()) && isLongPostBody(cleanBody);
 
     const shortcut = buildLinkShortcut(post, 'card');
 
@@ -16629,12 +16711,20 @@
         }
         return;
       }
+      if (state.category === OPS_SYNC_TAB) {
+        $('emptyTitle').textContent = q ? '검색 결과가 없어요' : '아직 커뮤니티에서 연동한 글이 없어요';
+        $('emptyDesc').textContent = q
+          ? `‘${q}’에 맞는 연동 글이 없어요. 다른 검색어로 찾아보세요.`
+          : '새 커뮤니티 사이트에서 글을 쓸 때 ‘역북점.com에 연동 노출’을 체크하면 그 글만 이곳에 한 번에 모여 보여요.';
+        if (emptyWriteBtn) emptyWriteBtn.hidden = true;
+        return;
+      }
       if (isWriteBlocked(state.category)) {
         $('emptyTitle').textContent = '이 게시판은 읽기 전용이에요';
         $('emptyDesc').textContent = state.category === '매장 ON·OFF'
           ? '매장 ON·OFF 탭은 관리자 전용 관리 화면이에요.'
           : FIXED_READONLY_TABS.includes(state.category)
-          ? '배민·쿠팡 게시판에는 글을 쓸 수 없어요. 사장님 간 이야기는 자유·질문 게시판에 남겨 주세요.'
+          ? '배민·쿠팡 게시판에는 글을 쓸 수 없어요. 사장님 간 이야기는 글쓰기가 열린 게시판에 남겨 주세요.'
           : '관리자가 읽기 전용으로 설정한 게시판이라 글을 쓸 수 없어요. 글쓰기가 허용된 게시판에 남겨 주세요.';
         if (emptyWriteBtn) emptyWriteBtn.hidden = true;
         return;
@@ -16928,6 +17018,8 @@
   }
 
   function boardPostCount(name) {
+    // v2.33.4: 커뮤니티 연동 탭의 글 수 = 연동 마커가 붙은 글 수
+    if (name === OPS_SYNC_TAB) return state.posts.filter((p) => hasOpsSyncMarker(p.body)).length;
     return state.posts.filter((p) => normalizeCategory(p.category) === name).length;
   }
 
@@ -17150,6 +17242,7 @@
     folder: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/></svg>',
     shield: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.4-2.9 8.2-7 9.6-4.1-1.4-7-5.2-7-9.6V6z"/><path d="M9 12l2 2 4-4"/></svg>',
     grid: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="2"/><rect x="14" y="4" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><path d="M17.5 14.5v6M14.5 17.5h6"/></svg>',
+    link: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13.5a4.5 4.5 0 0 0 6.4.4l2.4-2.4a4.5 4.5 0 0 0-6.4-6.4l-1.3 1.3"/><path d="M14 10.5a4.5 4.5 0 0 0-6.4-.4l-2.4 2.4a4.5 4.5 0 0 0 6.4 6.4l1.3-1.3"/></svg>',
     note: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14v12l-4 4H5z"/><path d="M15 20v-4h4"/><path d="M8.5 9h7M8.5 12.5h4.5"/></svg>',
     trash: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M9.5 7V4.5h5V7"/><path d="M6.5 7l1 12.5a1.5 1.5 0 0 0 1.5 1.5h6a1.5 1.5 0 0 0 1.5-1.5l1-12.5"/><path d="M10 11v6M14 11v6"/></svg>'
   };
@@ -17168,9 +17261,10 @@
     '자료실': 'folder',
     '회원 관리': 'shield',
     '게시판 관리': 'grid',
-    '메모장': 'note'
+    '메모장': 'note',
+    [OPS_SYNC_TAB]: 'link'
   };
-  const NAV_ADMIN_ONLY = ['매장 ON·OFF', COMBINED_TAB];
+  const NAV_ADMIN_ONLY = ['매장 ON·OFF', COMBINED_TAB, OPS_SYNC_TAB];
   const NAV_HANDLED_SET = new Set(FIXED_TABS.concat([COMBINED_TAB, REVIEW_AUTO_TAB]));
   const NAV_OPS_KEYS = ['매장 ON·OFF', REVIEW_AUTO_TAB];
   const NAV_MONEY_KEYS = [COMBINED_TAB, '배민', '쿠팡', '원가율 계산'];
@@ -17263,7 +17357,7 @@
   const GROUP_META = {
     ops: { label: '운영 관리', desc: '매장 ON·OFF · 리뷰 자동 답글' },
     money: { label: '매출·분석', desc: '매출·정산 · 배민 · 쿠팡 · 원가율 계산' },
-    boards: { label: '게시판', desc: '자유 · 식자재 · 레시피 · 자료실 글 모아보기' }
+    boards: { label: '게시판', desc: '식자재 · 레시피 · 자료실 글 모아보기' }
   };
   const GROUP_CARD_DESC = {
     '매장 ON·OFF': '배민·쿠팡 매장 영업 ON/OFF · 24시간 임시중지',
@@ -17405,7 +17499,10 @@
     if (ops.length) groups.push({ key: 'ops', label: '운영 관리', items: ops });
     const money = NAV_MONEY_KEYS.filter((k) => canAccessCategory(k, role)).map((k) => navNodeOf(k));
     if (money.length) groups.push({ key: 'money', label: '매출·분석', items: money });
-    const boards = navBoardRoots(role).map((b) => navNodeOf(b.name));
+    const boards = [];
+    // v2.33.4: 관리자 전용 🔗 커뮤니티 연동 — 게시판 묶음 맨 위
+    if (canAccessCategory(OPS_SYNC_TAB, role)) boards.push(navNodeOf(OPS_SYNC_TAB));
+    navBoardRoots(role).forEach((b) => boards.push(navNodeOf(b.name)));
     if (canAccessCategory('자료실', role)) boards.push(navNodeOf('자료실'));
     if (boards.length) groups.push({ key: 'boards', label: '게시판', items: boards });
     return groups;
@@ -17422,7 +17519,10 @@
     if (ops.length) groups.push({ key: 'ops', label: '운영 관리', items: ops });
     const money = NAV_MONEY_KEYS.filter((k) => canAccessCategory(k, role)).map((k) => navNodeOf(k));
     if (money.length) groups.push({ key: 'money', label: '매출·원가', items: money });
-    const community = navBoardRoots(role).map((b) => navNodeOf(b.name));
+    const community = [];
+    // v2.33.4: 관리자 전용 🔗 커뮤니티 연동 — 커뮤니티 그룹 맨 위
+    if (canAccessCategory(OPS_SYNC_TAB, role)) community.push(navNodeOf(OPS_SYNC_TAB));
+    navBoardRoots(role).forEach((b) => community.push(navNodeOf(b.name)));
     if (community.length) groups.push({ key: 'community', label: '커뮤니티', items: community });
     if (canAccessCategory('자료실', role)) {
       groups.push({ key: 'resources', label: '자료실', direct: '자료실', items: [navNodeOf('자료실')] });
@@ -17966,7 +18066,7 @@
       text = `재료 ${r.items.length}개 · ${r.items.slice(0, 4).map((it) => recipeItemText(it, 1)).join(' · ')}`;
       if (r.memo) text += ` — ${r.memo.replace(/\s+/g, ' ').trim()}`;
     } else {
-      text = String(post.body || '').replace(/\s+/g, ' ').trim();
+      text = stripOpsSyncMarker(post.body).replace(/\s+/g, ' ').trim();
     }
     if (post.file) text = `📎 ${post.file.file_name} · ${text}`;
     return text;
@@ -18001,6 +18101,7 @@
 
     const badgeCell = div('cell-badge');
     badgeCell.append(catBadge(post.category));
+    if (hasOpsSyncMarker(post.body)) badgeCell.append(opsSyncBadge());
     if (info.pinned) badgeCell.append(span('note-line', '📌 상단 고정'));
     const privateBadge = buildPrivateBadge(post);
     if (privateBadge) badgeCell.append(privateBadge);
@@ -18019,7 +18120,7 @@
     main.append(title, excerpt);
     // v2.22.0 📝 PC 일반 글(행)도 본문이 길면 한 줄로 접어 두고 '더보기 / 접기' (레시피 글 제외)
     if (!parsedRecipe) {
-      const flatBody = String(post.body || '').replace(/\s+/g, ' ').trim();
+      const flatBody = stripOpsSyncMarker(post.body).replace(/\s+/g, ' ').trim();
       if (flatBody.length > 100) {
         row.classList.add('has-long-excerpt');
         excerpt.textContent = flatBody;
@@ -19244,6 +19345,8 @@
   }
   function postInCurrentListScope(p) {
     const cat = normalizeCategory(p.category);
+    if (state.category === OPS_SYNC_TAB) return hasOpsSyncMarker(p.body);
+    if (isHiddenBoardInOps(cat)) return false;
     if (state.category !== '전체') return cat === state.category;
     const gk = activeNavGroup();
     if (gk) return groupCategoryList(gk).includes(cat);
@@ -19316,7 +19419,7 @@
   }
 
   /* ----- 2) 📌 안 읽은 새 글 배지 ----- */
-  const UNREAD_SKIP_TABS = ['전체', '매장 ON·OFF', REVIEW_AUTO_TAB, TRASH_TAB, COMBINED_TAB];
+  const UNREAD_SKIP_TABS = ['전체', '매장 ON·OFF', REVIEW_AUTO_TAB, TRASH_TAB, COMBINED_TAB, OPS_SYNC_TAB];
 
   function readBoardSeen() {
     try {
@@ -21375,6 +21478,7 @@
     const top = div('card-top');
     const topLeft = div('card-top-left');
     topLeft.append(catBadge(post.category));
+    if (hasOpsSyncMarker(post.body)) topLeft.append(opsSyncBadge());
     const detailPrivateBadge = buildPrivateBadge(post);
     if (detailPrivateBadge) topLeft.append(detailPrivateBadge);
     const detailPermBadges = buildPermBadges(post, 'perm-badges--detail');
@@ -21405,7 +21509,7 @@
     const detailImages = postImagesOf(post);
     if (detailImages.length) article.append(buildDetailImages(post, detailImages));
     if (parsedRecipe) article.append(buildRecipeView(post, parsedRecipe.recipe));
-    else article.append(div('post-body', post.body));
+    else article.append(div('post-body', stripOpsSyncMarker(post.body)));
 
     if (post.file) article.append(buildAttachmentCard(post.file));
 
@@ -23144,7 +23248,9 @@
     if (editPost) {
       state.composeCategory = normalizeCategory(editPost.category);
       $('postTitle').value = String(editPost.title || '').slice(0, 80);
-      $('postBody').value = String(editPost.body || '').slice(0, 5000);
+      // v2.33.4: 커뮤니티 연동 마커는 입력칸에 보이지 않게 지우고, 저장할 때 원래대로 다시 붙입니다
+      state.composeOpsSync = hasOpsSyncMarker(editPost.body);
+      $('postBody').value = stripOpsSyncMarker(editPost.body).slice(0, 5000);
       state.composeImages = postImagesOf(editPost).map((im) => Object.assign(
         { name: im.name || '', dataUrl: im.dataUrl, width: im.width || 0, height: im.height || 0 },
         typeof im.thumb === 'string' && im.thumb ? { thumb: im.thumb } : {}
@@ -23155,6 +23261,7 @@
       $('composeLinkLabel').value = String(editPost.link_label || '').slice(0, LINK_LABEL_MAX);
       if ($('postPrivateBox')) $('postPrivateBox').checked = Boolean(editPost.is_private);
     } else {
+      state.composeOpsSync = false;
       $('postTitle').value = d && d.title ? String(d.title).slice(0, 80) : '';
       $('postBody').value = d && d.body ? String(d.body).slice(0, 5000) : '';
       state.composeImages = [];
@@ -23214,6 +23321,7 @@
     state.composeDraftCat = null;
     state.composeDraftActive = false;
     state.composeEditing = null;
+    state.composeOpsSync = false;
     closeOverlay($('composeOverlay'));
   }
 
@@ -23286,6 +23394,8 @@
     } else if (body.length < 2) {
       fail('postBody', 'postBodyError', isChat ? '메시지를 입력해 주세요.' : '본문을 입력해 주세요.');
     }
+    // v2.33.4: 커뮤니티 연동 글이면 저장할 때 본문 끝 마커(<!--OPS_SYNC:1-->)를 그대로 다시 붙입니다
+    if (editing && state.composeOpsSync) body = addOpsSyncMarker(body);
 
     // 이미지 개수 (게시판 max_images)
     const imgCap = composeImageCap();
