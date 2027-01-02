@@ -57,7 +57,7 @@
 
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
   // v2.16.0 새 버전 자동 알림 배너 — 이 스크립트가 실행 중인 버전과 배포된 index.html 의 버전을 비교합니다
-  const APP_VERSION = '2.33.7';
+  const APP_VERSION = '2.33.8';
 
   /* ===================== 게시판(카테고리) =====================
      · 고정 시스템 탭: 전체 / 원가율 계산 / 매장 ON·OFF / 배민 / 쿠팡 / 자료실 (삭제 불가)
@@ -78,6 +78,145 @@
   }
   function addOpsSyncMarker(body) {
     return stripOpsSyncMarker(body) + '\n' + OPS_SYNC_MARKER;
+  }
+
+  /* ===================== v2.33.8 🍽️ 음식사진 마커 (kky-community 연동 · DB 변경 없음) =====================
+     · 새 커뮤니티(kky-community)의 음식사진 글이 posts.body 끝에 붙이는 HTML 주석 마커:
+         <!--FOOD_TIME:{"at":"2027.01.02 16:44","src":"upload"|"exif"}-->
+         <!--FOOD_AI:{"is_food":true,"food_name":"...","estimated_kcal":1450,...}-->
+     · boss-talk 화면(목록 미리보기·검색·상세 본문·커뮤니티 연동 목록/상세·수정 칸·수정 이력)에는
+       마커가 절대 보이지 않게 지우고, 그 자리에 골드 시간 배지와 🤖 AI 칼로리 카드를 그립니다.
+     · kky-community app.js 의 extractFoodAi/extractFoodTime/stripFoodMarkers 와 같은 규칙입니다. */
+  const FOOD_MARKER_RE = /<!--FOOD_(?:AI|TIME):[\s\S]*?-->/g;
+  function extractFoodAi(body) {
+    const m = String(body || '').match(/<!--FOOD_AI:([\s\S]*?)-->/);
+    if (!m) return null;
+    try {
+      const o = JSON.parse(m[1]);
+      return (o && typeof o === 'object' && !Array.isArray(o)) ? o : null;
+    } catch (e) { return null; }
+  }
+  function extractFoodTime(body) {
+    const m = String(body || '').match(/<!--FOOD_TIME:([\s\S]*?)-->/);
+    if (!m) return null;
+    try {
+      const o = JSON.parse(m[1]);
+      if (!o || !o.at) return null;
+      return { at: String(o.at), src: o.src === 'exif' ? 'exif' : 'upload' };
+    } catch (e) { return null; }
+  }
+  function stripFoodMarkers(body) {
+    return String(body || '').replace(/\r\n/g, '\n').replace(/\n?<!--FOOD_(?:AI|TIME):[\s\S]*?-->/g, '').replace(/\s+$/, '');
+  }
+  function hasFoodMarker(body) { return /<!--FOOD_(?:AI|TIME):/.test(String(body || '')); }
+  function foodMarkerLines(body) {
+    const out = [];
+    const s = String(body || '');
+    const re = /<!--FOOD_(?:AI|TIME):[\s\S]*?-->/g;
+    let m;
+    while ((m = re.exec(s))) out.push(m[0]);
+    return out;
+  }
+  function appendFoodMarkers(body, markers) {
+    const base = stripFoodMarkers(stripOpsSyncMarker(body));
+    if (!markers || !markers.length) return base;
+    return (base ? base + '\n' : '') + markers.join('\n');
+  }
+  // 화면에 보여 줄 본문 — 커뮤니티 연동 마커 + 음식사진 마커를 모두 지웁니다
+  function stripBodyMarkers(body) { return stripFoodMarkers(stripOpsSyncMarker(body)); }
+  function parseFoodMeta(body) {
+    const raw = String(body || '');
+    return { time: extractFoodTime(raw), ai: extractFoodAi(raw), cleanBody: stripBodyMarkers(raw) };
+  }
+  function foodKcalNum(v) {
+    const n = Math.round(Number(v));
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }
+  function fmtFoodKcal(v) { return foodKcalNum(v).toLocaleString('ko-KR'); }
+  function foodTimeBadgeEl(ft) {
+    if (!ft || !ft.at) return null;
+    const exif = ft.src === 'exif';
+    const s = span('food-time-badge', `${exif ? '📷' : '🕒'} ${ft.at} ${exif ? '촬영' : '올림'}`);
+    s.dataset.foodTime = exif ? 'exif' : 'upload';
+    s.title = exif ? '사진을 찍은 시각' : '사진을 올린 시각';
+    return s;
+  }
+  function foodKcalChipEl(ai) {
+    if (!ai || ai.is_food === false) return null;
+    const kcal = foodKcalNum(ai.estimated_kcal);
+    if (!kcal) return null;
+    const s = span('food-kcal-chip', `🤖 ${fmtFoodKcal(kcal)} kcal`);
+    s.title = `AI 예상 칼로리${ai.food_name ? ' — ' + String(ai.food_name) : ''}`;
+    return s;
+  }
+  function foodFitClass(fit) { return fit === '적합' ? 'fit-good' : fit === '주의' ? 'fit-warn' : 'fit-mid'; }
+  function foodAiCardEl(ai, opts) {
+    if (!ai || typeof ai !== 'object') return null;
+    const o = opts || {};
+    const compact = Boolean(o.compact);
+    const card = div('food-ai-card' + (compact ? ' compact' : ''));
+    const isFood = ai.is_food !== false;
+    card.dataset.foodAi = isFood ? '1' : 'not-food';
+    const head = div('fai-head');
+    head.append(span('fai-tag', '🤖 AI 칼로리'));
+    if (!isFood) {
+      card.classList.add('not-food');
+      card.append(head);
+      const nfMsg = '사진에서 음식을 찾지 못했어요.';
+      const nfSummary = String(ai.summary || '').trim();
+      const nfText = nfSummary && nfSummary !== nfMsg && nfSummary.indexOf(nfMsg) < 0 ? `${nfMsg} ${nfSummary}` : nfMsg;
+      card.append(div('fai-notfood', nfText));
+      card.append(div('fai-foot', 'AI 추정 참고치입니다.'));
+      return card;
+    }
+    if (ai.confidence) head.append(span('fai-conf', `신뢰도 ${String(ai.confidence)}`));
+    card.append(head);
+    const main = div('fai-main');
+    main.append(div('fai-name', String(ai.food_name || '음식')));
+    const kcal = div('fai-kcal');
+    const kb = document.createElement('b');
+    kb.textContent = fmtFoodKcal(ai.estimated_kcal);
+    kcal.append(kb, span('unit', 'kcal'));
+    if (ai.kcal_range) kcal.append(span('fai-range', String(ai.kcal_range)));
+    main.append(kcal);
+    card.append(main);
+    const macros = div('fai-macros');
+    [['carb', '탄', ai.carbs_g], ['prot', '단', ai.protein_g], ['fat', '지', ai.fat_g]].forEach((row) => {
+      const m = span('fai-macro ' + row[0], row[1] + ' ');
+      const b = document.createElement('b');
+      const num = Math.round(Number(row[2]));
+      b.textContent = (Number.isFinite(num) && num > 0 ? num : 0).toLocaleString('ko-KR') + 'g';
+      m.append(b);
+      macros.append(m);
+    });
+    if (ai.portion) macros.append(span('fai-chip', `🍽️ ${String(ai.portion)}`));
+    card.append(macros);
+    const hasRatio = ai.meal_ratio_pct != null && Number.isFinite(Number(ai.meal_ratio_pct));
+    const hasGoal = Boolean(ai.goal_fit || hasRatio || ai.goal_advice);
+    if (hasGoal) {
+      const goal = div('fai-goal');
+      if (ai.goal_fit) {
+        const fitText = ai.goal_fit === '적합' ? '🎯 목표 적합' : ai.goal_fit === '주의' ? '⚠️ 목표 주의' : '🙂 목표 보통';
+        goal.append(span('fai-fit ' + foodFitClass(String(ai.goal_fit)), fitText));
+      }
+      if (hasRatio) {
+        const ratio = span('fai-ratio', '하루 권장의 ');
+        const rb = document.createElement('b');
+        rb.textContent = String(ai.meal_ratio_pct) + '%';
+        ratio.append(rb);
+        if (ai.daily_target_kcal) {
+          const small = document.createElement('small');
+          small.textContent = ` (하루 ${fmtFoodKcal(ai.daily_target_kcal)}kcal 기준)`;
+          ratio.append(document.createTextNode(' '), small);
+        }
+        goal.append(ratio);
+      }
+      card.append(goal);
+      if (ai.goal_advice) card.append(div('fai-advice', `💬 ${String(ai.goal_advice)}`));
+    }
+    if (ai.summary) card.append(div('fai-summary', String(ai.summary)));
+    card.append(div('fai-foot', 'AI 추정 참고치입니다.'));
+    return card;
   }
   const FIXED_TABS = ['전체', '원가율 계산', '매장 ON·OFF', '배민', '쿠팡', '자료실', OPS_SYNC_TAB];
   const FIXED_TAB_DESC = {
@@ -5814,6 +5953,7 @@
     composeCategory: '',
     resourceCategory: '',
     composeOpsSync: false,
+    composeFoodMarkers: [],
     composeImages: [],
     composeReadRole: '',
     composeCommentRole: '',
@@ -14565,7 +14705,16 @@
      · 문구는 개발 용어 없이 누구나 3초 만에 읽고 이해하는 쉬운 한국어로만 씁니다. */
   const PATCH_NOTES = [
     {
-      version: '2.33.7', date: '2027-01-02', latest: true,
+      version: '2.33.8', date: '2027-01-02', latest: true,
+      title: '🍽️ 음식사진 글이 깔끔하게 보여요 — 촬영 시간 배지와 🤖 AI 칼로리 카드',
+      tags: ['음식사진', '칼로리', '표시'],
+      items: [
+        '새 커뮤니티에서 올린 음식사진 글을 열면, 본문에 섞여 보이던 영문·기호 덩어리가 사라지고 사진 아래에 🤖 AI 칼로리 카드가 예쁘게 나타나요. 음식 이름과 예상 칼로리, 탄수화물·단백질·지방, 목표에 맞는지와 한마디 조언까지 한눈에 볼 수 있어요.',
+        '사진이 찍힌(또는 올라온) 날짜와 시각은 금색 배지로, 목록에서는 예상 칼로리를 짧은 배지로 보여 줘요. 글을 고쳐서 저장해도 이 정보는 그대로 남아 있어요.'
+      ],
+    },
+    {
+      version: '2.33.7', date: '2027-01-02', latest: false,
       title: '📥 올라온 사진을 저장할 수 있어요 — 한 장씩도, 한 번에 전부도',
       tags: ['사진', '저장', '편의'],
       items: [
@@ -16019,7 +16168,7 @@
 
     const previewText = parsed
       ? recipeItemText(parsed.recipe.items[0], 1) + (parsed.recipe.items.length > 1 ? ` 외 ${parsed.recipe.items.length - 1}개` : '')
-      : stripOpsSyncMarker(item.body).replace(/\s+/g, ' ').trim().slice(0, 120);
+      : stripBodyMarkers(item.body).replace(/\s+/g, ' ').trim().slice(0, 120);
     if (previewText) card.append(div('trash-item-excerpt', previewText));
 
     const actions = div('trash-item-actions');
@@ -16179,7 +16328,7 @@
         return false;
       }
       if (!q) return true;
-      return [p.title, p.body, p.nickname, p.file ? p.file.file_name : '', recipeSearchText(p)]
+      return [p.title, stripBodyMarkers(p.body), p.nickname, p.file ? p.file.file_name : '', recipeSearchText(p)]
         .some((t) => String(t || '').toLowerCase().includes(q));
     });
     // 공지 고정 글은 항상 맨 위 · 선택한 정렬(최신순/좋아요순/댓글 많은순)
@@ -16523,6 +16672,7 @@
   function buildPostCard(post, index, animate) {
     const noticeInfo = noticeInfoOf(post);
     const images = postImagesOf(post);
+    const foodMeta = parseFoodMeta(post.body);
     const btype = boardTypeOf(normalizeCategory(post.category));
     const isChat = btype === 'chat';
     // v2.16.0 컴팩트 목록: 사진이 없는 일반 글은 슬림 카드(한 화면에 ~10개)
@@ -16555,6 +16705,11 @@
     const topLeft = div('card-top-left');
     topLeft.append(catBadge(post.category));
     if (hasOpsSyncMarker(post.body)) topLeft.append(opsSyncBadge());
+    // v2.33.8 🍽️ 음식사진: 골드 시간 배지 + 🤖 칼로리 짧은 배지
+    const foodTimeBadge = foodTimeBadgeEl(foodMeta.time);
+    if (foodTimeBadge) topLeft.append(foodTimeBadge);
+    const foodKcalChip = foodKcalChipEl(foodMeta.ai);
+    if (foodKcalChip) topLeft.append(foodKcalChip);
     if (noticeInfo.pinned) topLeft.append(span('pin-line', '📌 상단 고정'));
     const privateBadge = buildPrivateBadge(post);
     if (privateBadge) topLeft.append(privateBadge);
@@ -16573,8 +16728,8 @@
 
     const body = document.createElement('p');
     body.className = 'card-body' + (isChat ? ' card-body--one' : '');
-    // v2.33.4: 커뮤니티 연동 마커(<!--OPS_SYNC:1-->)는 화면에 보이지 않게 지우고 보여 줍니다
-    const cleanBody = stripOpsSyncMarker(post.body);
+    // v2.33.4: 커뮤니티 연동 마커(<!--OPS_SYNC:1-->) · v2.33.8: 음식사진 마커(<!--FOOD_...-->)는 화면에 보이지 않게 지우고 보여 줍니다
+    const cleanBody = foodMeta.cleanBody;
     body.textContent = cleanBody;
     const longBody = !isChat && Boolean(cleanBody.trim()) && isLongPostBody(cleanBody);
 
@@ -16589,6 +16744,9 @@
     foot.append(author, actions);
     card.append(top);
     if (gallery) card.append(gallery);
+    // v2.33.8 🍽️ 사진 아래 🤖 AI 칼로리 카드 (새 커뮤니티와 같은 모양 · 사진이 있을 때만)
+    const listFoodCard = images.length ? foodAiCardEl(foodMeta.ai, { compact: true }) : null;
+    if (listFoodCard) card.append(listFoodCard);
     card.append(title);
     // v2.16.0 슬림 카드는 본문 미리보기를 숨깁니다(채팅 글은 한 줄만 유지)
     // v2.22.0 📝 사진 없는 일반 글 중 본문이 길 때만 2줄 미리보기로 접어 두고 '더보기 / 접기'
@@ -18249,7 +18407,7 @@
       text = `재료 ${r.items.length}개 · ${r.items.slice(0, 4).map((it) => recipeItemText(it, 1)).join(' · ')}`;
       if (r.memo) text += ` — ${r.memo.replace(/\s+/g, ' ').trim()}`;
     } else {
-      text = stripOpsSyncMarker(post.body).replace(/\s+/g, ' ').trim();
+      text = stripBodyMarkers(post.body).replace(/\s+/g, ' ').trim();
     }
     if (post.file) text = `📎 ${post.file.file_name} · ${text}`;
     return text;
@@ -18267,6 +18425,7 @@
   function buildPostRow(post, parsedRecipe) {
     const info = noticeInfoOf(post);
     const images = postImagesOf(post);
+    const foodMeta = parseFoodMeta(post.body);
     const row = document.createElement('div');
     row.className = 'bt-row' + (info.pinned ? ' is-notice' : '') + (images.length ? ' bt-row--media' : '') + (images.length ? '' : ' bt-row--slim');
     row.setAttribute('role', 'button');
@@ -18301,9 +18460,18 @@
     excerpt.className = 'row-excerpt';
     excerpt.textContent = rowExcerptText(post, parsedRecipe);
     main.append(title, excerpt);
+    // v2.33.8 🍽️ 음식사진: 시간 배지 + 🤖 칼로리 짧은 배지 (커뮤니티 연동 목록 행에서도 표시)
+    if (foodMeta.time || foodKcalChipEl(foodMeta.ai)) {
+      const foodMetaLine = div('row-food-meta');
+      const rowTimeBadge = foodTimeBadgeEl(foodMeta.time);
+      if (rowTimeBadge) foodMetaLine.append(rowTimeBadge);
+      const rowKcalChip = foodKcalChipEl(foodMeta.ai);
+      if (rowKcalChip) foodMetaLine.append(rowKcalChip);
+      if (foodMetaLine.childNodes.length) main.append(foodMetaLine);
+    }
     // v2.22.0 📝 PC 일반 글(행)도 본문이 길면 한 줄로 접어 두고 '더보기 / 접기' (레시피 글 제외)
     if (!parsedRecipe) {
-      const flatBody = stripOpsSyncMarker(post.body).replace(/\s+/g, ' ').trim();
+      const flatBody = foodMeta.cleanBody.replace(/\s+/g, ' ').trim();
       if (flatBody.length > 100) {
         row.classList.add('has-long-excerpt');
         excerpt.textContent = flatBody;
@@ -21398,7 +21566,7 @@
       head.append(span('post-edit-time', formatEditDate(e.created_at)));
       head.append(span('post-edit-by', `${String(e.edited_by_nickname || '').trim() || AUTHOR_NAME_FALLBACK} 님이 수정`));
       const t = div('post-edit-title', e.title || '(제목 없음)');
-      const flat = String(e.body || '').replace(/\s+/g, ' ').trim();
+      const flat = stripBodyMarkers(e.body || '').replace(/\s+/g, ' ').trim();
       const b = div('post-edit-body', flat.length > 160 ? `${flat.slice(0, 160)}…` : flat);
       item.append(head, t, b);
       panel.append(item);
@@ -21852,11 +22020,17 @@
     /* ----- 글 본문 ----- */
     const article = document.createElement('article');
     article.className = 'post-full';
+    // v2.33.8 🍽️ 음식사진 마커 — 화면에는 지우고 시간 배지·AI 칼로리 카드로 보여 줍니다
+    const foodMeta = parseFoodMeta(post.body);
 
     const top = div('card-top');
     const topLeft = div('card-top-left');
     topLeft.append(catBadge(post.category));
     if (hasOpsSyncMarker(post.body)) topLeft.append(opsSyncBadge());
+    const detailTimeBadge = foodTimeBadgeEl(foodMeta.time);
+    if (detailTimeBadge) topLeft.append(detailTimeBadge);
+    const detailKcalChip = foodKcalChipEl(foodMeta.ai);
+    if (detailKcalChip) topLeft.append(detailKcalChip);
     const detailPrivateBadge = buildPrivateBadge(post);
     if (detailPrivateBadge) topLeft.append(detailPrivateBadge);
     const detailPermBadges = buildPermBadges(post, 'perm-badges--detail');
@@ -21886,8 +22060,11 @@
     if (linkCard) article.append(linkCard);
     const detailImages = postImagesOf(post);
     if (detailImages.length) article.append(buildDetailImages(post, detailImages));
+    // v2.33.8 🍽️ 사진 아래 🤖 AI 칼로리 카드
+    const detailFoodAi = foodAiCardEl(foodMeta.ai);
+    if (detailFoodAi) article.append(detailFoodAi);
     if (parsedRecipe) article.append(buildRecipeView(post, parsedRecipe.recipe));
-    else article.append(div('post-body', stripOpsSyncMarker(post.body)));
+    else article.append(div('post-body', foodMeta.cleanBody));
 
     if (post.file) article.append(buildAttachmentCard(post.file));
 
@@ -23627,8 +23804,12 @@
       state.composeCategory = normalizeCategory(editPost.category);
       $('postTitle').value = String(editPost.title || '').slice(0, 80);
       // v2.33.4: 커뮤니티 연동 마커는 입력칸에 보이지 않게 지우고, 저장할 때 원래대로 다시 붙입니다
+      // v2.33.8: 음식사진 마커(촬영/올린 시간·AI 칼로리)도 입력칸에 보이지 않게 지우고 저장 때 그대로 다시 붙입니다
       state.composeOpsSync = hasOpsSyncMarker(editPost.body);
-      $('postBody').value = stripOpsSyncMarker(editPost.body).slice(0, 5000);
+      state.composeFoodMarkers = foodMarkerLines(editPost.body);
+      const keepExtraLen = state.composeFoodMarkers.join('\n').length + (state.composeFoodMarkers.length ? 1 : 0) + (state.composeOpsSync ? OPS_SYNC_MARKER.length + 1 : 0);
+      const baseCap = Math.max(1, 5000 - keepExtraLen);
+      $('postBody').value = stripBodyMarkers(editPost.body).slice(0, baseCap);
       state.composeImages = postImagesOf(editPost).map((im) => Object.assign(
         { name: im.name || '', dataUrl: im.dataUrl, width: im.width || 0, height: im.height || 0 },
         typeof im.thumb === 'string' && im.thumb ? { thumb: im.thumb } : {}
@@ -23640,6 +23821,7 @@
       if ($('postPrivateBox')) $('postPrivateBox').checked = Boolean(editPost.is_private);
     } else {
       state.composeOpsSync = false;
+      state.composeFoodMarkers = [];
       $('postTitle').value = d && d.title ? String(d.title).slice(0, 80) : '';
       $('postBody').value = d && d.body ? String(d.body).slice(0, 5000) : '';
       state.composeImages = [];
@@ -23700,6 +23882,7 @@
     state.composeDraftActive = false;
     state.composeEditing = null;
     state.composeOpsSync = false;
+    state.composeFoodMarkers = [];
     closeOverlay($('composeOverlay'));
   }
 
@@ -23770,8 +23953,12 @@
         }
       }
     } else if (body.length < 2) {
-      fail('postBody', 'postBodyError', isChat ? '메시지를 입력해 주세요.' : '본문을 입력해 주세요.');
+      // v2.33.8: 음식사진 글(사진+마커)은 본문 글이 비어 있어도 마커를 다시 붙여 저장할 수 있어요
+      const keepFoodMarkers = Boolean(editing && state.composeFoodMarkers && state.composeFoodMarkers.length && state.composeImages.length);
+      if (!keepFoodMarkers) fail('postBody', 'postBodyError', isChat ? '메시지를 입력해 주세요.' : '본문을 입력해 주세요.');
     }
+    // v2.33.8: 음식사진 글을 수정해도 촬영/올린 시간·AI 칼로리 마커는 원래 그대로 다시 붙입니다
+    if (editing && state.composeFoodMarkers && state.composeFoodMarkers.length) body = appendFoodMarkers(body, state.composeFoodMarkers);
     // v2.33.4: 커뮤니티 연동 글이면 저장할 때 본문 끝 마커(<!--OPS_SYNC:1-->)를 그대로 다시 붙입니다
     if (editing && state.composeOpsSync) body = addOpsSyncMarker(body);
 
@@ -26372,6 +26559,10 @@
     saveLightboxImage: () => saveLightboxImage(),
     lastImageSave: () => (state.lastImageSave ? Object.assign({}, state.lastImageSave) : null),
     imageSaving: () => Boolean(state.imageSaving),
+    // v2.33.8 🍽️ 음식사진 마커 파서·AI 칼로리 카드 테스트·디버그용 핸들 (민감 정보 없음)
+    parseFoodMeta: (body) => { const m = parseFoodMeta(body); return { time: m.time, ai: m.ai, cleanBody: m.cleanBody }; },
+    stripBodyMarkers: (body) => stripBodyMarkers(body),
+    foodAiCardHTML: (ai, opts) => { const el = foodAiCardEl(ai, opts); return el ? el.outerHTML : ''; },
     version: APP_VERSION
   };
 

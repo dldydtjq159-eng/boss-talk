@@ -2006,7 +2006,7 @@
   }
 
   window.BOSS_DASHBOARD = {
-    version: '2.33.7',
+    version: '2.33.8',
     setupNotice: SETUP_NOTICE,
     loadingNotice: LOADING_NOTICE,
     expiredNotice: EXPIRED_NOTICE,
@@ -2043,7 +2043,7 @@
     depositChecks: () => Object.assign({}, DEPOSIT_CHECKS),
     reloadDepositChecks: () => { DEPOSIT_CHECKS = loadDepositChecks(); return Object.assign({}, DEPOSIT_CHECKS); }
   };
-  window.__BOSS_TALK_DASH__ = { version: '2.33.7', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE), mainSummary: () => (document.getElementById('mainSalesSummary') || {}).textContent || '', calendar: () => ({ hasData: Boolean(CAL), days: CAL ? CAL.days.length : 0, today: CAL ? CAL.today : null, ym: CAL_STATE.ym, selected: CAL_STATE.selected }), holiday: (d) => getKrHoliday(d), est: () => ({ baemin: { rate: estRateOf('baemin'), pct: fmtEstPct(estRateOf('baemin')) }, coupang: { rate: estRateOf('coupang'), pct: fmtEstPct(estRateOf('coupang')) } }) };
+  window.__BOSS_TALK_DASH__ = { version: '2.33.8', hasData: () => Boolean(DATA), activeTabs: () => Object.assign({}, TAB_STATE), mainSummary: () => (document.getElementById('mainSalesSummary') || {}).textContent || '', calendar: () => ({ hasData: Boolean(CAL), days: CAL ? CAL.days.length : 0, today: CAL ? CAL.today : null, ym: CAL_STATE.ym, selected: CAL_STATE.selected }), holiday: (d) => getKrHoliday(d), est: () => ({ baemin: { rate: estRateOf('baemin'), pct: fmtEstPct(estRateOf('baemin')) }, coupang: { rate: estRateOf('coupang'), pct: fmtEstPct(estRateOf('coupang')) } }) };
 
   /* 시작 상태: 데이터 로드 전 — 로딩 안내 문구 */
   clearData();

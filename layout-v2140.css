@@ -2431,3 +2431,128 @@ body.bt-mobile #feedSort .fs-chip { padding: 0 10px; font-size: 12px; }
   .lightbox-foot { padding: 0 10px; gap: 8px; }
   .lightbox-save { min-height: 40px; padding: 0 12px; font-size: 12.5px; }
 }
+
+/* =========================================================
+   v2.33.8 — 🍽️ 음식사진 마커 숨김 · 골드 시간 배지 · 🤖 AI 칼로리 카드
+   · 새 커뮤니티(kky-community) 음식사진 글의 <!--FOOD_TIME/FOOD_AI--> 마커를
+     화면에서 지우고 그 자리에 보여 주는 예쁜 배지와 카드 (다크·라이트 모두 대비 확보)
+   · PC 1280 · 모바일 390/360/320px 가로 넘침 0
+   ========================================================= */
+.food-time-badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: 999px;
+  background: var(--amber-soft); color: var(--gold);
+  border: 1px solid color-mix(in srgb, var(--gold) 36%, transparent);
+  font-size: 11.5px; font-weight: 800; letter-spacing: -0.01em;
+  white-space: nowrap; font-variant-numeric: tabular-nums;
+  max-width: 100%;
+}
+.food-kcal-chip {
+  display: inline-flex; align-items: center; height: 24px; padding: 0 8px;
+  border-radius: 999px;
+  background: var(--brand-soft); color: var(--brand-ink);
+  border: 1px solid color-mix(in srgb, var(--brand) 36%, transparent);
+  font-size: 11.5px; font-weight: 800; letter-spacing: -0.01em;
+  white-space: nowrap; font-variant-numeric: tabular-nums;
+  max-width: 100%;
+}
+
+.food-ai-card {
+  margin-top: 14px; padding: 14px 15px 12px; border-radius: 18px;
+  background: linear-gradient(160deg, color-mix(in srgb, var(--brand) 8%, var(--surface)), var(--surface) 72%);
+  border: 1.5px solid color-mix(in srgb, var(--brand) 32%, var(--line));
+  color: var(--ink);
+  min-width: 0; max-width: 100%; box-sizing: border-box;
+  overflow-wrap: anywhere; word-break: keep-all;
+}
+.food-ai-card.compact { margin-top: 10px; padding: 12px 13px 10px; border-radius: 16px; }
+.food-ai-card.not-food { border-style: dashed; }
+.fai-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.fai-tag {
+  display: inline-flex; align-items: center; height: 24px; padding: 0 10px;
+  border-radius: 999px; background: var(--brand); color: #1B0A0D;
+  font-size: 11.5px; font-weight: 800; letter-spacing: -0.01em; white-space: nowrap;
+}
+:root[data-theme="light"] .fai-tag { color: #FFFFFF; }
+.fai-conf { margin-left: auto; font-size: 11px; font-weight: 700; color: var(--muted); white-space: nowrap; }
+.fai-main { display: flex; align-items: baseline; gap: 6px 10px; flex-wrap: wrap; min-width: 0; }
+.fai-name {
+  font-size: 17px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.35;
+  color: var(--ink); min-width: 0; max-width: 100%; overflow-wrap: anywhere;
+}
+.food-ai-card.compact .fai-name { font-size: 15.5px; }
+.fai-kcal { display: inline-flex; align-items: baseline; gap: 4px; flex-wrap: wrap; color: var(--ink); min-width: 0; }
+.fai-kcal b {
+  font-size: 21px; font-weight: 800; color: var(--gold);
+  font-variant-numeric: tabular-nums; letter-spacing: -0.02em;
+}
+.food-ai-card.compact .fai-kcal b { font-size: 18px; }
+.fai-kcal .unit { font-size: 12px; font-weight: 800; color: var(--gold); }
+.fai-range { font-size: 12px; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; }
+.fai-macros { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; min-width: 0; }
+.fai-macro {
+  display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 9px;
+  border-radius: 999px; font-size: 12px; font-weight: 700;
+  background: var(--surface-2); border: 1px solid var(--line); color: var(--ink-2); white-space: nowrap;
+}
+.fai-macro b { font-weight: 800; color: var(--ink); font-variant-numeric: tabular-nums; }
+.fai-macro.carb { border-color: #E7CF97; }
+.fai-macro.prot { border-color: #A9D8BE; }
+.fai-macro.fat { border-color: #EDBFBF; }
+:root:not([data-theme="light"]) .fai-macro.carb { border-color: rgba(240, 217, 168, 0.36); }
+:root:not([data-theme="light"]) .fai-macro.prot { border-color: rgba(185, 220, 200, 0.34); }
+:root:not([data-theme="light"]) .fai-macro.fat { border-color: rgba(240, 201, 201, 0.34); }
+.fai-chip {
+  display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 9px;
+  border-radius: 999px; font-size: 12px; font-weight: 700;
+  background: var(--surface-3); color: var(--ink-2); white-space: nowrap;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+}
+.fai-goal { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-top: 9px; min-width: 0; }
+.fai-fit {
+  display: inline-flex; align-items: center; height: 26px; padding: 0 10px;
+  border-radius: 999px; font-size: 12px; font-weight: 800; white-space: nowrap;
+}
+.fai-fit.fit-good { background: var(--ok-soft); color: var(--ok); }
+.fai-fit.fit-mid { background: rgba(96, 165, 250, 0.16); color: #93C5FD; }
+.fai-fit.fit-warn { background: var(--danger-soft); color: var(--danger); }
+:root[data-theme="light"] .fai-fit.fit-mid { background: #E0EEFF; color: #1D4ED8; }
+.fai-ratio { font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.fai-ratio b { color: var(--ink); font-weight: 800; font-variant-numeric: tabular-nums; }
+.fai-ratio small { color: var(--muted); font-weight: 600; }
+.fai-advice {
+  margin-top: 8px; padding: 9px 11px; border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px dashed color-mix(in srgb, var(--brand) 32%, var(--line));
+  font-size: 12.8px; line-height: 1.55; color: var(--ink-2); font-weight: 600;
+  word-break: keep-all; overflow-wrap: anywhere;
+}
+.fai-summary { margin-top: 8px; font-size: 12.5px; line-height: 1.55; color: var(--muted); word-break: keep-all; }
+.fai-foot { margin-top: 8px; font-size: 10.5px; color: var(--muted); letter-spacing: 0.01em; }
+.fai-notfood { font-size: 13px; font-weight: 600; color: var(--ink-2); line-height: 1.5; }
+
+/* PC 목록 행(커뮤니티 연동 목록 포함): 제목 아래 시간 배지 + 🤖 kcal 짧은 배지 */
+.row-food-meta { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 5px; min-width: 0; }
+.bt-row .row-food-meta .food-time-badge { font-size: 10.5px; padding: 1px 7px; }
+.bt-row .row-food-meta .food-kcal-chip { height: 21px; padding: 0 7px; font-size: 10.5px; }
+
+@media (max-width: 720px) {
+  .food-ai-card { padding: 13px 13px 11px; border-radius: 16px; }
+  .food-ai-card.compact { padding: 11px 12px 10px; border-radius: 15px; }
+  .fai-name { font-size: 16.5px; }
+  .food-ai-card.compact .fai-name { font-size: 15px; }
+  .fai-kcal b { font-size: 20px; }
+  .fai-macro, .fai-chip, .fai-fit { height: 25px; font-size: 11.5px; padding: 0 8px; }
+  .fai-advice { font-size: 12.5px; padding: 8px 10px; }
+}
+@media (max-width: 360px) {
+  .food-ai-card { padding: 12px 11px 10px; border-radius: 15px; }
+  .food-ai-card.compact { padding: 10px 10px 9px; }
+  .fai-tag { height: 23px; padding: 0 9px; font-size: 11px; }
+  .fai-name { font-size: 15.5px; }
+  .food-ai-card.compact .fai-name { font-size: 14.5px; }
+  .fai-kcal b { font-size: 18.5px; }
+  .fai-macro, .fai-chip, .fai-fit { height: 24px; font-size: 11px; padding: 0 7px; }
+  .fai-advice { font-size: 12px; padding: 8px 9px; }
+  .food-time-badge, .food-kcal-chip { font-size: 10.5px; }
+}
