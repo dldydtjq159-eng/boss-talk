@@ -4494,7 +4494,7 @@
   }
 
   window.BOSS_STORE_CONTROL = {
-    version: '2.33.5',
+    version: '2.33.6',
     mount: mount,
     refreshAuth: refreshAuth,
     setTabActive: setTabActive,

@@ -57,7 +57,7 @@
 
   const BASE_TITLE = '김경영 요리연구소 · 사장님 톡';
   // v2.16.0 새 버전 자동 알림 배너 — 이 스크립트가 실행 중인 버전과 배포된 index.html 의 버전을 비교합니다
-  const APP_VERSION = '2.33.5';
+  const APP_VERSION = '2.33.6';
 
   /* ===================== 게시판(카테고리) =====================
      · 고정 시스템 탭: 전체 / 원가율 계산 / 매장 ON·OFF / 배민 / 쿠팡 / 자료실 (삭제 불가)
@@ -1132,6 +1132,14 @@
     const t = typeof im.thumb === 'string' ? im.thumb : '';
     if (t && /^data:image\/[a-z0-9.+-]+;base64,/i.test(t)) return t;
     return String(im.dataUrl || '');
+  }
+  /* v2.33.6: 단일·큰 카드 미리보기는 원본 고화질(dataUrl) 우선 — 없을 때만 썸네일(480px thumb)로 대체
+     (480px thumb 을 크게 늘려 보여 글자가 흐릿하던 문제 해결) */
+  function imageFullOf(im) {
+    if (!im) return '';
+    const d = typeof im.dataUrl === 'string' ? im.dataUrl : '';
+    if (d && /^data:image\/[a-z0-9.+-]+;base64,/i.test(d)) return d;
+    return imageThumbOf(im);
   }
   function imagesTotalChars(list) {
     return (Array.isArray(list) ? list : []).reduce((sum, im) => {
@@ -14554,7 +14562,18 @@
      · 문구는 개발 용어 없이 누구나 3초 만에 읽고 이해하는 쉬운 한국어로만 씁니다. */
   const PATCH_NOTES = [
     {
-      version: '2.33.5', date: '2027-01-02', latest: true,
+      version: '2.33.6', date: '2027-01-02', latest: true,
+      title: '💬 새 커뮤니티 바로가기 버튼이 생겼어요',
+      tags: ['커뮤니티', '바로가기', '편의'],
+      items: [
+        '왼쪽 메뉴(PC)와 휴대폰 위쪽 메뉴 줄에 💬 커뮤니티 버튼이 새로 생겼어요. 누르면 새 커뮤니티 사이트가 새 창에서 열려요.',
+        'QR 메뉴판 버튼 바로 옆에 있어서 언제든 한 번에 커뮤니티로 넘어갈 수 있어요.',
+        '글 목록에서 크게 보여 주는 사진이 더 선명해졌어요. 작은 미리보기 대신 원본 화질로 보여 줘 사진 속 글자까지 또렷해요.',
+        '휴대폰 정렬 줄의 🔄 자동 새로고침 버튼이 오른쪽에서 잘리던 것을 고쳤어요. 줄을 바꿔 버튼 전체가 다 보여요.'
+      ],
+    },
+    {
+      version: '2.33.5', date: '2027-01-02', latest: false,
       title: '👑 닉네임 옆 등급 마크 · 글쓸 때도 닉네임만 보여요',
       tags: ['닉네임', '등급', '표시'],
       items: [
@@ -16328,11 +16347,13 @@
     const wrap = div(`gallery gallery--${variant || 'card'}` + (total === 1 ? ' gallery--one' : total === 2 ? ' gallery--two' : ' gallery--many'));
     wrap.setAttribute('role', 'group');
     wrap.setAttribute('aria-label', `${title} 이미지 ${total}장 미리보기`);
-    const makeImg = (im, idx) => {
+    const makeImg = (im, idx, hiRes) => {
       const img = document.createElement('img');
       img.className = 'gallery-img';
-      // v2.16.0: 목록 갤러리에는 가벼운 썸네일(thumb, 없으면 dataUrl)
-      img.src = imageThumbOf(im);
+      // v2.16.0: 작은 칸 미리보기는 가벼운 썸네일(thumb, 없으면 dataUrl)
+      // v2.33.6: 단일 사진·갤러리의 큰 사진은 원본 고화질(dataUrl) 우선 — 없을 때만 thumb
+      img.src = hiRes ? imageFullOf(im) : imageThumbOf(im);
+      img.dataset.imgRes = hiRes ? 'full' : 'thumb';
       img.alt = `${title} 이미지 ${idx + 1}`;
       img.loading = 'lazy';
       img.decoding = 'async';
@@ -16340,16 +16361,16 @@
       return img;
     };
     if (total === 1) {
-      wrap.append(makeImg(images[0], 0));
+      wrap.append(makeImg(images[0], 0, true));
     } else if (total === 2) {
-      images.slice(0, 2).forEach((im, idx) => wrap.append(makeImg(im, idx)));
+      images.slice(0, 2).forEach((im, idx) => wrap.append(makeImg(im, idx, false)));
     } else {
-      const big = makeImg(images[0], 0);
+      const big = makeImg(images[0], 0, true);
       big.className = 'gallery-img gallery-big';
       const cell2 = div('gallery-cell');
-      cell2.append(makeImg(images[1], 1));
+      cell2.append(makeImg(images[1], 1, false));
       const cell3 = div('gallery-cell');
-      cell3.append(makeImg(images[2], 2));
+      cell3.append(makeImg(images[2], 2, false));
       const rest = total - 3;
       if (rest > 0) {
         const more = span('gallery-more', `+${rest}`);
