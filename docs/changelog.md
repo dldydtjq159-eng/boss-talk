@@ -1,5 +1,12 @@
 # 김경영 요리연구소 · 사장님 톡 — 변경 기록 (changelog)
 
+- `v2.33.3` — ✨ 업데이트 내역 버튼 · 누구나 읽기 쉬운 패치노트:
+  - **✨ 눈에 띄는 업데이트 진입 버튼**: PC 본문 상단 바(`.bt-topbar-actions`)에 `✨ 업데이트 v2.33.3`(`#updateBtnPc` · `.updates-btn`), 모바일 헤더 바로 아래 유틸 바(`.mode-actions`)에 같은 알약 버튼(`#updateBtnMobile` · `.updates-pill`)을 추가. 누르면 `openPatchNotes()` → `#patchNotesOverlay` 모달이 열림(기존 `#sbVer`·`#footerVersion` 도 함께 연결). 모바일 320px 이하에서는 버전 알약을 숨겨 한 줄을 유지.
+  - **📋 사이드바·푸터 버튼 다듬기**: `#sbVer` = `📋 변경 내역 보기 · v2.33.3`(브랜드 테두리·배경 버튼 스타일 `.sb-ver-btn` · 100% 폭), `#footerVersion` = `📋 변경 내역 보기 · v2.33.3`(`.footer-version-btn` 브랜드 배지). 누를 수 있는 버튼이라는 게 바로 보이게 함.
+  - **📖 쉬운 말로 다시 쓴 `PATCH_NOTES`**: v2.33.3을 `latest: true`, v2.33.2는 `latest: false`로 내리고, v2.33.2~v2.22.0 전 버전 제목·항목을 개발 용어(RPC·RLS·DOM·함수·테이블·파일명·`#id`) 없이 누구나 3초에 읽는 쉬운 한국어 한 줄 제목 + 2~4줄로 다시 씀.
+  - **모달 안내·가독성**: `.patchnotes-head` 아래 `#patchNotesHint`(`최신 업데이트부터 보여 드려요 · 누르거나 바깥을 탭하면 닫혀요`), 최신 카드 `최신` 배지 유지, `.pn-items li` 글자 크기 상향(PC 12.5px · 모바일 12px · 360px 이하 11.5px). 바깥 클릭·Esc·✕ 닫기 그대로.
+  - **DB 변경 없음** — `store_controls.updated_at`·`schema.sql` 무수정.
+  - **테스트**: `v2333-test/test_v2333.py`(Playwright 미리보기 PC 1280 · 모바일 390/320) · 스크린샷 `screens/v2333-mobile-header-btn.png`·`v2333-mobile-patchnotes.png`·`v2333-pc-patchnotes.png` · `APP_VERSION 2.33.3` · `?v=2.33.3` · `sw.js` `boss-talk-v2.33.3` · `dashboard.js` 2.33.3 · `store-control.js` 2.33.3 · 미러 `/workspace/boss-community/` 동기화.
 - `v2.33.2` — ⏳ 품절 7일 안내 · 🔥 지금 품절 한눈에 보기:
   - **⏳ 기본 품절 기간 7일(1주일) 안내**: `메뉴 · 옵션 품절` 탭 안내 문구(`#scSoPeriodHint` · `.sc-so-hint`)에 `⏳ 기본 7일` 배지(`.sc-so-period-tag`)와 `배민 기본 품절 기간 7일(1주일) · 쿠팡이츠는 품절 시 숨김 / 해제 시 숨김 해제(판매 중)`(`SO_PERIOD_NOTE`)을 표시. 요청 문구(`buildRequestText`)의 `[메뉴 · 옵션 품절] 배민 4곳` 아래에도 `· 기본 품절 기간: …` 한 줄을 추가. `품절만` 목록의 🍽️ 품절 메뉴 섹션 헤더(`.sc-so-sec-period`)와 `#scSoNowBar` 에도 `⏳ 기본 7일` 작은 배지를 붙임.
   - **🔥 `#scSoNowBar`(지금 품절 요약 바)**: `#scSoSummary` 바로 아래에 두고, 현재 매장 필터 기준 품절 항목(`collectStoreSoldOut`)이 1개 이상일 때만 표시(0건이면 `hidden`, `data-total`·`data-menus`·`data-options`). 머리글은 `🔥 지금 품절 N`(`#scSoNowCount`) · `⏳ 기본 7일`(`#scSoNowPeriod`) · `품절만 보기 →`(`#scSoNowGo`), 아래에 품절 메뉴·옵션 이름 칩(`.sc-now-chip[data-sc-now-key]` · 🍽️ 메뉴 / 🧩 옵션 · 긴 이름은 말줄임). 칩을 누르면 v2.33.0 `performSoldOutJump(kind, key)`로 해당 행으로 스크롤·1.9초 강조, `품절만 보기 →` 는 `showSoldOutOnly()` 로 `state.soUi.mode='soldout'` 전환 후 `#scSoList` 맨 위로 이동(필터·검색어 때문에 품절만 목록이 0건이면 검색어·매장 필터를 자동 초기화). `품절만` 모드에서는 `품절만 보기 →` 버튼을 숨김. 5개 초과면 `외 N건 더보기 ▾`(`#scSoNowFold` · `aria-expanded`)로 접어 두고, 펼치면 `.is-open`(max-height 122px · 세로 스크롤) 안에서 모두 보여 줌.
